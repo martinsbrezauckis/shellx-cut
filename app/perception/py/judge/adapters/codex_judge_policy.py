@@ -40,7 +40,18 @@ _DISABLED_FEATURES = (
     # state; migration and sleep control have no role in a bounded judge job.
     "memories", "external_migration", "prevent_idle_sleep",
 )
-_BENIGN_ENABLED_FEATURES = frozenset("""content_item_kinds instant_interrupt
+# rust-v0.177.4 codex-rs/features/src/lib.rs, Feature and FEATURES. Keep
+# access-program selection, onboarding UI, and presentation options intact.
+# These flags register no review tools. MCP transport options instead need
+# explicit child-only disables and a matching final inventory (see below).
+_MCP_TRANSPORT_FEATURES = ("mcp_connection_sharing", "mcp_lazy_stdio_startup",
+                           "mcp_shared_repl_cwd")
+_V177_BOOLEAN_FEATURES = frozenset("""api_key_cyber_access_programs cli_daybreak
+    bedrock_setup_wizard gateway_setup_wizard gcp_setup_wizard tui_workspace
+    concurrent_reasoning_summaries reasoning_effort_override unified_image_budget
+    code_mode_host_output_truncation code_mode_interrupt omit_skill_descriptions""".split())
+_BENIGN_ENABLED_FEATURES = _V177_BOOLEAN_FEATURES | frozenset("""
+    content_item_kinds instant_interrupt
     terminal_resize_reflow sqlite enable_request_compression item_ids
     resize_all_images mentions_v2 steer collaboration_modes tui_app_server
     guardian_approval guardian_reuse_parent_compaction compaction_image_budget
@@ -581,6 +592,9 @@ def effective_config_failure(response: dict, mcp_names: object, catalog_path: st
     def enabled(value: object) -> bool:
         return value is True or (isinstance(value, dict) and value.get("enabled") is True)
 
+    if any(type(value) is not bool for key, value in features.items()
+           if key in _V177_BOOLEAN_FEATURES):
+        return "unsupported_feature_shape"
     if any(enabled(value) for key, value in features.items()
            if key not in _DISABLED_FEATURES and key not in _BENIGN_ENABLED_FEATURES):
         return "unknown_enabled_feature"
@@ -617,6 +631,50 @@ def explicit_unadmitted_feature_names(response: object) -> tuple[str, ...]:
                         if isinstance(key, str) and _SAFE_FEATURE_NAME.fullmatch(key)
                         and key not in _DISABLED_FEATURES
                         and key not in _BENIGN_ENABLED_FEATURES and enabled(value)))[:32]
+
+
+def mcp_transport_disables(baseline: dict) -> tuple[str, ...]:
+    """Only request newer flags advertised by the initial no-thread probe."""
+    features = baseline["config"].get("features")
+    if not isinstance(features, dict):
+        return ()
+    return tuple(name for name in _MCP_TRANSPORT_FEATURES if name in features)
+
+
+def mcp_transport_failure(requested: tuple[str, ...], response: dict, rows: list) -> bool:
+    """Require the same proof as for mandatory disables, even on older CLIs."""
+    for name in requested:
+        origin = response["origins"].get("features." + name)
+        if (not isinstance(origin, dict) or not isinstance(origin.get("name"), dict)
+                or origin["name"].get("type") != "sessionFlags"
+                or response["config"]["features"].get(name) is not False
+                or not any(row["name"] == name and row["enabled"] is False for row in rows)):
+            return True
+    return False
+
+
+def review_refusal(code: str, response: dict, rows: list, hook_failure: str | None) -> str:
+    """Explain concurrent failures using fixed labels, never arbitrary config text."""
+    extension = extension_config_failure(response.get("config"))
+    issues = []
+    if extension == "notify":
+        issues.append("An external notification command (notify) is configured.")
+    if extension == "hooks_shape" or hook_failure:
+        issues.append("Cut could not verify the configured hooks.")
+    active = still_enabled_disabled_feature_names(rows)
+    if active:
+        issues.append("Cut could not turn off " + ", ".join(active[:3]) + ".")
+    unknown = set(explicit_unadmitted_feature_names(response))
+    unknown.update(unadmitted_enabled_feature_names(rows))
+    if code == "codex_effective_policy_mcp_transport" or unknown.intersection(_MCP_TRANSPORT_FEATURES):
+        issues.append("Cut could not confirm that MCP connection sharing and startup options are off.")
+    if unknown.difference(_MCP_TRANSPORT_FEATURES) or (not issues and code.endswith("unknown_enabled_feature")):
+        issues.append("The CLI has unsupported features enabled.")
+    if code == "codex_effective_policy_unsupported_feature_shape":
+        issues.append("The CLI reported an unsupported feature format.")
+    if not issues:
+        return code
+    return "Codex cannot review exports. " + " ".join(issues) + " Choose another ready reviewer."
 
 
 def effective_config_matches(response: dict, mcp_names: object, catalog_path: str) -> bool:

@@ -62,7 +62,7 @@ interface TimelineTrackRowProps {
   exportRange: [number, number] | null
   onLaneDown: (e: MouseEvent<HTMLDivElement>) => void
   onClipDown: (e: MouseEvent, item: LaidItem, mode: ClipGestureMode) => void
-  onSeamDown: (e: MouseEvent<HTMLDivElement>, seam: Seam) => void
+  onSeamDown: (e: MouseEvent<HTMLButtonElement>, seam: Seam) => void
   onOpenTrackMenu: (trackId: string, x: number, y: number) => void
 }
 
@@ -177,7 +177,7 @@ const TimelineTrackRow = memo(function TimelineTrackRow({
           )}
           {track.kind !== 'audio' && <TrackLockButton trackId={track.id} locked={locked} name={name} />}
           <IconButton
-            size="xs"
+            size="track"
             label={`More actions for track ${name}`}
             icon={<Icon name="moreV" size={14} />}
             className="tl-track-menu-trigger"
@@ -226,6 +226,8 @@ const TimelineTrackRow = memo(function TimelineTrackRow({
           />
         )}
         <TimelineSeamHandles
+          trackName={name}
+          locked={locked}
           seams={seams}
           activeSeam={activeSeam}
           zoom={zoom}

@@ -9,6 +9,7 @@ import type { OpRecord, Project } from '../../lib/client'
 import { dispatchVerb, effectsSummary, fmtDur, opSeekMs } from './shared'
 import { Availability, AvailabilityGroup } from '../../lib/availability'
 import { operationLabel, operationNote } from './opGroupModel'
+import { List, Row } from '../../ds/containers'
 import { Badge, Button } from '../../ds/controls'
 import { Select, type SelectOption } from '../../ds/inputs'
 import { emptyPlace, openSurface } from './ReviewStart'
@@ -135,13 +136,13 @@ export default function DiffView({ project, ops, onSeek, request }: DiffViewProp
   const sameError = error === SAME_POINT_ERROR
 
   return (
-    // D91: fewer than two points to compare: one sentence and its step (Open Agent Chat) instead of the selectors.
+    // D91: fewer than two points to compare: one sentence and its step (Open Recipes) instead of the selectors.
     <AvailabilityGroup
       id="review-diff-points"
       conditions={{ 'review.nothing-to-compare': nothingToCompare(points) }}
       blocked="replace"
       renderEmpty={(answer, line) => emptyPlace(answer, line,
-        <Button variant="cut" size="sm" data-cut-action="review-open-chat" onClick={() => openSurface('chat')}>Open Agent Chat</Button>)}
+        <Button variant="cut" size="sm" data-cut-action="review-open-recipes" onClick={() => openSurface('recipes')}>Open Recipes</Button>)}
     >
     <div className="rr-diff" data-cut-diff="">
       <div className="rr-diff__selectors">
@@ -168,32 +169,30 @@ export default function DiffView({ project, ops, onSeek, request }: DiffViewProp
             ))}
             {chips.length === 0 && <Badge className="rr-chip">No changes</Badge>}
           </div>
-          <div className="rr-diff__ops">
+          <List className="rr-diff__ops" label="Compared edits" density="dense">
             {(diff.ops ?? []).map((op, i) => {
-              const description = <span className="rr-diff__op-body">
-                <span className="rr-diff__op-verb">{operationLabel(op)}</span>
-                <span className="rr-diff__op-fx">{effectsSummary(op) || op.op_id}</span>
-              </span>
-              return <Availability key={`${op.op_id}-${i}`} rule="history.seek"
-                subject={{ operation: { timelinePosition: opSeekMs(op) } }}
-                replacement={<div className={`rr-diff__op rr-diff__op--${opTint(op.verb)}`}>{description}</div>}>
-              <Button
-                variant="quiet"
-                block
-                data-cut-action="diff-seek"
-                className={`rr-diff__op rr-diff__op--${opTint(op.verb)}`}
-                data-cut-diff-op={op.op_id}
-                onClick={() => {
-                  const ms = opSeekMs(op)
-                  if (ms !== null) onSeek(ms)
-                }}
-                tooltip={operationNote(op) ?? undefined}
-              >
-                {description}
-              </Button>
-              </Availability>
+              const ms = opSeekMs(op)
+              const label = <span className="rr-diff__op-verb" data-change={opTint(op.verb)}>{operationLabel(op)}</span>
+              const summary = <span className="rr-diff__op-fx">{effectsSummary(op) || op.op_id}</span>
+              return (
+                <li key={`${op.op_id}-${i}`}>
+                  <Availability rule="history.seek" subject={{ operation: { timelinePosition: ms } }}
+                    replacement={<div className="rr-diff__note">{label}{summary}</div>}>
+                    <Row
+                      as="div" role="button" rowKey={op.op_id}
+                      primary={label}
+                      data-cut-action="diff-seek"
+                      data-cut-diff-op={op.op_id}
+                      onActivate={() => { if (ms !== null) onSeek(ms) }}
+                      tooltip={operationNote(op) ?? undefined}
+                    >
+                      {summary}
+                    </Row>
+                  </Availability>
+                </li>
+              )
             })}
-          </div>
+          </List>
         </>
       )}
     </div>

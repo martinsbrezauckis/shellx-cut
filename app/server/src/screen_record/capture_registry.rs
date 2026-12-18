@@ -327,7 +327,7 @@ mod tests {
             "ownership remains until worker cleanup"
         );
 
-        // Row 183: after Stop, the next Start is told the take is still being
+        // After Stop, the next Start is told the take is still being
         // saved, not that a recording is active or the audio is in use.
         let saving = reserve_capture_for_project(
             format!("cap_test_third_{}", std::process::id()),

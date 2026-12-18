@@ -112,14 +112,15 @@ export default function GenerationTake({
   const verified = item.integrity === 'verified'
   const when = generationTime(item.created_at_ms)
   return (
-    <article
+    <div
       className={cx(
         'gen-history__item',
         'ds-focusable',
         'ds-focusable--inset',
         isSelected && 'gen-history__item--selected',
       )}
-      role="option"
+      role="row"
+      aria-label={[item.prompt || 'Generated media', item.variation].filter(Boolean).join(' · ')}
       aria-selected={isSelected}
       tabIndex={tabIndex}
       data-cut-action="generated-select"
@@ -143,7 +144,7 @@ export default function GenerationTake({
         onKeyDown?.(event)
       }}
     >
-      <div className="gen-history__media">
+      <div role="gridcell" className="gen-history__media">
         {verified && item.kind === 'image' ? (
           <MediaImage src={sourceUrl(item.asset_id)} alt="" loading="lazy" />
         ) : verified && item.kind === 'video' ? (
@@ -152,7 +153,7 @@ export default function GenerationTake({
           <Icon name="warning" size={18} tone="warn" />
         )}
       </div>
-      <div className="gen-history__main">
+      <div role="gridcell" className="gen-history__main">
         <div className="gen-history__title">
           {verified ? <CompareTick item={item} checked={isCompared} blocked={compareBlocked} onToggle={onToggleCompare} /> : <span />}
           <Hint as="p" describe={false} tip={item.prompt}>{item.prompt || 'Generated media'}</Hint>
@@ -182,6 +183,6 @@ export default function GenerationTake({
           />
         </AvailabilityGroup>
       </div>
-    </article>
+    </div>
   )
 }

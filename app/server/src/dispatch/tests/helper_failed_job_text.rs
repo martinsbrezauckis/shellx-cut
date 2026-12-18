@@ -4,6 +4,7 @@
 //! must show the failed job with fixed Cut text and none of those words.
 
 use super::captions_refusal::SidecarEnv;
+use super::private_home::run_with_private_home;
 use super::render_check_outcome::{make_clip, project_with};
 use super::{lock_agent_cli_env, test_actor, wait_job};
 use crate::dispatch::dispatch;
@@ -76,6 +77,9 @@ async fn project_without_sidecar(name: &str, keep_percent: usize) -> (tempfile::
     project_with(name, keep_percent).await
 }
 
+// Run both overrides in private child processes. The CLI lock only coordinates
+// its holders. Concurrent renders check SHELLX_CUT_FFPROBE on every dispatch
+// and would see the missing file or a shim that may be deleted before launch.
 struct FfprobeEnv(Option<std::ffi::OsString>);
 
 impl FfprobeEnv {
@@ -404,6 +408,9 @@ async fn a_malformed_helper_answer_keeps_cuts_message_and_fixes_the_cause() {
 /// failed job and the error code stays.
 #[tokio::test]
 async fn a_pattern_name_source_whose_literal_probe_fails_carries_no_tool_text() {
+    if run_with_private_home("dispatch::tests::helper_failed_job_text::a_pattern_name_source_whose_literal_probe_fails_carries_no_tool_text") {
+        return;
+    }
     let _env = lock_agent_cli_env();
     let (root, state) = project_without_sidecar("pattern%03d.mp4", 100).await;
     let real = cut_media::ffmpeg::ffprobe_bin();
@@ -412,7 +419,7 @@ async fn a_pattern_name_source_whose_literal_probe_fails_carries_no_tool_text() 
     std::fs::write(
         &tool,
         format!(
-            "#!/bin/sh\nREAL='{literal}'\n# Only this project's literal format probe fails; other tests share the tool setting.\ncase \"$*\" in *'{project}'*format_name*) printf '%s\\n' '{STDERR_MARKER} {project}' >&2; exit 1;; esac\nexec \"$REAL\" \"$@\"\n",
+            "#!/bin/sh\nREAL='{literal}'\n# Only this project's literal format probe fails.\ncase \"$*\" in *'{project}'*format_name*) printf '%s\\n' '{STDERR_MARKER} {project}' >&2; exit 1;; esac\nexec \"$REAL\" \"$@\"\n",
             project = root.path().display()
         ),
     )
@@ -470,6 +477,9 @@ async fn a_pattern_name_source_whose_literal_probe_fails_carries_no_tool_text() 
 /// cause and its "the import was undone" note stay word for word.
 #[tokio::test]
 async fn a_failed_import_with_a_not_installed_ffprobe_carries_no_os_spawn_words() {
+    if run_with_private_home("dispatch::tests::helper_failed_job_text::a_failed_import_with_a_not_installed_ffprobe_carries_no_os_spawn_words") {
+        return;
+    }
     let _env = lock_agent_cli_env();
     let (root, state) = project_without_sidecar("cold-install.mp4", 100).await;
     let second = super::render_check_outcome::make_clip(root.path(), "second.mp4", 100);
@@ -553,7 +563,8 @@ async fn a_project_file_save_failure_keeps_cuts_sentence_without_path_or_os_word
     }
     let error = job.error.as_ref().expect("a failed job carries its error");
     assert_eq!(
-        error.message, "Could not save the project file",
+        error.message,
+        "Could not save the project file. Cut was denied access to the file or folder",
         "{error:?}"
     );
     assert!(

@@ -4,9 +4,13 @@ import type { RecordingRenderCachePreview } from '../../lib/clientResults'
 import { revealRegisteredSource } from '../../lib/tauri'
 import { Button } from '../../ds/controls'
 import { Card } from '../../ds/containers'
+import { useSettingsCardArrival } from './useSettingsCardArrival'
 import { filesLabel, formatSize } from './recordingRenderSize'
 
 export default function OldRecordingRenders({ hasProject }: { hasProject: boolean }) {
+  const cardRef = useSettingsCardArrival<HTMLElement>(
+    'old-recording-renders', 'Old recording renders', 'Review older versions', '[data-cut-old-recording-renders]',
+  )
   const [preview, setPreview] = useState<RecordingRenderCachePreview | null>(null)
   const [busy, setBusy] = useState(false)
   const [review, setReview] = useState(false)
@@ -52,7 +56,7 @@ export default function OldRecordingRenders({ hasProject }: { hasProject: boolea
 
   const legacy = preview?.legacy
   const removable = preview?.removable_files ?? 0
-  return <Card as="article" className="settings-cache-lifecycle-cleanup" data-cut-old-recording-renders aria-label="Old recording renders" title={`Old recording renders: ${preview ? filesLabel(preview.files.length, preview.bytes) : 'not checked'}`}>
+  return <Card as="article" ref={cardRef} tabIndex={-1} className="settings-cache-lifecycle-cleanup" data-cut-old-recording-renders aria-label="Old recording renders" title={`Old recording renders: ${preview ? filesLabel(preview.files.length, preview.bytes) : 'not checked'}`}>
     <p>Only videos made for this recording by this editor can be removed. Original recordings and videos still used by clips are kept. Undo can rebuild a removed video with Update video.</p>
     <div className="settings-cache-lifecycle-actions">
       <Button data-cut-old-renders-refresh busy={busy} onClick={() => { setReview(false); void refresh() }}>{busy ? 'Checking…' : 'Refresh recording storage'}</Button>

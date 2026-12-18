@@ -1,6 +1,6 @@
 # ShellX Cut
 
-![ShellX Cut — the local-first video editor you and your agent share](docs/public/assets/github/shellx-cut-hero.png)
+![ShellX Cut — the local-first video editor you and your agent share](https://raw.githubusercontent.com/martinsbrezauckis/shellx-cut/main/docs/public/assets/github/shellx-cut-hero.png)
 
 **Agent-native video editor.** An agent and a human co-edit one timeline through
 the same verb API. Every change, human or agent, is an operation in an
@@ -10,8 +10,8 @@ checks, sampled-frame review, transcript timing, loudness, silence, and delivery
 facts. ShellX Cut makes the edit itself a verifiable object instead of treating
 AI output as an opaque final file.
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.206; published=0.6.205 -->
-> **STATUS — v0.6.206 candidate.** Prepublication source (release status is recorded in the marker above).
+<!-- shellx-cut-release-truth: candidate; version=0.6.207; published=0.6.206 -->
+> **STATUS — v0.6.207 candidate.** Prepublication source (release status is recorded in the marker above).
 > The public contract is 341 verbs across 34
 > domains. The schema-generated REST and MCP surfaces share one registry,
 > typed UI bindings are checked by `scripts/verbargs-sync.sh`, and the full
@@ -27,11 +27,25 @@ AI output as an opaque final file.
 
 ## See ShellX Cut in action
 
-![ShellX Cut 0.6.118 editing Autumn weekend with travel footage, a title, composed preview, timeline cuts and Edit history](docs/public/assets/github/shellx-cut-editor.png)
+![ShellX Cut 0.6.118 editing Autumn weekend with travel footage, a title, composed preview, timeline cuts and Edit history](https://raw.githubusercontent.com/martinsbrezauckis/shellx-cut/main/docs/public/assets/github/shellx-cut-editor.png)
 
 | Choose your local CLI agent in Chat | Connect any MCP-capable coding agent |
 | --- | --- |
-| ![ShellX Cut 0.6.118 Chat beside the selected kayak clip in Autumn weekend, with analysis ready and the local CLI agent awaiting login](docs/public/assets/github/shellx-cut-agent-chat.png) | ![ShellX Cut 0.6.118 Agent control settings over the Autumn weekend cabin scene, with Debug API connected and MCP proxy ready to test](docs/public/assets/github/shellx-cut-agent-control.png) |
+| ![ShellX Cut 0.6.118 Chat beside the selected kayak clip in Autumn weekend, with analysis ready and the local CLI agent awaiting login](https://raw.githubusercontent.com/martinsbrezauckis/shellx-cut/main/docs/public/assets/github/shellx-cut-agent-chat.png) | ![ShellX Cut 0.6.118 Agent control settings over the Autumn weekend cabin scene, with Debug API connected and MCP proxy ready to test](https://raw.githubusercontent.com/martinsbrezauckis/shellx-cut/main/docs/public/assets/github/shellx-cut-agent-control.png) |
+
+### Connect an agent
+
+- **Chat in Cut**. Install and sign in to a supported CLI outside Cut. Open
+  the Chat agent picker to refresh its status. Chat can inspect the open
+  project and make permitted edits. It has a smaller tool list than a
+  standalone MCP client.
+- **External MCP client**. Leave Cut open. In **Settings → Agent control**,
+  choose **Copy MCP setup** and add the configuration to your client.
+  Run **Test MCP** to check the connection to the running engine. This checks
+  the proxy only. CLI installation and provider sign-in are separate.
+- **Direct API**. Start with `GET /api/agent` on the running engine for the
+  connection details and guides. Read `GET /api/verbs` for current arguments,
+  requirements and Agent Chat permissions.
 
 Agent Chat supports the user's installed Claude Code, Codex, Grok, or
 Antigravity CLI. Provider version text is informational only; each resolved
@@ -61,19 +75,21 @@ PNG, JPEG, WebP, and TIFF, subject to your installed FFmpeg's codec support.
 Imported HLS and concat playlists are rejected because they can reference
 other files. Cut's internally generated render segment lists remain supported.
 
-> **Installing:** v0.6.205 is the current published installer/package from the
+> **Installing:** v0.6.206 is the current published installer/package from the
 > GitHub release. Users already on 0.6.107 can use the
 > in-app update when it is offered. Versions older than 0.6.107 must install
 > 0.6.107 manually before using the in-app update.
 >
 > **Uninstalling on Windows** removes the app and what it downloaded or made
 > for itself (FFmpeg, the captions environment and models, background-removal
-> files, its work folder); an update keeps the downloaded tools. Ticking
-> "Delete the application data" also removes its settings, the recent-projects
-> list, the microphone choice, the export folder you chose and the notes about
-> interrupted work. Your
-> projects, the Library, recordings and Microsoft's Visual C++ runtime are never
-> removed.
+> files and its work folder). An update keeps the downloaded tools. Selecting
+> “Delete the application data” also clears settings, recent projects, the
+> microphone choice, the saved export location and information about interrupted
+> work. Your export folder and finished exports stay in place, along with your
+> projects, Library, recordings and Microsoft's Visual C++ runtime.
+>
+> **On macOS and Linux**, keep `~/.shellx-cut` when removing the app. It can
+> contain your Library catalog and media that Cut copied into the Library.
 >
 > **System requirements:**
 >
@@ -87,11 +103,10 @@ other files. Cut's internally generated render segment lists remain supported.
 >   system-audio capture and the engine itself rely on system features that
 >   older macOS versions do not have.
 > - **Linux:** x86_64 with glibc 2.39 or newer: Ubuntu 24.04 or newer, Debian 13
->   or newer, Fedora 43 or newer (`.AppImage`, `.deb` and `.rpm`; the AppImage
->   updates itself in the app). The `.rpm` names Fedora
+>   or newer, Fedora 43 or newer (`.AppImage`, `.deb` and `.rpm`; see update options below). The `.rpm` names Fedora
 >   packages; other RPM-based distributions such as openSUSE are not supported.
->   On a heavily loaded machine the picture can hold briefly at a cut while
->   playing; the paused frame and exports are exact.
+>   High-resolution playback can stall under load. For smoother editing,
+>   use proxies. Check the exported video when judging final color.
 >
 > **FFmpeg** is not included in the installers. When it is missing, the first
 > start opens the Welcome setup window and Preview shows a setup notice; both
@@ -116,7 +131,7 @@ other files. Cut's internally generated render segment lists remain supported.
 Starting with ShellX Cut 0.6.203, download `SHA256SUMS.txt` and
 `SHA256SUMS.txt.minisig` from the same release as your installer. Save this
 public key as `shellx-cut.pub`. The app also embeds it, base64-encoded, as
-`plugins.updater.pubkey` in [its configuration](app/desktop/src-tauri/tauri.conf.json).
+`plugins.updater.pubkey` in [its configuration](https://github.com/martinsbrezauckis/shellx-cut/blob/main/app/desktop/src-tauri/tauri.conf.json).
 
 ```text
 untrusted comment: minisign public key: 62B21526E6DD3370
@@ -199,7 +214,10 @@ clip directly to choose its exact frame. In Source Monitor,
 choose a listed occurrence to switch sequence and seek its clip start. It does
 not promise ramp-exact source matching; each listed `at_ms` is the laid clip
 start after any upstream crossfades, and its exact asset filter applies before
-the 500-occurrence cap. Assets can also open an online still image in that same
+the 500-occurrence cap. For titles and shapes drawn by Cut, Source Monitor
+shows a composed frame from a visible track in the current sequence. Choose
+**All uses** to find the clip and edit it on the timeline.
+Assets can also open an online still image in that same
 monitor. It previews the actual image and offers a bounded duration plus an
 unlocked video destination or Off for **Overwrite still** at the visible
 playhead; it never presents that still as timed media or offers an audio target.
@@ -245,20 +263,19 @@ an identical lost-response retry; changed payloads conflict.
 Representative verbs per domain below — `skill/shellx-cut/reference.md` is the
 full 341-verb table.
 
-Color management uses `project.color` and `edit.color_space` for the explicit
-Rec.709, Rec.2020, sRGB, and scene-linear spaces. It is a lightweight
-conversion path, not camera Log interpretation or HDR mastering/delivery.
-Every export is SDR (BT.709 unless `project.color` sets another output space):
-an HDR source (HLG or PQ) is tone-mapped to SDR,
-which needs an FFmpeg with the zscale filter; keeping HDR in an export is not
-available.
+Use `project.color` and `edit.color_space` to set the project and clip color
+spaces. The default SDR export tone-maps HLG and PQ footage with FFmpeg's
+`zscale` filter. To export in HDR, choose **Keep HDR** (`color: "keep_hdr"`)
+with at least one active HDR clip and a 10-bit H.265 or AV1 encoder. The first
+HDR clip sets the transfer function. Check the export panel for effects that
+process a clip in SDR before converting it back to HDR.
 
 | Domain | Verbs | Notes |
 |---|---|---|
 | **project** | create · open · save · state · **health · cache_preview · cache_rebuild · cache_purge · package_plan · package_create · package_unpack** · **sequence_list · sequence_index · sequence_create · sequence_switch · sequence_rename · sequence_delete** · ops · **group_preview · group_reject** · checkpoint · revert · **undo · redo** · diff · **rename · brand** · close · **list** · **forget** · **delete** | each project can hold independent sequences with scoped undo/checkpoints while sharing media; **health is a read-only, revision-bound, path-free Health & Recovery page for journal recovery evidence and registered source/proxy/filmstrip checks; aggregate all pages before calling the project healthy, and continue only while `has_more` supplies `next_cursor`. Settings reads capture recovery separately through `screen_record.recovery_status`, then labels all of this evidence as reported in that check rather than a timeless snapshot**; **cache_rebuild is a bounded, cancellable non-destructive backfill for missing or stale ledger-owned base proxies/filmstrips: it rechecks current source identity, reserves ownership before output, returns queued/up-to-date/items-needing-attention counts without paths, and leaves a pending reservation for safe later resume after cancellation or restart. cache_preview is a separate read-only ownership check and cache_purge starts only after an exact one-use preview confirmation: it may remove only aged, unreferenced, ledger-owned flat proxy/filmstrip files, and fails closed on legacy, foreign, symlinked, partial, or changed roots. Sources, exports, captures, and receipts are never candidates**; **group_preview/group_reject are the agent-only review boundary for an existing adjacent compound action: the revision-bound reject is tip-only, appends one normal restore, and never generically replays selected history**; **package_plan/package_create preview and save an editable Cut project folder or a single sendable file with verified, deduplicated media. package_unpack checks and restores a received file into a new editable project**; **sequence_index searches path-light clip/marker metadata across every active and inactive timeline, filters live offline media/gaps/effects/hidden/locked/muted tracks, copies the bounded table as spreadsheet-safe CSV, and navigates results from Find → In timeline by opening a result row**; checkpoint/revert/undo/redo are append-only ops; revert appends one materialized target-timeline result, never rewrites; rename and brand are durable non-timeline metadata ops; **brand stores delivery constraints used automatically by verify.brand and render.bundle**; **list = recent-projects index (~/.shellx-cut/projects.json), reopen by path; forget drops the index entry (≠ delete); delete PERMANENTLY removes the `.cutproj` dir + forgets it (guardrailed: only `*.cutproj`, never the open project)** |
 | **library** | **list · add · remove · move · tag · favorite · use · add_to_project · folder_add · folder_rename · folder_remove** | global cross-project media library (~/.shellx-cut/library/): video/audio/image, folders + tags. HYBRID storage (link original by path, or copy:true → content-addressed stored copy); kind is ffprobe-derived; add_to_project reuses media.import. Assets is project-local; human Assets imports mirror explicitly, while agent imports use `library.add {asset}` only when cross-project reuse is intended. Blobs served fenced via /api/library-blob |
 | **assets** | providers · search · fetch · generate · generated_list | Find media reads the matching server's source catalog (local folders, Openverse, Internet Archive, Wikimedia, NASA, and offline built-in stickers), shows each source's valid kinds plus license/credit before import, and keeps normal project import paths; network sources are contacted when you search or import a result |
-| **media** | import · **remove** · probe · transcribe · perception · waveform · **filmstrip · relink_preview · relink_apply** | import kicks probe→proxy→filmstrip→**ready-to-edit** (fast); transcribe+perception run as a separate background **enrich** job (`enrich_job` in the result) so slow transcription never blocks editing; first import auto-places onto an empty timeline; filmstrip = per-clip timeline thumbnails; **remove = the inverse of import — drop an asset from the open project + unlink its regenerable proxy/thumbnails (source file kept, replay-safe; refuses while clips still use it)**; **relink_preview/relink_apply scan an explicitly selected folder and repair only uniquely exact SHA-256 matches through a preview-bound atomic receipt; a strong metadata hint is disabled and routes to normal one-file Relink**; the Assets tray includes Media Health for missing sources, proxy/source playback state, and one-click relink |
+| **media** | import · **remove** · check · transcribe · perception · **relink_preview · relink_apply** | Use the returned `job_id` to follow import. Read `enrich_job` and `proxy_job` from the completed job result when available. The first import can be placed on an empty timeline. **Remove** clears the record and derived files. It keeps external originals, but removing the last reference to a file in the project's `assets/generated` folder can delete the file and its provenance sidecar. This cannot be undone. **relink_preview/relink_apply scan an explicitly selected folder and repair only uniquely exact SHA-256 matches through a preview-bound atomic receipt; a strong metadata hint is disabled and routes to normal one-file Relink**; the Assets tray includes Media Health for missing sources, proxy/source playback state, and one-click relink |
 | **jobs** | status · list · cancel · **retry** · **before_quit · interrupted · interrupted_dismiss** | one durable job model for transcribe/perception/render/judge, with explicit cancellation for active tasks; **retry** accepts only source-declared safe descriptors, revalidates the original input fingerprint, preserves lineage, and never guesses arguments from an error record |
 | **edit** | split · ripple_delete · trim · move · insert · **insert_linked** · **overwrite** · gain · **keyframe** · **speed** · **grade** · **grade_stack** · **color_match** · **auto_balance** · crop · transform · fade · crossfade · duck · **auto_zoom** · multicam_sync · **multicam_switch** · add_track · **remove_track** · split_at_scenes · mark_scenes · trim_edges · add/remove/move_marker · restore | **remove_track** removes an empty overlay track (or explicitly removes its clips with `force:true`); optional `group_id` keeps it in the same Undo step as the clip deletion that emptied it. A probed video with audio uses **insert_linked** to validate both typed destinations (or create them), the shared source range, and the paired insertion as one reversible edit; failure leaves no partial picture, sound, or track. Linked imported picture/sound move and trim atomically by default (`linked:false` deliberately separates them); **overwrite** replaces a source-duration interval on explicit video/audio targets without shifting downstream time (both targets are one atomic A/V edit; it is not `insert {ripple:false}`); **keyframe** is the replay-safe clip automation primitive; the audio Inspector exposes volume control points in clip seconds (dispatched as exact ms) while the Layer drawer owns picture motion; the compact point editor is not a full timeline lane, which remains future work; restore = undo/reject (tip or rebase); speed = per-clip retime; grade = color; **grade_stack** = LAYERED grading (a node-stack of grade layers applied in order on one clip — a serial grading workflow; empty/single-layer stays byte-identical to a plain grade); **color_match** = match a clip's colour to a reference clip (derives + applies a grade); **auto_balance** = one-click REFERENCE-FREE auto white-balance + exposure (the "Auto Color" sibling — neutralises the clip's own cast, no reference; derives + applies a grade); **auto_zoom** = emphasis-driven punch-in zooms (loud beats / sentence starts → scale keyframes); multicam_sync = audio-align angles, **multicam_switch** = auto-cut the program to the active-speaker (loudest) angle over time |
 | **effects** | list | read the built-in effect catalog used by Inspector and agent workflows |
@@ -277,7 +294,7 @@ available.
 | **assemble** | repurpose · shorts · from_script · broll | human-visible Assemble workflows for highlight selection, short planning, script-to-footage matching, and b-roll placement; every applied result remains normal timeline ops |
 | **autopilot** | **run** | workflow: render → verify → MECHANICALLY self-fix from the receipt's fix_actions → re-verify, capped, under one auto-checkpoint (one-step revert). policy:preview (plan only) \| auto_low_risk (apply). Never fakes a pass; no-progress guard |
 | **recipe** | **list · describe · run** | declarative pipeline MANIFESTS — named, gated WORKFLOWS over the existing verbs (built-ins in `schema/recipes.json`: a guided first edit; preview-first **Edit for clarity** with intensity; podcast/talking-head/screen-demo/phone cleanup; social bundle; privacy mask; captions; YouTube and TikTok export). list/describe are pure reads; **run is a PURE ORCHESTRATOR** (like autopilot.run/audio.cleanup_voice): no op of its own, ONE auto-checkpoint (one-step revert), dispatches each stage through the normal verb path, polls sub-jobs, evaluates a per-stage gate (receipt checks and/or render-free state facts), and STOPS + reports on the first failed verb or gate. policy:dry_run returns the resolved PLAN without dispatching (pre-render-gate seam) |
-| **screen_record** | doctor · **microphone_selection · system_audio_probe** · **preview_capability · preview_start · preview_status · preview_frame · preview_pause · preview_resume · preview_hide · preview_stop** · **rehearsal_start · rehearsal_discard** · start · **live_frame · status · pause · resume** · stop · **recovery_status · active · pending · pending_dismiss · recover · copy_raw · studio_event · scene_activate · scene_timer** · autoedit · polish · **take_refresh · render_cache_preview · render_cache_remove** · export | Recording Studio uses System Default by default; on Windows/macOS a human can select a current opaque microphone, while a compiled Windows, macOS, or Linux camera backend can list current opaque camera choices in Doctor. On Linux, Camera availability depends on a current Doctor choice, required GStreamer plugins, and a real frame at explicit Start. The source preview and active-take live frame use real native pixels, with explicit unavailable/stale/recursion states. A bounded rehearsal can be played and discarded without creating project media. Camera is explicit and Auto-edit-only. By default, new polished recordings put the camera on a visible Camera track with shared-clock metadata so its layout, shape, and visibility can be edited in the Camera section after recording; turning off **Edit the camera later (own track)** on the Record page uses the optional baked mode instead, drawing the layout into the polished clip. Named Screen and Presenter PiP scenes can switch during capture, with one elapsed/countdown timer whose saved transitions use that same recording clock. Compatible macOS display recordings can pause and resume through the durable native owner. `screen_record.status` is a short-lived, process-local read: readiness follows a real native screen frame; selected-source loss is reported only when an armed exact-source close beats a Cut-owned close; controller placement returns only a confirmed exclusion/hide, refusal, or unavailable conclusion; and mic/system meters observe only already-admitted streams. Missing permission, no first frame, stale or lost audio, and device loss remain explicit rather than falling back or guessing. Both Raw and Polished modes save the unchanged MP4 in the default export folder; optional destination selection occurs only after Stop through Export or Save a copy. If mouse input cannot start, Record warns that pointer animation, click highlights and automatic zoom may be missing while video recording continues. Saved video remains usable; a Window recording can still contain its baked native cursor. Startup registration is not a guarantee of delivered input. A failed Stop retains its capture and offers recovery for that same capture. A completed successful Stop releases capture ownership; a Windows save-job acknowledgement still requires waiting for saving to finish. A later auto-edit or polish error is not a live capture. Closing or quitting the app during a recording saves it as Stop would before the app closes; a recording interrupted by a crash or power loss (save points every 15 s) is listed by `pending` and offered at the next start with Add to timeline (`recover`, with its sound). `active` shows a recording started elsewhere, which the window displays with Stop. A Stop before the first frame says `nothing was recorded`; a start during a microphone or system-audio test is refused with `conflict`. `doctor{mode:"status"}` reads readiness without a capture or system prompt; on macOS the screen-recording prompt comes only with `mode:"check"` or a recording start. |
+| **screen_record** | doctor · **microphone_selection · system_audio_probe** · **preview_capability · preview_start · preview_status · preview_frame · preview_pause · preview_resume · preview_hide · preview_stop** · **rehearsal_start · rehearsal_discard** · start · **live_frame · status · pause · resume** · stop · **recovery_status · active · pending · pending_dismiss · recover · copy_raw · studio_event · scene_activate · scene_timer** · autoedit · polish · **take_refresh · render_cache_preview · render_cache_remove** · export | Recording Studio uses System Default by default; on Windows/macOS a human can select a current opaque microphone, while a compiled Windows, macOS, or Linux camera backend can list current opaque camera choices in Doctor. On Linux, Camera availability depends on a current Doctor choice, required GStreamer plugins, and a real frame at explicit Start. The source preview and active-take live frame use real native pixels, with explicit unavailable/stale/recursion states. A bounded rehearsal can be played and discarded without creating project media. Camera is explicit and Auto-edit-only. By default, new polished recordings put the camera on a visible Camera track with shared-clock metadata so its layout, shape, and visibility can be edited in the Camera section after recording; turning off **Edit the camera later (own track)** on the Record page uses the optional baked mode instead, drawing the layout into the polished clip. Choose Camera before Start. During capture, only direct API and MCP clients can switch between named Screen and Presenter PiP scenes. Record offers live controls for supported on-video timers. Saved scene and timer changes use the same recording clock. Ordinary takes can pause and resume on Windows, macOS and Linux. Rehearsals cannot pause. Check support separately before changing settings during a pause on Linux. `screen_record.status` is a short-lived, process-local read: readiness follows a real native screen frame; selected-source loss is reported only when an armed exact-source close beats a Cut-owned close; controller placement returns only a confirmed exclusion/hide, refusal, or unavailable conclusion; and mic/system meters observe only already-admitted streams. Missing permission, no first frame, stale or lost audio, and device loss remain explicit rather than falling back or guessing. Both Raw and Polished modes save the unchanged MP4 in the default export folder; optional destination selection occurs only after Stop through Export or Save a copy. If mouse input cannot start, Record warns that pointer animation, click highlights and automatic zoom may be missing while video recording continues. Saved video remains usable; a Window recording can still contain its baked native cursor. Startup registration is not a guarantee of delivered input. A failed Stop retains its capture and offers recovery for that same capture. A completed successful Stop releases capture ownership; a Windows save-job acknowledgement still requires waiting for saving to finish. A later auto-edit or polish error is not a live capture. Closing or quitting the app during a recording saves it as Stop would before the app closes; a recording interrupted by a crash or power loss (save points every 15 s) is listed by `pending` and offered at the next start with Add to timeline (`recover`, with its sound). `active` shows a recording started elsewhere, which the window displays with Stop. A Stop before the first frame says `nothing was recorded`; a start during a microphone or system-audio test is refused with `conflict`. `doctor{mode:"status"}` reads readiness without a capture or system prompt; on macOS the screen-recording prompt comes only with `mode:"check"` or a recording start. |
 | **voiceover** | start · tick · stop · cancel · observe_playhead | Timeline-track voiceover needs only the microphone: it reads `screen_record.doctor{mode:"microphone"}` and stays disabled, naming the missing permission, Windows privacy switch or device, until the microphone is ready. The server binds one current unlocked audio track and playhead/In–Out range to a retry identity, then issues a memory-only per-tab owner claim for every tick, Stop, Cancel, and correlated Preview Out. An exact active A retry wins over later ordinary revision changes; a different B remains refused while A is active, and only `voiceover_start_retry_rejected` lets the UI discard its non-secret retry identity. It counts in, correlates exact request/fingerprint/epoch playback, and only places a sealed WAV as one asset-plus-clip operation (one Undo). Direct monitoring is off; Cancel and unplaceable outcomes add no edit. |
 | **verify** | checks · **rerun** · judge · pregate · pacing · captions · delivery · brand | checks = deterministic instrument battery (post-render); **rerun rechecks the exact immutable rendered bytes from a selected receipt, re-fencing and re-hashing the output before and after its owned sidecar/probe, then writes a separate verification receipt without re-rendering or replacing the source receipt; it intentionally excludes source-, caption-, word-cut-, and current-timeline checks**; judge = optional visual reviewer (job; normalized approve/reject/advisory outcome); **pregate = PRE-render predictive gate — flags likely render problems from the EDL + cached perception facts WITHOUT spending a render**; pacing/captions/delivery/brand = read-only quality check results |
 | **export** | xml (fcpxml/premiere/resolve) · srt · vtt · chapters · transcript · frame · range · **audio** · **gif** · **publish** | file-writing paths are FENCED (the output-fencing contract); users can set a default export folder or use per-export Save As, default-name collisions auto-suffix, and confirmed Save As targets can replace existing export media/sidecar files; frame/range extract a still / a timeline window AS reusable assets; **audio = timeline mix as mp3/m4a/wav/flac/opus; publish = one-click platform export (youtube/tiktok/reels/x/…) using platform geometry and bitrate presets through render.final** | Platform exports (`export.publish`) save local video files; Cut does not upload to a platform.
@@ -285,20 +302,19 @@ available.
 | **inspect** | media · range | path-light, cited inspection over the current project and its exact MediaEvidenceIndex; resolves opaque evidence hits to current source ranges and timeline occurrences, and refuses stale, foreign-project, or changed evidence instead of summarizing old prompt context |
 | **comment** | add · list · draft · apply · resolve | editor **Make changes** routes a timecoded note and immutable target through Agent Chat; `draft`/`apply` remain compatibility/debug APIs, never an editor approval flow |
 | **agent** | chat · **chat_list · chat_get · chat_migrate · chat_patch** | launch the user's configured subscription CLI against the same MCP-backed live project, stored in one engine-kept conversation record (`<project>.cutproj/chat/<id>.json`) shared with the Chat tab (with `"Started by an agent"` attribution, live running updates, secret redaction, and guarded **Step back** / **Ask replacement**) |
-| **ui** | state · screenshot · open · playhead · select · highlight · **preview** · view · dismiss_note · **focus_window** | ui.screenshot is a verification PRIMITIVE — agent sees the app from anywhere; open/playhead/select/highlight return `ok:true` only after the exact UI client commits observable state; `ui.focus_window` asks the desktop window to come to the front and reports honest readback (`in_front`, `attention_requested`, `reason`); no-op/unavailable/disconnected requests fail explicitly; one shared registry covers human and agent surface routes |
+| **ui** | state · screenshot · open · playhead · select · highlight · **preview** · view · dismiss_note · **focus_window** | Read the notes from `ui.screenshot`. If the preview is still loading or incomplete, use `render.frame` to check the edit. Open/playhead/select/highlight return `ok:true` only after the exact UI client commits observable state; `ui.focus_window` asks the desktop window to come to the front and reports honest readback (`in_front`, `attention_requested`, `reason`); no-op/unavailable/disconnected requests fail explicitly; one shared registry covers human and agent surface routes |
 | **debug** | screenshot | compatibility screenshot primitive for external harnesses; normal agents should prefer `ui.screenshot` |
 | **plugins** | list · enable · call | agent-only scoped-dispatch fence over the same registry; `plugins.list`, `plugins.enable`, and `plugins.call` expose built-in Openverse-assets and matte-runtime capabilities without creating a parallel API |
 | **system** | **system.mcp_test · system.doctor · system.motion_status · system.fetch_tool · system.setup_perception · system.setup_matte · system.set_ffmpeg · system.set_stt_model** | Agent control plus environment/setup cards: Settings > Agent control discovers the exact installed executable, copies a ready MCP client config, and runs a read-only initialize/ping/tools/list/same-engine proxy check; capability cards cover ffmpeg, the Microsoft Visual C++ runtime (Windows), perception/STT, matte, dubbing, diarization, judge CLIs, and disk health; `system.doctor` also lists what each verb needs (`requirements`, or `{feature}` for one verb or feature), and a refusal for a missing tool carries `error.requirement`. `system.motion_status` is a separate fixed read-only runtime/catalog/descriptor check: a discovered checkout, PATH binary, or npm package remains unmanaged and connector execution-unqualified. Install, Repair, Update, and Remove remain unavailable until `MOTION-DIST-01` supplies a verified immutable platform manifest and matching artifact; setup remains consented and local-first |
 
-### Advanced visual-index API
+### Find moment
 
-`media.index` is an explicit advanced API operation that creates legacy visual
-embeddings. It needs the local perception runtime and SigLIP2 model; ordinary
-installed mode uses optional `torch` and `transformers` extras with
-`AutoModel`/`AutoProcessor` resolution for default
-`google/siglip2-base-patch16-224`. Cut has no separate SigLIP fetch/install
-card. Find Moment's **Prepare search** consumes existing visual embeddings and
-never silently starts visual indexing.
+Use **Prepare search** in Find moment to search the evidence already in a
+project. Agents can check coverage with `media.intelligence_status`, prepare
+the evidence with `media.intelligence_rebuild`, and find cited moments with
+`media.intelligence_search`. These steps reuse existing visual embeddings
+and never create missing ones. The legacy `media.index` and `media.search`
+verbs are internal.
 
 WS events: `op_applied · job_progress · render_done · receipt_ready · project_changed · ui_state · doctor_updated · output_folder_changed · chat_updated`
 — `receipt_ready` always follows `render_done`; agents key on `receipt_ready`.
@@ -328,17 +344,19 @@ update still requires confirmation. Automatic checks can be turned off under
 **Settings > Storage & privacy > Network activity**; the choice is stored by
 the native shell, applies immediately to both the launch and periodic checks,
 and the manual "Check for updates" button in Settings > About keeps working.
-On Linux the AppImage updates itself like Windows; a deb or rpm install, which
-belongs to the package manager, only shows the new version with a link to its
-release page and never downloads or installs anything itself.
+On Linux, Cut can install updates when it recognizes the running AppImage
+and both the original file and its parent directory are writable. A symbolic
+link, an image Cut
+cannot replace, or a DEB or RPM install gets a link to the release page.
+In these cases Cut never downloads or installs the update itself.
 Windows, Apple-silicon macOS and Linux AppImage updates are signature-verified
 before install; the release feed is generated only from the verified platform
 artifacts and version-bound GitHub release URLs. Source-build and packaging steps are documented
-in [`docs/public/BUILDING.md`](docs/public/BUILDING.md#official-release-packages).
+in [`docs/public/BUILDING.md`](https://github.com/martinsbrezauckis/shellx-cut/blob/main/docs/public/BUILDING.md#official-release-packages).
 
 ## Security
 
-Read [`SECURITY.md`](SECURITY.md) and the
+Read [`SECURITY.md`](https://github.com/martinsbrezauckis/shellx-cut/blob/main/SECURITY.md) and the
 [local-machine threat model](docs/public/shellx-cut-threat-model.md) before
 exposing the Debug API beyond loopback or enabling unattended agent control.
 The brokered Agent Chat routes are distinct from the machine-wide local
@@ -357,6 +375,8 @@ look for `shellx-cut-engine.log` in your account's folder.
 | Windows | `%LOCALAPPDATA%\ShellX Cut` |
 
 An explicit `SHELLX_CUT_HOME` selects that existing absolute folder instead.
+Choose a private folder. If Cut cannot verify its permissions, it skips the
+log and leaves the folder unchanged. It does not switch to the default log.
 When the log exceeds 4 MiB, the next engine launch keeps it as
 `shellx-cut-engine.log.1`, replacing the previous backup. Cut can run without
 a log. Review it for private file paths before sharing any lines.
@@ -378,9 +398,9 @@ ui/   Vite + React + TS — an API client, NOTHING more. Zero local mutation:
       dedicated cross-project Library workspace · Review rail · status bar.
       Design follows the public feature-surface contract and the local UI rules:
       compact operational panels, stable selectors, wired controls, and
-      advanced diagnostics hidden until needed. Recording source choice keeps
-      Display and Window as separate target classes; Region stays hidden until
-      a real native picker is available.
+      advanced diagnostics hidden until needed. Recording offers Display,
+      Window and, on supported systems, Region. On Linux the system portal
+      controls which sources you can share.
 ```
 
 Headless-first: `cutd` runs without UI; open the UI at any moment and see live
@@ -409,7 +429,9 @@ change the bytes; the receipt's `encode` record names the encoder that ran.
    revision-bound, tip-only `project.group_preview` / `project.group_reject`
    pair, which appends one normal restore and never replays an arbitrary set of
    historical operations. History is never rewritten.
-4. Checkpoints are pointers into the log; diff = ops between two pointers.
+4. Review → Compare edits shows the operations between two points in the log.
+   Cut saves a checkpoint before running a recipe. To name a checkpoint
+   directly, agents use `project.checkpoint` via REST or MCP outside Agent Chat.
 5. Imported assets get `perception.json`: measured facts (word timestamps,
    silences, scenes, beats, LUFS) from local instruments.
 6. `render.final` auto-runs `verify.checks` — deterministic Rust checks over
@@ -427,8 +449,7 @@ change the bytes; the receipt's `encode` record names the encoder that ran.
    deterministic instrument facts (LUFS, silences, and word timings remain the
    measured ground truth; `listened:false`). It accepts Claude, Codex,
    Antigravity, and Grok backend IDs. Claude requires version 2.1.248 or later,
-   restricted Read capability, and a safe copied-frame workspace; Grok requires
-   version 1.0.21 or later and its no-model-tools policy. Codex offers
+   restricted Read capability, and a safe copied-frame workspace. Grok must advertise the required judge flags and support the no-model-tools policy. Codex offers
    direct-frame review when Doctor reports
    `judge.codex.details.judge_ready:true` after its image/schema and tool-free
    admission checks. A detected CLI alone is not admission. Antigravity remains

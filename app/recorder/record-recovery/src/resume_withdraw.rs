@@ -93,10 +93,9 @@ impl ManifestOwner {
             .map_err(|source| crate::manifest::io(&path, source))?;
         // Closed for every other writer until the append is known to be done.
         self.write_blocked = true;
-        // The helper is the journal's only writer for as long as it lives: no
-        // other owner may open it and no other append may run (see
-        // `writer_fence`). The fence moves into the helper and ends with it.
-        let fence = WriterFence::enter(&self.root, &file)?;
+        // Fence the journal until the helper finishes with its file, even
+        // if the caller times out before then (see `writer_fence`).
+        let writer_fence = WriterFence::enter(&self.root, &file)?;
         let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(PENDING));
         let helper_state = std::sync::Arc::clone(&state);
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -106,7 +105,7 @@ impl ManifestOwner {
             .spawn(move || {
                 // Dropped last: the fence outlives the file handle and any
                 // rollback, so a rollback only ever runs as the fenced writer.
-                let _fence = fence;
+                let fence = writer_fence;
                 let mut file = file;
                 before_write();
                 // The write lock of the journal: a writer that is inside its
@@ -116,8 +115,7 @@ impl ManifestOwner {
                 // Inside it the journal at the path must still be this
                 // file: if the torn-tail repair replaced it meanwhile, the
                 // take-back is refused like a cancelled one and writes nothing.
-                let section = match _fence.section(&file) {
-                    Ok(section) => section,
+                let result = match fence.section(&file) {
                     Err(error) => {
                         let _ = helper_state.compare_exchange(
                             PENDING,
@@ -125,31 +123,37 @@ impl ManifestOwner {
                             Ordering::AcqRel,
                             Ordering::Acquire,
                         );
-                        let _ = sender.send(Err(error));
-                        return;
+                        Err(error)
+                    }
+                    Ok(section) => {
+                        // Past the deadline the caller cancels a helper that has not
+                        // started: it then writes nothing at all.
+                        if helper_state
+                            .compare_exchange(PENDING, WRITING, Ordering::AcqRel, Ordering::Acquire)
+                            .is_err()
+                        {
+                            return;
+                        }
+                        #[cfg(test)]
+                        if let Some(in_write) = in_write {
+                            in_write();
+                        }
+                        crate::manifest_append::append_bytes_checked(
+                            section,
+                            &mut file,
+                            &helper_path,
+                            &bytes,
+                            #[cfg(test)]
+                            None,
+                        )
+                        .map_err(|(error, _)| error)
                     }
                 };
-                // Past the deadline the caller cancels a helper that has not
-                // started: it then writes nothing at all.
-                if helper_state
-                    .compare_exchange(PENDING, WRITING, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
-                {
-                    return;
-                }
-                #[cfg(test)]
-                if let Some(in_write) = in_write {
-                    in_write();
-                }
-                let result = crate::manifest_append::append_bytes_checked(
-                    section,
-                    &mut file,
-                    &helper_path,
-                    &bytes,
-                    #[cfg(test)]
-                    None,
-                );
-                let _ = sender.send(result.map_err(|(error, _)| error));
+                // The caller can reopen the journal as soon as it receives
+                // either result. Release the file and then its fence first.
+                drop(file);
+                drop(fence);
+                let _ = sender.send(result);
             })
             .map_err(|source| crate::manifest::io(&path, source))?;
         match receiver.recv_timeout(deadline) {

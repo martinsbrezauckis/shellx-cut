@@ -1,4 +1,4 @@
-//! Runner-pinned executable bundle admission for the desktop shell.
+//! Pinned executable bundle admission for the desktop shell.
 //!
 //! This module owns generic bundle parsing and the Cut-specific ffmpeg/ffprobe
 //! selection. `tools.rs` keeps normal discovery and engine override wiring.
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The desktop's independent observation of the generic Runner executable
+/// The desktop's independent observation of the generic executable
 /// bundle. Cut selects only its two product-owned names after the shared parser
 /// has validated the sealed root, target host, entry metadata, and hashes.
 #[derive(Debug, Clone, Default)]
@@ -93,8 +93,7 @@ pub(super) fn resolve(
         }
         Ok(Some(schema)) if schema != PINNED_EXECUTABLE_BUNDLE_CONTEXT_CONTRACT => {
             return PinnedExecutableBundleResolution::Rejected {
-                reason: "Runner executable bundle context schema is not supported by ShellX Cut"
-                    .into(),
+                reason: "Executable bundle context schema is not supported by ShellX Cut".into(),
             };
         }
         Ok(Some(_)) => {}

@@ -19,6 +19,6 @@ pub(crate) enum WindowsPauseSessionError {
     Owner(#[allow(dead_code)] PauseSessionOwnerError),
     Lifecycle,
     Join(#[allow(dead_code)] record_capture::windows_pause_pilot::WindowsPausePilotChannelError),
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(all(test, windows), target_os = "macos"))]
     Setup,
 }

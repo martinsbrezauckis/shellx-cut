@@ -8,6 +8,8 @@ pub(super) fn run_publication(
     receiver: &Receiver<Publication>,
     first_path: PathBuf,
     prepare: Option<SyncSender<PreparePart>>,
+    ffmpeg: &str,
+    ffprobe: &str,
 ) -> Result<Checkpoints> {
     let mut logical = Some((0_u64, first_path));
     let mut expected_start = 0;
@@ -81,7 +83,15 @@ pub(super) fn run_publication(
             return Err(error("Windows writer arrived while the journal is paused"));
         };
         let paused = pause_reply.is_some();
-        let result = publish_part(&mut checkpoints, slot, expected_start, part, paused);
+        let result = publish_part(
+            &mut checkpoints,
+            slot,
+            expected_start,
+            part,
+            paused,
+            ffmpeg,
+            ffprobe,
+        );
         if let Some(reply) = pause_reply {
             let result = result.map(|_| ()).map_err(|_| {
                 error("The paused recording could not be saved. Check the recording folder.")
@@ -119,6 +129,8 @@ fn publish_part(
     expected_start: u64,
     part: RetiredPart,
     pause: bool,
+    ffmpeg: &str,
+    ffprobe: &str,
 ) -> Result<NextPart> {
     let empty_boundary = part.timing.accepted_frames() == 0
         && part.end_ms == part.reserved_start_ms
@@ -156,14 +168,16 @@ fn publish_part(
     close_result?;
     if empty_boundary {
         let encoder_path = match &stage {
-            WriterStage::Journal => logical.1.as_path(),
-            WriterStage::Private(private) => private.path(),
+            WriterStage::Journal => logical.1.clone(),
+            WriterStage::Private(private) => private
+                .path()
+                .ok_or_else(|| error("The empty recording part has no private stage."))?,
         };
-        remove_empty_writer_header(encoder_path)?;
+        remove_empty_writer_header(&encoder_path)?;
         let empty = EmptyOpenPart {
             accepted_frames: 0,
             writer_closed: true,
-            encoder_path,
+            encoder_path: &encoder_path,
         };
         if pause {
             checkpoints.pause_start_dropping_empty(end_ms, logical.0, empty)?;
@@ -177,7 +191,7 @@ fn publish_part(
         if start_ms >= end_ms {
             return Err(error("Windows writer has no positive media span"));
         }
-        checkpoints.publish_windows_wgc(
+        checkpoints.publish_with_tools(
             logical.0,
             &logical.1,
             CheckpointFacts {
@@ -186,6 +200,8 @@ fn publish_part(
                 event_offset_ms: start_ms,
                 audio_offset_ms: None,
             },
+            ffmpeg,
+            ffprobe,
             Some(&timing),
         )?;
         if pause {

@@ -1,4 +1,5 @@
-import type { KeyboardEvent, MouseEvent } from 'react'
+import type { MouseEvent } from 'react'
+import { RulerGuide, RulerPin } from '../../ds/controls'
 import type { Comment, Marker, Project } from '../../lib/client'
 import { MARKER_COLOR_SWATCH } from '../../lib/clientModel'
 import { resolveCommentTime } from '../../lib/commentAnchors'
@@ -13,10 +14,11 @@ interface TimelineRulerProps {
   markers: Marker[]
   comments: Comment[]
   project: Project | null
+  markerMenuId?: string
   markerGhost: { id: string; atMs: number } | null
   onRulerRangeDown: (e: MouseEvent<HTMLDivElement>) => void
-  onMarkerDown: (e: MouseEvent<HTMLDivElement>, marker: Marker) => void
-  onMarkerContextMenu: (e: MouseEvent<HTMLDivElement>, marker: Marker) => void
+  onMarkerDown: (e: MouseEvent<HTMLButtonElement>, marker: Marker) => void
+  onMarkerContextMenu: (e: MouseEvent<HTMLButtonElement>, marker: Marker) => void
   onSeek: (atMs: number) => void
   onOpenComment: (id: string) => void
 }
@@ -31,6 +33,7 @@ export default function TimelineRuler({
   comments,
   project,
   markerGhost,
+  markerMenuId,
   onRulerRangeDown,
   onMarkerDown,
   onMarkerContextMenu,
@@ -48,41 +51,50 @@ export default function TimelineRuler({
         ))}
         {markers.map((m) => {
           const cls = markerClass(m)
-          const dragging = markerGhost?.id === m.id
-          const draggable = cls === 'plain'
-          const openKeyboardMenu = (event: KeyboardEvent<HTMLDivElement>) => {
-            if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
-            event.preventDefault()
-            const rect = event.currentTarget.getBoundingClientRect()
-            event.currentTarget.dispatchEvent(new globalThis.MouseEvent('contextmenu', {
-              bubbles: true,
-              cancelable: true,
-              clientX: rect.left + Math.min(8, rect.width / 2),
-              clientY: rect.top + Math.min(8, rect.height / 2),
+          const left = msToPx(m.at_ms, zoom)
+          const label = m.label + (m.note ? ` · ${m.note}` : '')
+          if (cls !== 'plain') return (
+            <RulerGuide key={m.id} kind={cls} style={{ left }} tooltip={label}
+              data-cut-marker={m.id}
+              data-cut-action="timeline-marker"
+              data-cut-marker-class={cls}
+              data-cut-marker-color={m.color ?? 'default'} />
+          )
+          const openMenu = (button: HTMLButtonElement) => {
+            const rect = button.getBoundingClientRect()
+            button.dispatchEvent(new globalThis.MouseEvent('contextmenu', {
+              bubbles: true, cancelable: true,
+              clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
             }))
           }
           return (
-            <Hint as="div"
+            <RulerPin
               key={m.id}
-              className={`tl-marker-tri tl-marker-tri--${cls}${dragging ? ' tl-marker-tri--dragging' : ''}${draggable ? '' : ' tl-marker-tri--fixed'}`}
-              style={{
-                left: msToPx(m.at_ms, zoom),
-                // Marker color: the triangle is a CSS border trick, so the
-                // fill IS border-top-color. Only user ('plain') markers carry
-                // a color (core refuses coloring system markers).
-                ...(m.color && cls === 'plain' ? { borderTopColor: MARKER_COLOR_SWATCH[m.color] } : {}),
-              }}
-              tip={`${m.label}${m.note ? ` · ${m.note}` : ''}${draggable ? ' — drag to move' : ''}`}
+              kind="marker"
+              dragging={markerGhost?.id === m.id}
+              style={{ left, borderTopColor: m.color && MARKER_COLOR_SWATCH[m.color] }}
+              tooltip={`${label} — drag to move`}
               data-cut-marker={m.id}
               data-cut-action="timeline-marker"
               data-cut-marker-class={cls}
               data-cut-marker-color={m.color ?? 'default'}
-              tabIndex={draggable ? 0 : undefined}
-              role={draggable ? 'button' : undefined}
-              aria-label={draggable ? `Marker ${m.label} menu` : undefined}
-              onMouseDown={draggable ? (e) => onMarkerDown(e, m) : (e) => e.stopPropagation()}
-              onContextMenu={draggable ? (e) => onMarkerContextMenu(e, m) : (e) => { e.preventDefault(); e.stopPropagation() }}
-              onKeyDown={draggable ? openKeyboardMenu : undefined}
+              aria-label={`Marker ${m.label} menu`}
+              aria-haspopup="menu"
+              aria-expanded={markerMenuId === m.id}
+              onMouseDown={(e) => onMarkerDown(e, m)}
+              onContextMenu={(e) => onMarkerContextMenu(e, m)}
+              onClick={(e) => { if (e.detail === 0) openMenu(e.currentTarget) }}
+              onKeyDown={(e) => {
+                if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return
+                e.preventDefault()
+                // Windows Chromium also opens a menu on ContextMenu release. Keep focus here until then.
+                if (e.key === 'F10') openMenu(e.currentTarget)
+              }}
+              onKeyUp={(e) => {
+                if (e.key !== 'ContextMenu') return
+                e.preventDefault()
+                openMenu(e.currentTarget)
+              }}
             />
           )
         })}
@@ -90,11 +102,12 @@ export default function TimelineRuler({
           .filter((c) => c.status !== 'dismissed')
           .map((c) => ({ comment: c, time: resolveCommentTime(project, c) }))
           .map(({ comment: c, time }) => (
-            <Hint as="button"
+            <RulerPin kind="comment"
               key={c.id}
-              className={`tl-comment-pin tl-comment-pin--${c.status} tl-comment-pin--anchor-${time.status}`}
+              addressed={c.status === 'addressed'}
+              stale={time.status === 'stale'}
               style={{ left: msToPx(time.atMs, zoom) }}
-              tip={`${timecode(time.atMs)} — ${c.text}${time.status === 'stale' ? ' · original clip missing' : ''}`}
+              tooltip={`${timecode(time.atMs)} — ${c.text}${time.status === 'stale' ? ' · original clip missing' : ''}`}
               data-cut-comment-pin={c.id}
               data-cut-comment-anchor={time.status}
               aria-label={`review comment: ${c.text}`}
@@ -107,8 +120,7 @@ export default function TimelineRuler({
             />
           ))}
         {markerGhost && (
-          <div
-            className="tl-marker-ghost"
+          <RulerGuide kind="ghost"
             data-cut-marker-ghost={markerGhost.id}
             style={{ left: msToPx(markerGhost.atMs, zoom) }}
           />

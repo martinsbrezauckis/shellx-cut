@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use record_core::{error_codes, RecordError, Result};
-use record_recovery::PrivateStaging;
+use record_recovery::PrivateStagingGuard;
 
 use crate::checkpoint::Checkpoints;
 use crate::windows_wgc_timing::WgcTimingRecorder;
@@ -40,7 +40,7 @@ pub(crate) enum WriterStage {
     Journal,
     /// Subsequent writers use a separately reserved private stage. This
     /// cannot be published until the preceding checkpoint has passed decode.
-    Private(PrivateStaging),
+    Private(PrivateStagingGuard),
 }
 
 pub(crate) struct RetiredPart {
@@ -94,7 +94,14 @@ impl BackgroundWindowsPublisher {
         let worker = thread::Builder::new()
             .name("cut-wgc-checkpoints".into())
             .spawn(move || {
-                let result = run_publication(checkpoints, &receiver, first_path, prepare_sender);
+                let result = run_publication(
+                    checkpoints,
+                    &receiver,
+                    first_path,
+                    prepare_sender,
+                    &ffmpeg,
+                    &ffprobe,
+                );
                 if let Err(failure) = &result {
                     *failure_for_thread
                         .lock()
@@ -294,7 +301,14 @@ fn install_closed_stage(stage: &mut WriterStage, logical: &Path) -> Result<()> {
     match stage {
         WriterStage::Journal => Ok(()),
         WriterStage::Private(private) => {
-            record_recovery::publish_new_synced(private.path(), logical).map_err(|cause| {
+            let source = private.path().ok_or_else(|| {
+                RecordError::new(
+                    error_codes::IO,
+                    "install closed Windows writer",
+                    "private staging ownership was already transferred",
+                )
+            })?;
+            record_recovery::publish_new_synced(&source, logical).map_err(|cause| {
                 RecordError::new(
                     error_codes::IO,
                     "install closed Windows writer",

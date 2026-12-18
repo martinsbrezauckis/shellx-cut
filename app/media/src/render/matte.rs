@@ -119,7 +119,8 @@ pub(super) fn background_filter_for(
                     format!("{b601}{to_hdr}")
                 }
             } else {
-                String::new()
+                // A replacement asset bypasses the normal clip PREP slot.
+                super::source_prep::bt601_to_bt709_filter(&super::source_color::source_color(asset))
             };
             Ok(format!(
                 "[{idx}:v]trim=start=0:end={dur},setpts=PTS-STARTPTS,\

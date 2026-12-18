@@ -104,7 +104,7 @@ pub(super) fn load_index(project_dir: &Path) -> Option<MediaEvidenceIndex> {
     crate::output_paths::existing_plain_project_relative_dir(project_dir, Path::new("indexes"))
         .ok()?;
     let bytes =
-        crate::vissearch::read_bounded_file(&index_path(project_dir), MAX_EVIDENCE_INDEX_BYTES)
+        cut_core::store::read_bounded_file(&index_path(project_dir), MAX_EVIDENCE_INDEX_BYTES)
             .ok()?;
     let index: MediaEvidenceIndex = serde_json::from_slice(&bytes).ok()?;
     (index.schema == INDEX_SCHEMA).then_some(index)

@@ -261,42 +261,35 @@ pub(in crate::dispatch) fn validate_split_metadata_projection(
         topology.sync_active_sequence();
 
         match op.verb.as_str() {
-            "title.add" => {
-                if let Some(clip) = added_clip_id(op) {
-                    let bytes = bounded_overlay_metadata_bytes(
-                        &op.args,
-                        MAX_OVERLAY_METADATA_OPERATION_BYTES,
-                        "title.add",
-                        &op.op_id,
-                    )?;
-                    replace_overlay_metadata(
-                        &mut title_entries,
-                        &mut budget,
-                        clip,
-                        OverlayMetadataEntry {
-                            projected_bytes: bytes,
-                        },
-                        "title.add",
-                        &op.op_id,
-                    )?;
-                }
+            "project.package_create" => {
+                seed_portable(
+                    &topology,
+                    &mut title_entries,
+                    &mut shape_entries,
+                    &mut budget,
+                )?;
             }
-            "edit.add_shape" => {
+            "title.add" | "edit.add_shape" => {
                 if let Some(clip) = added_clip_id(op) {
                     let bytes = bounded_overlay_metadata_bytes(
                         &op.args,
                         MAX_OVERLAY_METADATA_OPERATION_BYTES,
-                        "edit.add_shape",
+                        &op.verb,
                         &op.op_id,
                     )?;
+                    let entries = if op.verb == "title.add" {
+                        &mut title_entries
+                    } else {
+                        &mut shape_entries
+                    };
                     replace_overlay_metadata(
-                        &mut shape_entries,
+                        entries,
                         &mut budget,
                         clip,
                         OverlayMetadataEntry {
                             projected_bytes: bytes,
                         },
-                        "edit.add_shape",
+                        &op.verb,
                         &op.op_id,
                     )?;
                 }
@@ -309,6 +302,49 @@ pub(in crate::dispatch) fn validate_split_metadata_projection(
             }
             _ => {}
         }
+    }
+    Ok(())
+}
+
+pub(in crate::dispatch) fn validate_portable_overlays(
+    project: &cut_core::Project,
+) -> Result<(), CutError> {
+    seed_portable(
+        project,
+        &mut Default::default(),
+        &mut Default::default(),
+        &mut Default::default(),
+    )
+}
+
+// A baseline entry already includes the folded updates. Charge it once
+// against the same descendant and total limits as ordinary overlay edits.
+fn seed_portable(
+    project: &cut_core::Project,
+    titles: &mut std::collections::BTreeMap<String, OverlayMetadataEntry>,
+    shapes: &mut std::collections::BTreeMap<String, OverlayMetadataEntry>,
+    budget: &mut OverlayMetadataBudget,
+) -> Result<(), CutError> {
+    for (clip, overlay) in &project.portable_overlays {
+        let args = &overlay.args;
+        let projected_bytes = bounded_overlay_metadata_bytes(
+            args,
+            MAX_OVERLAY_METADATA_ENTRY_BYTES,
+            "project.package_create",
+            "baseline",
+        )?;
+        let shape = args.get("shape").is_some();
+        if overlay_specs::drawing_args(args, shape)? != *args {
+            return Err(overlay_specs::invalid_settings());
+        }
+        replace_overlay_metadata(
+            if shape { &mut *shapes } else { &mut *titles },
+            budget,
+            clip,
+            OverlayMetadataEntry { projected_bytes },
+            "project.package_create",
+            "baseline",
+        )?;
     }
     Ok(())
 }

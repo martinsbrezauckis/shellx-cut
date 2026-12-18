@@ -1,5 +1,5 @@
 //! Provenance of reply text: outside parser, I/O and journal text never reaches
-//! a Generate refusal cause or an envelope warning (RULE-ERROR-TEXT-203).
+//! a Generate refusal cause or an envelope warning.
 use super::*;
 use std::path::Path;
 
@@ -424,13 +424,10 @@ mod restored_motion_sentence {
 /// when it matches none of the path or OS-error patterns.
 #[test]
 fn delegated_io_errors_are_replaced_by_origin_not_by_text_pattern() {
-    let io = std::io::Error::other("benign looking words only");
-    let error = cut_core::CutError::from(io);
+    let mut error = cut_core::CutError::from(std::io::Error::other("detail"));
     assert!(error.io_diagnostic.is_some());
-    assert!(
-        error.cause.contains("benign looking words only"),
-        "fixture must carry outside text: {error:?}"
-    );
+    // Simulate a caller adding its own detail after the safe conversion.
+    error.cause = "benign looking words only".into();
     let mapped = crate::generate_handlers::sanitize_delegated_generate_error(error);
     assert_fixed_text(
         "delegated io error",

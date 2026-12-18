@@ -49,6 +49,7 @@ fn agent_only_verbs_remain_registered() {
         "media.index_status",
         "library.use",
         "screen_record.autoedit",
+        "screen_record.scene_activate",
     ] {
         let verb = registry
             .get(name)

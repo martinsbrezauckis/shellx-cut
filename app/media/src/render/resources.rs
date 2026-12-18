@@ -186,7 +186,16 @@ pub(crate) fn estimate_memory_for(
         crate::render::plan_windows(edl, window_ms, project.settings.fps),
         project.settings.fps,
     );
-    let at_once = parallel_windows(window_ms, w, h, overlays, cores) as u64;
+    // Estimate conservatively on Linux without probing cgroups. Execution
+    // checks governance and may use fewer windows for a RAM percentage.
+    let at_once = parallel_windows(
+        window_ms,
+        w,
+        h,
+        overlays,
+        cores as usize,
+        cfg!(target_os = "linux"),
+    ) as u64;
     // Each window's ffmpeg gets `-threads <cores / windows at once>` before its
     // first input (`render_command_governed`), so a source without its own
     // decoder count decodes with that many threads, and every window costs
@@ -213,27 +222,49 @@ pub(crate) fn estimate_memory_for(
     worst
 }
 
-/// Windows a segmented render runs at once: 1 unless opted in (mirrors
-/// `plan_seg_resources`; its cgroup check is not repeated, which can only
-/// make this larger).
-fn parallel_windows(window_ms: u64, w: u32, h: u32, overlays: usize, cores: u64) -> usize {
-    let cores = cores.max(1) as usize;
-    if let Some(n) = std::env::var("SHELLX_CUT_RENDER_PARALLEL")
-        .ok()
+/// Shared by the segmented memory estimate and the render workers.
+pub(super) fn parallel_windows(
+    window_ms: u64,
+    w: u32,
+    h: u32,
+    overlays: usize,
+    cores: usize,
+    governed: bool,
+) -> usize {
+    parallel_windows_for(
+        std::env::var("SHELLX_CUT_RENDER_PARALLEL").ok().as_deref(),
+        std::env::var("SHELLX_CUT_RENDER_RAM_PCT").ok().as_deref(),
+        cores,
+        governed,
+        crate::ffmpeg::total_ram_bytes,
+        super::per_window_mem_mb(window_ms, w, h, overlays),
+    )
+}
+
+fn parallel_windows_for(
+    explicit: Option<&str>,
+    ram_pct: Option<&str>,
+    cores: usize,
+    governed: bool,
+    total_ram_bytes: impl FnOnce() -> u64,
+    per_window_mb: f64,
+) -> usize {
+    let cores = cores.max(1);
+    if let Some(n) = explicit
         .and_then(|s| s.trim().parse::<usize>().ok())
         .filter(|n| *n >= 1)
     {
         return n.min(cores);
     }
-    let pct = std::env::var("SHELLX_CUT_RENDER_RAM_PCT")
-        .ok()
+    let pct = ram_pct
         .and_then(|s| s.trim().parse::<f64>().ok())
         .filter(|n| (10.0..=90.0).contains(n));
-    let ram_mb = crate::ffmpeg::total_ram_bytes() as f64 / (1024.0 * 1024.0);
     match pct {
-        Some(pct) if cfg!(target_os = "linux") && ram_mb > 0.0 => {
-            let per = crate::render::per_window_mem_mb(window_ms, w, h, overlays).max(256.0);
-            ((ram_mb * pct / 100.0 / per).floor() as usize).clamp(1, cores.min(8))
+        Some(pct) if governed => {
+            let ram_mb = total_ram_bytes() as f64 / (1024.0 * 1024.0);
+            let budget_mb = ram_mb * (pct / 100.0);
+            let by_ram = (budget_mb / per_window_mb.max(256.0)).floor() as usize;
+            by_ram.clamp(1, cores.min(8))
         }
         _ => 1,
     }

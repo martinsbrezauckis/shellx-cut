@@ -2,6 +2,7 @@
 // the quality checks, and every export by group. Moved out of index.tsx. Each export row is one component so its
 // controls can ask the rules (one id per kind; the row's identity stays in its own data-cut-* attribute).
 
+import { ScrollArea } from '../ds/containers/index'
 import { Icon } from '../icons'
 import { Button, IconButton } from '../ds/controls/index'
 import { Availability, ReasonLine, useControl } from '../lib/availability'
@@ -77,7 +78,7 @@ export function ExportMenu(p: ExportMenuProps) {
   const odd = useControl('export-reason-odd', { 'export.odd-size': p.oddProjectSize && !p.videoToolsMissing })
   const line = tools.state !== 'ready' ? tools : odd.state !== 'ready' ? odd : null
   return (
-    <div className="tb-export-body" data-cut-export-menu>
+    <ScrollArea label="Export options" className="tb-export-body" data-cut-export-menu>
       {line && <ReasonLine answer={line} id="cut-export-reason" onNext={line.rule === 'tools.video-missing' ? p.onInstallTools : undefined} />}
       <div className="tb-menu-dest" data-cut-render-queue-section>
         <Button variant="quiet" icon={<Icon name="render" size={14} />} data-cut-render-queue-open onClick={p.onQueue}>Render queue…</Button>
@@ -113,6 +114,6 @@ export function ExportMenu(p: ExportMenuProps) {
           ))}
         </div>
       ))}
-    </div>
+    </ScrollArea>
   )
 }

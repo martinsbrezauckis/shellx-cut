@@ -10,6 +10,22 @@ fn timing(offset_ms: Option<u64>) -> SystemAudioTiming {
     }
 }
 
+#[tokio::test]
+async fn saved_signal_note_distinguishes_absent_omitted_and_unreadable_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("system.wav");
+    std::fs::write(&path, b"incomplete").unwrap();
+    assert!(super::saved_signal_note(None, true).await.is_none());
+    assert!(super::saved_signal_note(Some(&path), true)
+        .await
+        .unwrap()
+        .contains("received no system audio"));
+    assert!(super::saved_signal_note(Some(&path), false)
+        .await
+        .unwrap()
+        .contains("could not check"));
+}
+
 #[test]
 fn delayed_packet_offsets_create_honest_shorter_placements() {
     for (offset, expected_at, expected_duration) in

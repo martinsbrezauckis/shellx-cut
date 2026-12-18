@@ -3,7 +3,7 @@
 // option. No React, no DOM: ds-inputs-select-model.test.ts runs it in Node, and
 // Select.tsx only wires events to these functions.
 //
-// Behaviour decided here (and written in HANDOFF.md):
+// Keyboard behavior:
 // - Moving is clamped at the ends (no wrap), as the native lists of Windows and
 //   macOS do, and as the WAI-ARIA select-only combobox example does.
 // - Page keys move by a page: the number of rows the list shows, at least 1.

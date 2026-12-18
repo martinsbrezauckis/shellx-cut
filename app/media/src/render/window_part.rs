@@ -1,5 +1,4 @@
-//! A render window shows exactly the frames the whole-timeline render shows
-//! (row 194).
+//! A render window shows the same frames as the full timeline over that interval.
 //!
 //! The whole render gives a clip the frames `F(start)..F(end)` of the timeline
 //! (`frame_budget`): its own frame `j` is output frame `F(start) + j`. Inside

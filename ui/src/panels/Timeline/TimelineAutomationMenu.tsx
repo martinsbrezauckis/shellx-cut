@@ -17,7 +17,7 @@ export interface AutomationMenuArgs {
   onCutToBeat: () => void | Promise<void>
   /** Ignored: the toolbar's own status line shows the note (the copy inside the menu is gone). */
   syncNote?: string | null
-  /** The scene and silence tools as entries: wp12a's `useGlobalToolItems(project)`, called once by the toolbar. */
+  /** The scene and silence tools as entries: `useGlobalToolItems(project)`, called once by the toolbar. */
   tools: { items: readonly MenuEntry[]; note: string | null }
 }
 

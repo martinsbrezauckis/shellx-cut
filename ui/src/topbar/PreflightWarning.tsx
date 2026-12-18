@@ -1,6 +1,7 @@
 import type { PregateReport, PregateRisk } from '../lib/client'
 import { openCutManual } from '../lib/manual'
-import { Button } from '../ds/controls/index'
+import { Disclosure, FactList, List, Row } from '../ds/containers/index'
+import { Badge, Button } from '../ds/controls/index'
 import { Dialog } from '../ds/overlays/index'
 import { ExportCheckWarningBody } from '../components/exportChecks'
 import type { ExportCheckActionHandler } from '../components/exportChecks/ExportCheckList'
@@ -15,10 +16,10 @@ interface PreflightWarningProps {
   onAction?: ExportCheckActionHandler
 }
 
-const severityLabel = (severity: PregateRisk['severity']) => {
-  if (severity === 'high') return 'Warning'
-  if (severity === 'med') return 'Review'
-  return 'Note'
+const severityBadge = (severity: PregateRisk['severity']) => {
+  if (severity === 'high') return <Badge status="error">Warning</Badge>
+  if (severity === 'med') return <Badge status="review">Review</Badge>
+  return <Badge>Note</Badge>
 }
 
 const RISK_COPY: Record<string, { title: string; guidance: string; guide: string }> = {
@@ -107,60 +108,59 @@ export function PreflightWarningContent(props: PreflightWarningProps) {
   const risks = (report.risks ?? []).filter((risk) => !checks || !PREGATE_RISK_KINDS.has(risk.kind))
   const uninstrumented = checks ? [] : report.uninstrumented_assets ?? []
   const continueLabel = actionLabel === 'rendering queued deliveries' ? 'Queue anyway' : 'Export anyway'
-  const guideFeature = risks.map((risk) => riskCopyFor(risk).guide).find(Boolean) ?? 'cut.export.preflight'
+  const warnings = risks.map((risk, index) => {
+    const { title, guidance, guide } = riskCopyFor(risk, uninstrumented.length > 0)
+    return { risk, key: `${risk.kind}-${index}`, title: title + formatRange(risk), guidance, guide }
+  })
+  const guideFeature = warnings[0]?.guide ?? 'cut.export.preflight'
   const summary = `Review these warnings and checks that could not be completed before ${actionLabel}. You can cancel to make changes or choose to continue anyway.`
   return (
     <>
       <div className="tb-pregate-body" data-cut-pregate-blocked="false">
         {checks ? null : <p>{summary}</p>}
-      {checks ? <ExportCheckWarningBody checks={checks} onAction={onAction} /> : null}
-      {(risks.length > 0 || uninstrumented.length > 0) && (
-        <ul className="tb-pregate-risks">
-          {risks.map((risk, index) => (
-            <li key={`${risk.kind}-${index}`} data-cut-pregate-risk data-cut-pregate-risk-kind={risk.kind} data-severity={risk.severity}>
-              <span className="tb-pregate-sev">{severityLabel(risk.severity)}</span>
-              <span>
-                <b>{riskCopyFor(risk, uninstrumented.length > 0).title}</b>
-                {formatRange(risk)}
-                <small>{riskCopyFor(risk, uninstrumented.length > 0).guidance}</small>
-              </span>
-            </li>
-          ))}
-          {uninstrumented.length > 0 && (
-            <li data-cut-pregate-risk data-severity="low">
-              <span className="tb-pregate-sev">Note</span>
-              <span>Black or frozen picture, sound levels and black borders were not checked for {uninstrumented.length} file{uninstrumented.length === 1 ? '' : 's'} because there are no saved analysis results. Review these files in the timeline before exporting. If analysis is unavailable, check the captions tools in Settings &gt; AI &amp; transcription.</span>
-            </li>
+        {checks && <ExportCheckWarningBody checks={checks} onAction={onAction} />}
+        {(warnings.length > 0 || uninstrumented.length > 0) && (
+          <List label="Export warnings" roving={false}>
+            {warnings.map(({ key, risk, title, guidance }) => (
+              <Row
+                key={key}
+                data-cut-pregate-risk
+                data-cut-pregate-risk-kind={risk.kind}
+                data-severity={risk.severity}
+                leading={severityBadge(risk.severity)}
+                primary={<span className="tb-pregate-title">{title}</span>}
+              >
+                <span className="tb-pregate-guidance">{guidance}</span>
+              </Row>
+            ))}
+            {uninstrumented.length > 0 && (
+              <Row data-cut-pregate-risk data-severity="low" leading={severityBadge('low')} primary={<span className="tb-pregate-title">Files not checked</span>}>
+                <span className="tb-pregate-guidance">Black or frozen picture, sound levels and black borders were not checked for {uninstrumented.length} file{uninstrumented.length === 1 ? '' : 's'} because there are no saved analysis results. Review these files in the timeline before exporting. If analysis is unavailable, check the captions tools in Settings &gt; AI &amp; transcription.</span>
+              </Row>
+            )}
+          </List>
+        )}
+        <Disclosure
+          title="Details"
+          variant="details"
+          keepMounted
+          data-cut-pregate-details-toggle
+          containerProps={{ 'data-cut-pregate-details': '' }}
+        >
+          <FactList items={[
+            { label: 'Files with saved analysis', value: report.perception_assets ?? 0 },
+            { label: 'Files not checked', value: (report.uninstrumented_assets ?? []).length },
+          ]} />
+          {warnings.length > 0 && (
+            <List label="Check details" roving={false}>
+              {warnings.map(({ key, risk, title, guidance }) => (
+                <Row key={key} primary={<span className="tb-pregate-title">{title}</span>}>
+                  <span className="tb-pregate-guidance">{guidance}{resourceMeasurements(risk)}</span>
+                </Row>
+              ))}
+            </List>
           )}
-        </ul>
-      )}
-      <details className="tb-pregate-details" data-cut-pregate-details>
-        <summary data-cut-pregate-details-toggle>Details</summary>
-        <dl>
-          <div>
-            <dt>Files with saved analysis</dt>
-            <dd>{report.perception_assets ?? 0}</dd>
-          </div>
-          <div>
-            <dt>Files not checked</dt>
-            <dd>{(report.uninstrumented_assets ?? []).length}</dd>
-          </div>
-          {risks.length > 0 && (
-            <div>
-              <dt>Check details</dt>
-              <dd>
-                <ul className="tb-pregate-detail-list">
-                  {risks.map((risk, index) => (
-                    <li key={`${risk.kind}-detail-${index}`}>
-                      <b>{riskCopyFor(risk, uninstrumented.length > 0).title}</b>{formatRange(risk)} — {riskCopyFor(risk, uninstrumented.length > 0).guidance}{resourceMeasurements(risk)}
-                    </li>
-                  ))}
-                </ul>
-              </dd>
-            </div>
-          )}
-        </dl>
-      </details>
+        </Disclosure>
       </div>
       <div className="tb-pregate-actions">
         <>

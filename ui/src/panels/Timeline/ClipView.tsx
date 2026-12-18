@@ -2,6 +2,7 @@ import { memo, type KeyboardEvent, type MouseEvent } from 'react'
 import { Icon } from '../../icons'
 import { Badge, Button, IconButton } from '../../ds/controls'
 import { TRACK_HEIGHT, msToPx, shortDur, type LaidItem } from './layout'
+import { ruleSentence } from './timelineSentences'
 import WaveformCanvas from './WaveformCanvas'
 import { Hint } from '../../components/Hint'
 import { useMediaUrl } from '../../lib/MediaImage'
@@ -133,7 +134,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
   return (
     <Hint as="div"
       className={[
-        'tl-clip',
+        'tl-clip ds-focusable ds-focusable--inset',
         `tl-clip--${item.kind}`,
         item.isImage ? 'tl-clip--image' : '',
         item.motionLink ? 'tl-clip--motion' : '',
@@ -144,7 +145,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
         changed ? 'tl-clip--changed' : '',
       ].join(' ')}
       style={{ left, width }}
-      tip={clipTitle}
+      tip={locked ? `${clipTitle} · ${ruleSentence('track.locked')}` : clipTitle}
       data-cut-action="clip"
       data-cut-clip={item.id}
       data-cut-locked={locked || undefined}
@@ -152,7 +153,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
       data-cut-changed-asset={changed ? item.asset : undefined}
       tabIndex={0}
       role="group"
-      aria-label={`${label} clip context menu${syncTip}`}
+      aria-label={`${label} clip context menu${selected ? ', selected' : ''}${syncTip}`}
       aria-keyshortcuts="Shift+F10 ContextMenu"
       onMouseDown={(e) => onClipDown(e, item, 'move')}
       onKeyDown={openKeyboardMenu}

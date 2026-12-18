@@ -47,7 +47,7 @@ fn runtime_from_sidecar(
 ) -> Option<Runtime> {
     let native_context = sidecar.native_context.is_some();
     let (python, script) = if native_context {
-        // The Runner context pins the interpreter. The YuNet script/model stay
+        // The prepared context pins the interpreter. The YuNet script/model stay
         // in the application inventory, so no FACE_* override may replace
         // either selection for an admitted native run.
         let script = sidecar

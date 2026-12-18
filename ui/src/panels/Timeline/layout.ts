@@ -7,6 +7,7 @@
 
 import { isIdentityTransform, type Clip, type ClipFade, type ClipMarker, type ClipGrade, type ClipTransform, type Marker, type MotionClipLink, type Project, type Track, type TrackKind } from '../../lib/client'
 import { sourceAtPlayheadForLayout, sourceFrameMatchForLayout, sourceTimelineOccurrencesForLayout, type SourceAt, type SourceFrameMatch, type SourceTimelineOccurrence } from './sourceMapping'
+export { shortDuration as shortDur } from '../../lib/shortDuration'
 export type { SourceAt, SourceFrameMatch, SourceTimelineOccurrence } from './sourceMapping'
 
 // ---------------------------------------------------------------------------
@@ -197,7 +198,7 @@ function mediaClipFrom(c: Clip): MediaClip | null {
  * menu-local track-id checks: every timeline consumer receives this same
  * projection through `LaidItem.contentClass`.
  */
-function mediaContentClass(track: Track, clip: MediaClip, imageAssets?: Set<string>): TimelineContentClass {
+export function mediaContentClass(track: Track, clip: MediaClip, imageAssets?: Set<string>): TimelineContentClass {
   if (track.kind === 'audio') return 'audio'
   if (typeof clip.shape_kind === 'string') return 'shape'
   if (typeof clip.title_text === 'string') return 'title'
@@ -907,12 +908,4 @@ export function timecode(ms: number): string {
   const s = Math.floor((t % 60_000) / 1000)
   const f = t % 1000
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(f).padStart(3, '0')}`
-}
-
-/** Short human duration for clip badges: `4.2s` / `1:03`. */
-export function shortDur(ms: number): string {
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
-  const m = Math.floor(ms / 60_000)
-  const s = Math.round((ms % 60_000) / 1000)
-  return `${m}:${String(s).padStart(2, '0')}`
 }

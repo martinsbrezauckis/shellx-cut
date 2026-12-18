@@ -1,9 +1,12 @@
 import { UI_RELAY_ARGUMENT_KEYS } from '../lib/events'
 import { checkForAgentUpdates, getLaunchUpdatePreference, getShellUpdateState, type LaunchUpdatePreference } from '../lib/tauri'
-import { describeUpdateStatus, isLinkOnly, type ShellUpdateState } from '../lib/updateState'
+import { describeUpdateStatus, isLinkOnly, safeUpdateError, shouldShowUpdateButton, type ShellUpdateState } from '../lib/updateState'
 
-/** What `install` tells an assistant: a Linux deb/rpm install updates through the package manager. */
+/** Only suggest an action the person can take in About for this snapshot. */
 export function installInstruction(state: ShellUpdateState): string {
+  if (!state.supported || state.status === 'unsupported') return 'Ask the person to get newer versions from the ShellX Cut release page.'
+  if (state.installing || state.checking) return 'Wait for the current update operation to finish, then read the status again.'
+  if (!shouldShowUpdateButton(state)) return 'No update is currently offered in About.'
   return isLinkOnly(state)
     ? 'Ask the person to open the release page from About and install the new deb or rpm package with their package manager.'
     : 'Ask the person to press Install & restart in About.'
@@ -50,5 +53,10 @@ export async function handleUpdateCommand(args: Record<string, unknown>, api: Up
       changed = result.agent_check_performed ?? !result.checking
     } finally { checkInFlight = false }
   }
-  return { ok: true as const, changed, data: { current: state.current, checked: state.checked_at != null, checked_at: state.checked_at ?? null, next_check_after: state.next_check_after ?? null, checking: state.checking, offered_version: state.status === 'available' ? state.version ?? null : null, check_on_launch: preference.check_on_launch, sentence: describeUpdateStatus(state).text, install: installInstruction(state) } }
+  let sentence = describeUpdateStatus(state).text
+  // About keeps the offer visible after a failed attempt and explains what went wrong.
+  if (state.status === 'available' && state.error && !state.checking && !state.installing) {
+    sentence += ` Last attempt failed: ${safeUpdateError(state.error)}`
+  }
+  return { ok: true as const, changed, data: { current: state.current, checked: state.checked_at != null, checked_at: state.checked_at ?? null, next_check_after: state.next_check_after ?? null, checking: state.checking, offered_version: state.status === 'available' ? state.version ?? null : null, check_on_launch: preference.check_on_launch, sentence, install: installInstruction(state) } }
 }

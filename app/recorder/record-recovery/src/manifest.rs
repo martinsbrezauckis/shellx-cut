@@ -85,7 +85,7 @@ pub struct ManifestOwner {
     pub(crate) root: PathBuf,
     pub(crate) file: File,
     pub(crate) manifest: CaptureManifest,
-    pub(crate) staging: Option<crate::staging::PrivateStaging>,
+    pub(crate) staging: Option<crate::staging::PrivateStagingGuard>,
     pub(crate) write_blocked: bool,
     #[cfg(test)]
     pub(crate) next_append_fault: Option<AppendFault>,

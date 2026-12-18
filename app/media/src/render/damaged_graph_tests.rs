@@ -10,7 +10,7 @@ fn picture_graph(name: &str) -> Graph {
                 .join("tests/fixtures")
                 .join(name),
             image: true,
-            proxy: false,
+            proxy_color: None,
             gpu_decode: false,
             decode_threads: None,
         }],

@@ -154,7 +154,7 @@ pub fn sanitized_environment(
 /// Claude's contained policy needs login/runtime locators from the admitted
 /// provider environment, never from Cut's process environment.  This helper
 /// keeps its ordinary-env counterpart unchanged while preserving only the
-/// curated locator set that the Runner admitted for this child.
+/// curated locator set admitted for this child.
 pub fn sanitized_environment_from_admitted(
     admitted: &BTreeMap<String, String>,
     proxy_addr: &str,

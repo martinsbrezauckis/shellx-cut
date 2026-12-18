@@ -75,13 +75,9 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
   }, [open, requestedFeatureId, requestId])
 
   // A warning that only appears after an export check has nothing to show yet: the button says why, in place.
-  // (Only while the button is drawn at all: the two hide rules below decide that, and a hidden control lists nothing.)
-  // A warning that only appears after an export check HAS a place in the editor (once a check finds a risk): it is not
-  // an article without an editor control, so the kind rule does not hide its button; it is greyed with its sentence.
   const conditionalWarning = Boolean(selected?.id.startsWith('cut.export.preflight'))
-  const archiveRule = useAvailability('manual.archive', { article: { featureId: selected?.id } })
-  const targetRule = useAvailability('manual.editor-target', { article: { featureId: selected?.id, editorTarget: selectedTarget ? !selectedTarget.unavailable || conditionalWarning : undefined } })
-  const buttonDrawn = archiveRule.state !== 'absent' && targetRule.state !== 'absent'
+  const subject = { article: { editorTarget: selectedTarget ? !selectedTarget.unavailable || conditionalWarning : undefined } }
+  const buttonDrawn = useAvailability('manual.editor-target', subject).state !== 'absent'
   const showAnswer = useControl('manual-show-in-editor', { 'shell.manual-conditional': buttonDrawn && conditionalWarning })
 
   if (!open || !selected) return null
@@ -136,8 +132,7 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
         {selectedTarget?.unavailable && !conditionalWarning && (
           <p className="local-manual__availability" role="status">{selectedTarget.unavailable}</p>
         )}
-        <Availability rule="manual.archive" subject={{ article: { featureId: selected.id } }}>
-        <Availability rule="manual.editor-target" subject={{ article: { featureId: selected.id, editorTarget: selectedTarget ? !selectedTarget.unavailable || conditionalWarning : undefined } }}>
+        <Availability rule="manual.editor-target" subject={subject}>
         <Button
           data-cut-action="manual-show-in-editor"
           className="local-manual__reveal"
@@ -148,7 +143,6 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
         >
           Show in Cut
         </Button>
-        </Availability>
         </Availability>
       </article>
 

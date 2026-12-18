@@ -6,10 +6,9 @@ import { isEditableTarget } from '../lib/dom'
 import { useToolLayoutCommand } from './useToolLayoutCommand'
 import { Icon } from '../icons'
 import { Resizer } from '../ds/containers'
-import { Button, IconButton, Tabs, tabPanelProps } from '../ds/controls'
+import { Button, EdgeTab, IconButton, Tabs, tabPanelProps } from '../ds/controls'
 import { EmptyState } from '../ds/feedback'
 import { AvailabilityGroup } from '../lib/availability'
-import EdgeTab from './EdgeTab'
 import SurfaceLoading from './SurfaceLoading'
 import NarrowChat, { useNarrowRail } from './NarrowChat'
 import { useRailSplit } from './useRailSplit'
@@ -238,7 +237,7 @@ export default function AppRightRail({
       {railOpen && railPinned && !narrow && <Resizer axis="x" id="rail" data-cut-divider="rail" invert label="Resize the tools rail" onDrag={dragRail} {...railKeys} />}
       {layout.railCollapsed && (
         <EdgeTab
-          side="right"
+          side="right" data-cut-action="expand-rail"
           word="Tools"
           badge={selectedClipId ? '1' : undefined}
           tooltip={selectedClipId ? 'Tools — a clip is selected; open Properties, Color, or Audio' : 'Tools — Properties · Color · Audio · Chat'}
@@ -335,7 +334,7 @@ export default function AppRightRail({
                       />
                     )}
                     {activeTab === 'color' && (
-                      <GradeDrawer project={project} clipId={selectedClipId} />
+                      <GradeDrawer project={project} clipId={selectedClipId} playheadMs={playheadMs} />
                     )}
                     {activeTab === 'audio' && (
                       <MixerDrawer

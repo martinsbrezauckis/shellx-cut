@@ -1,3 +1,4 @@
+import { shortDuration } from '../../lib/shortDuration'
 import type { LibItem } from '../../lib/client'
 import { messageWithNextStep } from '../../lib/jobFailureText'
 
@@ -34,10 +35,7 @@ export function sortKeyFromInput(value: string, fallback: SortKey): SortKey {
 
 export function shortDur(ms?: number): string {
   if (!ms || ms <= 0) return ''
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
-  const m = Math.floor(ms / 60_000)
-  const s = Math.round((ms % 60_000) / 1000)
-  return `${m}:${String(s).padStart(2, '0')}`
+  return shortDuration(ms)
 }
 
 export function posterSrc(it: LibItem): string | null {

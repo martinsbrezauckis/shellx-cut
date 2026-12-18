@@ -35,7 +35,7 @@ fn planted_report_does_not_feed_search() {
     );
 }
 
-/// Row 201b sibling: a bound transcript that cannot be read when the index is
+/// A bound transcript that cannot be read when the index is
 /// built is NOT listed as ready (it was, while no entry came from it).
 #[test]
 fn an_unreadable_bound_transcript_is_not_reported_ready() {

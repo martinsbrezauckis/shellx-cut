@@ -61,7 +61,7 @@ pub(crate) trait CameraSessionBackend {
         Err(invalid("pause is unavailable for this camera backend"))
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "capture-windows"))]
     fn capture_failure(
         &mut self,
         _now: Instant,
@@ -108,7 +108,7 @@ impl<T: CameraSessionBackend + ?Sized> CameraSessionBackend for Box<T> {
         (**self).request_pause_boundary(boundary, at)
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "capture-windows"))]
     fn capture_failure(
         &mut self,
         now: Instant,

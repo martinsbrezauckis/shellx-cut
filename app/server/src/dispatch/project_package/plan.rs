@@ -97,7 +97,7 @@ fn build_prepared(
 }
 
 fn build_prepared_with_recordings(
-    source: PackageSourceSnapshot,
+    mut source: PackageSourceSnapshot,
     destination: PathBuf,
     target: PathBuf,
     name: String,
@@ -107,6 +107,11 @@ fn build_prepared_with_recordings(
         &mut Vec<PackageSourceFile>,
     ) -> Vec<RecordingNotCarried>,
 ) -> Result<PreparedPackage, CutError> {
+    super::edit_tools::capture_portable_overlays(
+        &mut source.project,
+        &source.project_dir,
+        &source.ops,
+    )?;
     let mut recording_files = Vec::new();
     let recordings_not_carried = add_recordings(&source, &mut recording_files);
     let referenced = referenced_asset_ids(&source.project, &recordings_not_carried)?;

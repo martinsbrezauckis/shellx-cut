@@ -100,29 +100,27 @@ pub(in crate::dispatch) async fn edit_split_at_scenes(
     ))
 }
 
-/// edit.mark_scenes{asset, track?, label_prefix?} — add a marker at each detected
-/// SCENE boundary (timeline). Complements edit.split_at_scenes (navigate instead
-/// of cut) and composes with export.chapters for automatic chapter generation
-/// from scenes. One edit.add_marker op per scene boundary on the timeline.
-/// edit.trim_edges{keep_pad_ms?, min_trim_ms?} — top-and-tail: remove leading and
-/// trailing DEAD AIR (everything before the first spoken word / after the last)
-/// while preserving the internal pacing (unlike transcript.remove_silences,
-/// which removes EVERY silence). Anchors to SPEECH (word timings mapped to the
-/// timeline), leaving `keep_pad_ms` of breath on each side. The dedicated fix
-/// for the silence_at_edges render check. Two ripple_deletes (trailing first so
-/// the leading range stays valid). Silent footage → an honest no-op note.
-pub(in crate::dispatch) async fn edit_trim_edges(
-    state: &AppState,
-    args: Value,
-    actor: Actor,
-) -> Result<VerbResult, CutError> {
-    #[derive(serde::Deserialize)]
-    #[allow(dead_code)]
-    struct Args {
-        keep_pad_ms: Option<u64>,
-        min_trim_ms: Option<u64>,
-    }
-    let a: Args = parse_args(args)?;
+#[derive(Default, serde::Deserialize)]
+struct EdgeTrimArgs {
+    keep_pad_ms: Option<u64>,
+    min_trim_ms: Option<u64>,
+}
+
+enum EdgeTrimPlan {
+    NoTranscript,
+    NoWords(Vec<String>),
+    Speech {
+        first_speech: u64,
+        last_speech: u64,
+        leading: Option<[u64; 2]>,
+        trailing: Option<[u64; 2]>,
+        untranscribed: Vec<String>,
+    },
+}
+
+/// Autopilot and the edit must agree on which words survive the timeline,
+/// the default padding and minimum cut, and whether both ripples are allowed.
+async fn preview_edge_trim(state: &AppState, a: EdgeTrimArgs) -> Result<EdgeTrimPlan, CutError> {
     let keep_pad = a.keep_pad_ms.unwrap_or(200);
     let min_trim = a.min_trim_ms.unwrap_or(250);
 
@@ -139,7 +137,7 @@ pub(in crate::dispatch) async fn edit_trim_edges(
     let (transcribed, untranscribed) =
         super::super::transcript_load::assets_with_transcript(state, &asset_ids).await?;
     if transcribed.is_empty() && !asset_ids.is_empty() {
-        return Err(super::super::transcript_load::no_transcript_reason(None));
+        return Ok(EdgeTrimPlan::NoTranscript);
     }
     let mut first_speech = u64::MAX;
     let mut last_speech = 0u64;
@@ -148,9 +146,9 @@ pub(in crate::dispatch) async fn edit_trim_edges(
         let t = load_transcript(state, id).await?;
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
+        let edl = cut_core::edl_from_project(&store.project);
         for w in &t.words {
-            for r in
-                speech_text::source_to_timeline(&store.project, id, [w.start_ms, w.end_ms], None)
+            for r in speech_text::source_to_timeline_in_edl(&edl, id, [w.start_ms, w.end_ms], None)
             {
                 any_words = true;
                 first_speech = first_speech.min(r[0]);
@@ -163,32 +161,16 @@ pub(in crate::dispatch) async fn edit_trim_edges(
         guard.as_ref().ok_or_else(no_project)?.project.duration_ms()
     };
     if !any_words {
-        return Ok(VerbResult::ok(json!({
-            "leading_trimmed_ms": 0,
-            "trailing_trimmed_ms": 0,
-            "note": "nothing found: the transcripts hold no spoken words on the timeline to anchor edges, so nothing was trimmed",
-            "untranscribed_assets": untranscribed,
-        })));
+        return Ok(EdgeTrimPlan::NoWords(untranscribed));
     }
 
     // Leading dead air = [0, first_speech - pad]; trailing = [last_speech + pad,
     // end]. Each trimmed only if it exceeds min_trim.
     let leading_end = first_speech.saturating_sub(keep_pad);
-    let trailing_start = (last_speech + keep_pad).min(timeline_ms);
+    let trailing_start = last_speech.saturating_add(keep_pad).min(timeline_ms);
     let do_leading = leading_end >= min_trim;
     let do_trailing = timeline_ms.saturating_sub(trailing_start) >= min_trim;
 
-    let mut op_ids: Vec<String> = Vec::new();
-    let mut ripple_result = json!({});
-    let mut trailing_trimmed = 0u64;
-    let mut leading_trimmed = 0u64;
-    let group_id = if do_leading && do_trailing {
-        let guard = state.project.read().await;
-        let store = guard.as_ref().ok_or_else(no_project)?;
-        Some(format!("grp-trim_edges-{}", store.log.next_id()?))
-    } else {
-        None
-    };
     // Preview both cuts before committing either, so a locked clip in the
     // second range is reported before the first range changes the timeline.
     {
@@ -220,9 +202,74 @@ pub(in crate::dispatch) async fn edit_trim_edges(
             )?;
         }
     }
+    Ok(EdgeTrimPlan::Speech {
+        first_speech,
+        last_speech,
+        leading: do_leading.then_some([0, leading_end]),
+        trailing: do_trailing.then_some([trailing_start, timeline_ms]),
+        untranscribed,
+    })
+}
+
+pub(in crate::dispatch) async fn edge_trim_unavailable(state: &AppState) -> Option<&'static str> {
+    match preview_edge_trim(state, EdgeTrimArgs::default()).await {
+        Ok(EdgeTrimPlan::NoTranscript) => Some("Automatic trimming needs a transcript. Transcribe the speech or trim the edges manually."),
+        Ok(EdgeTrimPlan::NoWords(_)) => Some("No spoken words from the transcript are on the timeline. Review and trim the edges manually."),
+        Ok(EdgeTrimPlan::Speech { leading: None, trailing: None, .. }) => Some("Neither edge has enough room to trim around speech. Review the edges manually."),
+        Ok(EdgeTrimPlan::Speech { .. }) => None,
+        Err(e) if e.code == error_codes::CONFLICT => Some("Check for locked tracks before trimming the edges manually."),
+        Err(_) => Some("Automatic trimming could not verify the transcript and timeline. Review the edges manually."),
+    }
+}
+
+/// edit.trim_edges{keep_pad_ms?, min_trim_ms?} — top-and-tail: remove leading and
+/// trailing DEAD AIR (everything before the first spoken word / after the last)
+/// while preserving the internal pacing (unlike transcript.remove_silences,
+/// which removes EVERY silence). Anchors to SPEECH (word timings mapped to the
+/// timeline), leaving `keep_pad_ms` of breath on each side. The dedicated fix
+/// for the silence_at_edges render check. Two ripple_deletes (trailing first so
+/// the leading range stays valid). Silent footage → an honest no-op note.
+pub(in crate::dispatch) async fn edit_trim_edges(
+    state: &AppState,
+    args: Value,
+    actor: Actor,
+) -> Result<VerbResult, CutError> {
+    let plan = preview_edge_trim(state, parse_args(args)?).await?;
+    let (first_speech, last_speech, leading, trailing, untranscribed) = match plan {
+        EdgeTrimPlan::NoTranscript => {
+            return Err(super::super::transcript_load::no_transcript_reason(None))
+        }
+        EdgeTrimPlan::NoWords(untranscribed) => {
+            return Ok(VerbResult::ok(json!({
+                "leading_trimmed_ms": 0,
+                "trailing_trimmed_ms": 0,
+                "note": "nothing found: the transcripts hold no spoken words on the timeline to anchor edges, so nothing was trimmed",
+                "untranscribed_assets": untranscribed,
+            })));
+        }
+        EdgeTrimPlan::Speech {
+            first_speech,
+            last_speech,
+            leading,
+            trailing,
+            untranscribed,
+        } => (first_speech, last_speech, leading, trailing, untranscribed),
+    };
+
+    let mut op_ids: Vec<String> = Vec::new();
+    let mut ripple_result = json!({});
+    let mut trailing_trimmed = 0u64;
+    let mut leading_trimmed = 0u64;
+    let group_id = if leading.is_some() && trailing.is_some() {
+        let guard = state.project.read().await;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        Some(format!("grp-trim_edges-{}", store.log.next_id()?))
+    } else {
+        None
+    };
     // TRAILING first: deleting the tail does not shift earlier content, so the
     // leading range stays valid for the second ripple.
-    if do_trailing {
+    if let Some([trailing_start, timeline_ms]) = trailing {
         let r = commit_core(
             state,
             "edit.ripple_delete",
@@ -242,7 +289,7 @@ pub(in crate::dispatch) async fn edit_trim_edges(
         }
         trailing_trimmed = timeline_ms - trailing_start;
     }
-    if do_leading {
+    if let Some([_, leading_end]) = leading {
         let r = commit_core(
             state,
             "edit.ripple_delete",
@@ -273,6 +320,10 @@ pub(in crate::dispatch) async fn edit_trim_edges(
     Ok(VerbResult::ok_with_ops(result, op_ids))
 }
 
+/// edit.mark_scenes{asset, track?, label_prefix?} — add a marker at each detected
+/// SCENE boundary (timeline). Complements edit.split_at_scenes (navigate instead
+/// of cut) and composes with export.chapters for automatic chapter generation
+/// from scenes. One edit.add_marker op per scene boundary on the timeline.
 pub(in crate::dispatch) async fn edit_mark_scenes(
     state: &AppState,
     args: Value,

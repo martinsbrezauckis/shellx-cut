@@ -250,9 +250,7 @@ impl PrivateStageDir {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let file = opts.open(&staged)?;
-        drop(file);
-        let identity = ReservedFile::of(&staged);
+        let identity = ReservedFile::of(opts.open(&staged)?)?;
         Ok(ReservedStageFile {
             path: strip_windows_verbatim(&staged),
             leaf_name: leaf_name.to_string(),

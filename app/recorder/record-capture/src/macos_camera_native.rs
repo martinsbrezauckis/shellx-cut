@@ -51,6 +51,11 @@ pub(super) struct NativeCameraRun {
     screen_origin: Instant,
 }
 
+// SAFETY: The sole owner moves the handle between threads. The native sample
+// queue borrows the stable address of the boxed, mutex-protected collector.
+// Before movie start no sample is admitted. On a subsequent start failure or
+// stop (including Drop), sxc_quiesce_samples closes admission, detaches the
+// delegate and drains the queue before Rust can free the collector.
 unsafe impl Send for NativeCameraRun {}
 
 impl NativeCameraRun {
@@ -77,6 +82,7 @@ impl NativeCameraRun {
                 uid.as_ptr(),
                 output.as_ptr(),
                 observe_frame,
+                // Borrowed by observe_frame for the lifetime described at Send.
                 collector.as_mut() as *mut FrameCollector as *mut c_void,
                 message.as_mut_ptr(),
                 message.len(),

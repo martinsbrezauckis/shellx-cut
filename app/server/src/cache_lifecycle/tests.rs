@@ -1,3 +1,5 @@
+mod draft_preview;
+
 use super::*;
 use crate::state::AppState;
 use base64::Engine;
@@ -385,95 +387,6 @@ async fn changed_hash_relink_retires_cache_entries_without_touching_other_output
         "changed-hash relink must not leave a stale ownership ledger: {:?}",
         preview.error
     );
-}
-
-#[tokio::test]
-async fn preview_and_confirmed_job_only_remove_aged_owned_unreferenced_cache() {
-    let (_root, state) = state_with_project().await;
-    let (project_dir, path, source, export, capture, receipt) = {
-        let project = state.project.read().await;
-        let store = project.as_ref().unwrap();
-        let path = store.proxies_dir().join("a1.mp4");
-        let source = store.dir.join("source.mp4");
-        let export = store.dir.join("exports/final.mp4");
-        let capture = store.dir.join("captures/cap-001/source.mp4");
-        let receipt = store.dir.join("receipts/a1.words.json");
-        std::fs::write(&path, b"proxy").unwrap();
-        std::fs::create_dir_all(export.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(capture.parent().unwrap()).unwrap();
-        std::fs::write(&source, b"source").unwrap();
-        std::fs::write(&export, b"export").unwrap();
-        std::fs::write(&capture, b"capture").unwrap();
-        std::fs::write(&receipt, b"receipt").unwrap();
-        (store.dir.clone(), path, source, export, capture, receipt)
-    };
-    age(&path);
-    record_generated(&project_dir, CacheKind::Proxies, "a1", OsStr::new("a1.mp4")).unwrap();
-    let preview = crate::dispatch::dispatch(
-        &state,
-        "project.cache_preview",
-        json!({}),
-        cut_core::Actor::system(),
-    )
-    .await;
-    assert!(preview.ok, "preview: {:?}", preview.error);
-    let preview = preview.result.unwrap();
-    assert_eq!(preview["status"], "ready");
-    assert_eq!(preview["purgeable"]["files"], 1);
-    let started = crate::dispatch::dispatch(
-        &state,
-        "project.cache_purge",
-        json!({"plan_id": preview["plan_id"], "confirm": true}),
-        cut_core::Actor::system(),
-    )
-    .await;
-    assert!(started.ok, "start: {:?}", started.error);
-    let job_id = started.result.unwrap()["job_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    for _ in 0..50 {
-        if state.jobs.get(&job_id).is_some_and(|job| {
-            matches!(
-                job.state,
-                crate::jobs::JobState::Done | crate::jobs::JobState::Failed
-            )
-        }) {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    let job = state.jobs.get(&job_id).unwrap();
-    assert!(
-        matches!(job.state, crate::jobs::JobState::Done),
-        "job: {job:?}"
-    );
-    let reconciliation = &job.result.as_ref().unwrap()["reconciliation"];
-    assert_eq!(reconciliation["before"]["files"], 1);
-    assert_eq!(reconciliation["before"]["bytes"], 5);
-    assert_eq!(reconciliation["removed"]["files"], 1);
-    assert_eq!(reconciliation["removed"]["bytes"], 5);
-    assert_eq!(reconciliation["after"]["files"], 0);
-    assert_eq!(reconciliation["after"]["bytes"], 0);
-    assert_eq!(reconciliation["balanced"], true);
-    assert!(!path.exists());
-    assert!(source.exists());
-    assert!(export.exists());
-    assert!(capture.exists());
-    assert!(receipt.exists());
-    let remeasured = crate::dispatch::dispatch(
-        &state,
-        "project.cache_preview",
-        json!({}),
-        cut_core::Actor::system(),
-    )
-    .await;
-    assert!(
-        remeasured.ok,
-        "post-purge remeasure: {:?}",
-        remeasured.error
-    );
-    assert_eq!(remeasured.result.unwrap()["inventory"]["files"], 0);
 }
 
 #[tokio::test]

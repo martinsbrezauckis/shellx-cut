@@ -2,7 +2,7 @@
 // Settings > Environment. This file owns grouping/orchestration; each row owns
 // its own actions, progress, service detail, STT picker, and advanced facts.
 
-import { groupCards, type DoctorCard, type DoctorReport } from '../../lib/doctor'
+import { groupCards, hasFetchAction, type DoctorCard, type DoctorReport } from '../../lib/doctor'
 import EnvCardRow from './EnvCardRow'
 import { toolsForCard } from './NeededFor'
 import './environment.css'
@@ -30,11 +30,15 @@ function CardGroup({
   report?: Pick<DoctorReport, 'requirements'>
 }) {
   if (cards.length === 0) return null
+  // Both tools use the same archive. Keep the ffprobe repair when it is the only offer.
+  const ffmpegDownload = cards.some(card => card.id === 'ffmpeg' && hasFetchAction(card, os, arch))
   return (
     <section className="env-group" data-cut-env-group={label.toLowerCase()}>
       <h3 className="env-group-title">{label}</h3>
       {cards.map((c) => (
-        <EnvCardRow key={c.id} card={c} os={os} arch={arch} onChanged={onChanged} requirements={report ? toolsForCard(report, c.id) : []} />
+        <EnvCardRow key={c.id} card={c} os={os} arch={arch} onChanged={onChanged}
+          includedInDownload={c.id === 'ffprobe' && ffmpegDownload}
+          requirements={report ? toolsForCard(report, c.id) : []} />
       ))}
     </section>
   )

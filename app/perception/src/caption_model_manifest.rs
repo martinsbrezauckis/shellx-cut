@@ -82,7 +82,7 @@ mod tests {
         );
         assert_eq!(
             digest,
-            "e925eeb37bf2d9eb34fd53861424cdbe61685a91838d1990334c8e1d05078cee"
+            "7cd7fa244ad98d26bb35bfbded8865399f78985c5a9cbf4a135452220fddb3a1"
         );
         let m = manifest();
         assert_eq!(m.version, 1);

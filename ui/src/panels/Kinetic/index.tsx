@@ -19,7 +19,7 @@
 // shows it). Receipt = the verb result (cue_count, cleared_static). Relay NOT
 // claimed — one human client of an agent-callable verb.
 //
-// Greying (WP15, wp15b): under the Timing choice, a missing source (no caption lines; no transcript on the
+// Greying: under the Timing choice, a missing source (no caption lines; no transcript on the
 // timeline) is ONE sentence + [Open Transcript] in place of Position, Replace and Animate (group
 // `kinetic-source`). While captions are being animated one line greys everything in place (group
 // `kinetic-run`); Animate shows its own busy.

@@ -1,5 +1,4 @@
-// useDismiss: the one definition of "a floating thing goes away on its own" that Select, ColorField, Popover and
-// Menu used to write four times (the overhaul's connect lane, wp01b NEEDS-FROM-BASE 4):
+// Select, ColorField, Popover and Menu share these dismissal rules.
 //   - a press outside it (document pointerdown, capture phase, so no stopPropagation below can hide it): outside
 //     is everything that is not the floating element, not the anchor that opened it (the anchor toggles itself) and
 //     not in a layer that was opened from within it (the owner chain, ownerChain.ts: a list, menu or picker opened from a button in a

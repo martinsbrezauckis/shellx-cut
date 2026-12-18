@@ -219,8 +219,8 @@ export interface VerbArgs {
   // include_inverse is a deprecated v0.6 compatibility no-op: fresh records
   // use recompute-by-replay and contain no inverse payload.
   'media.import': { path: string; capture_manifest?: string; proxy?: boolean; rationale?: string; include_inverse?: boolean }
-  // Drop an asset from the open project (+ unlink its regenerable derived files);
-  // the SOURCE file is never touched. Refuses (conflict) while clips still use it.
+  // Refuses assets in use. Keeps imported files but may delete a project-owned
+  // source in assets/generated and its sidecar when the last reference is removed.
   'media.remove': { asset: string; rationale?: string }
   // Repoint an asset at a new source path (offline-media recovery). Same content
   // hash = pure repath (derived kept); new hash = derived cleared + import chain

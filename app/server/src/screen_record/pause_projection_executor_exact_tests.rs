@@ -12,11 +12,12 @@ use record_recovery::{
 use sha2::{Digest, Sha256};
 
 use super::super::pause_projection::SealedLegacyProjectionRun;
+use super::execute_frame_grid_pause_projection;
 use super::stager::FrameGridPauseProjectionSourceStager;
 use super::types::{
-    PauseProjectionArtifactVerifier, ProjectionMediaFacts, VerifiedPauseProjectionSource,
+    PauseProjectionArtifactVerifier, PauseProjectionExecution, PauseProjectionResult,
+    ProjectionMediaFacts, VerifiedPauseProjectionSource,
 };
-use super::{execute_frame_grid_pause_projection, PauseProjectionExecution};
 
 const CAPTURE_ID: &str = "pause-exact";
 
@@ -35,19 +36,48 @@ struct Fixture {
     capture: std::path::PathBuf,
     journal: record_recovery::RecordingSessionJournal,
     event_runs: Vec<SealedLegacyProjectionRun>,
+    verifier: StrictFakeVerifier,
 }
 
-struct StrictFakeVerifier;
+impl Fixture {
+    fn execute(
+        &self,
+        stager: &mut StrictFakeStager,
+    ) -> Result<PauseProjectionResult, cut_core::CutError> {
+        execute_frame_grid_pause_projection(
+            &self.root,
+            CAPTURE_ID,
+            &self.journal,
+            &self.event_runs,
+            &self.verifier,
+            stager,
+        )
+    }
+}
+
+struct StrictFakeVerifier {
+    first_duration_ms: u64,
+    output_frames: u64,
+}
 
 impl PauseProjectionArtifactVerifier for StrictFakeVerifier {
     fn verify(&self, path: &Path) -> Result<ProjectionMediaFacts, cut_core::CutError> {
-        let source = path.file_name().and_then(|name| name.to_str()) == Some("source.mp4");
+        let (duration_ms, frames, fps) = match path.file_name().and_then(|name| name.to_str()) {
+            Some("source.mp4") => (200, self.output_frames, rate()),
+            Some("run-0.mp4") => (
+                self.first_duration_ms,
+                3,
+                FrameRate::new(3000, self.first_duration_ms).unwrap(),
+            ),
+            Some("run-1.mp4") => (100, 3, rate()),
+            _ => panic!("unexpected probe path: {}", path.display()),
+        };
         Ok(ProjectionMediaFacts {
-            duration_ms: if source { 200 } else { 100 },
-            decoded_video_frames: if source { 6 } else { 3 },
+            duration_ms,
+            decoded_video_frames: frames,
             has_audio: false,
-            avg_frame_rate: Some(rate()),
-            r_frame_rate: Some(rate()),
+            avg_frame_rate: Some(fps),
+            r_frame_rate: Some(fps),
         })
     }
 }
@@ -55,6 +85,7 @@ impl PauseProjectionArtifactVerifier for StrictFakeVerifier {
 #[derive(Default)]
 struct StrictFakeStager {
     calls: usize,
+    spans: Vec<record_recovery::FrameGridStitchSpan>,
 }
 
 impl FrameGridPauseProjectionSourceStager for StrictFakeStager {
@@ -69,12 +100,17 @@ impl FrameGridPauseProjectionSourceStager for StrictFakeStager {
         assert_eq!(grid.output_frame_rate, rate());
         assert_eq!(grid.output_frame_count, 6);
         self.calls += 1;
+        self.spans.clone_from(&grid.spans);
         std::fs::write(output, b"strict compact source").unwrap();
         Ok(())
     }
 }
 
 fn fixture() -> Fixture {
+    fixture_with_first_duration(100)
+}
+
+fn fixture_with_first_duration(first_duration_ms: u64) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let root = record_recovery::CaptureRoot::for_project(temp.path()).unwrap();
     let capture = root.create_capture_dir(CAPTURE_ID).unwrap();
@@ -99,14 +135,16 @@ fn fixture() -> Fixture {
     journal
         .append_transition(transition(0, RecordingSessionState::Started, 0, 1))
         .unwrap();
-    journal.seal_run(run(0, 0, 0, first)).unwrap();
+    journal
+        .seal_run(run(0, 0, first_duration_ms, first))
+        .unwrap();
     journal
         .append_transition(transition(1, RecordingSessionState::Paused, 100, 200))
         .unwrap();
     journal
         .append_transition(transition(2, RecordingSessionState::Resumed, 100, 1_200))
         .unwrap();
-    journal.seal_run(run(1, 100, 1, second)).unwrap();
+    journal.seal_run(run(1, 100, 100, second)).unwrap();
     journal
         .append_transition(transition(3, RecordingSessionState::Stopping, 200, 1_300))
         .unwrap();
@@ -119,6 +157,10 @@ fn fixture() -> Fixture {
         .unwrap();
     Fixture {
         _temp: temp,
+        verifier: StrictFakeVerifier {
+            first_duration_ms,
+            output_frames: 6,
+        },
         root,
         capture,
         journal: journal.journal().clone(),
@@ -129,7 +171,9 @@ fn fixture() -> Fixture {
     }
 }
 
-fn run(sequence: u64, logical_start_ms: u64, checkpoint: u64, bytes: &[u8]) -> SealedRun {
+fn run(sequence: u64, logical_start_ms: u64, media_duration_ms: u64, bytes: &[u8]) -> SealedRun {
+    let checkpoint = sequence;
+    let fps = FrameRate::new(3000, media_duration_ms).unwrap();
     SealedRun {
         sequence,
         observed_start_ms: logical_start_ms + 10,
@@ -150,10 +194,10 @@ fn run(sequence: u64, logical_start_ms: u64, checkpoint: u64, bytes: &[u8]) -> S
             facts: StreamFragmentFacts {
                 start_offset_ms: 0,
                 end_offset_ms: 100,
-                media_duration_ms: 100,
+                media_duration_ms,
                 decoded_video_frames: Some(3),
-                avg_frame_rate: Some(rate()),
-                r_frame_rate: Some(rate()),
+                avg_frame_rate: Some(fps),
+                r_frame_rate: Some(fps),
             },
         }],
     }
@@ -220,31 +264,17 @@ fn events(duration_ms: u64) -> EventTrack {
 fn publishes_only_after_strict_grid_output_proof_and_retries_idempotently() {
     let fixture = fixture();
     let mut stager = StrictFakeStager::default();
-    let first = execute_frame_grid_pause_projection(
-        &fixture.root,
-        CAPTURE_ID,
-        &fixture.journal,
-        &fixture.event_runs,
-        &StrictFakeVerifier,
-        &mut stager,
-    )
-    .unwrap();
-    let second = execute_frame_grid_pause_projection(
-        &fixture.root,
-        CAPTURE_ID,
-        &fixture.journal,
-        &fixture.event_runs,
-        &StrictFakeVerifier,
-        &mut stager,
-    )
-    .unwrap();
+    let first = fixture.execute(&mut stager).unwrap();
+    let source = std::fs::read(fixture.capture.join("source.mp4")).unwrap();
+    assert_eq!(source, b"strict compact source");
+    let second = fixture.execute(&mut stager).unwrap();
     assert_eq!(first.execution, PauseProjectionExecution::Published);
     assert_eq!(second.execution, PauseProjectionExecution::AlreadyComplete);
     assert_eq!(first.source_duration_ms, 200);
     assert_eq!(stager.calls, 1);
     assert_eq!(
         std::fs::read(fixture.capture.join("source.mp4")).unwrap(),
-        b"strict compact source"
+        source
     );
 }
 
@@ -253,15 +283,7 @@ fn frame_grid_projection_records_probed_media_cadence_and_roundtrips_through_pri
 ) {
     let fixture = fixture();
     let mut stager = StrictFakeStager::default();
-    let first = execute_frame_grid_pause_projection(
-        &fixture.root,
-        CAPTURE_ID,
-        &fixture.journal,
-        &fixture.event_runs,
-        &StrictFakeVerifier,
-        &mut stager,
-    )
-    .unwrap();
+    let first = fixture.execute(&mut stager).unwrap();
     assert_eq!(first.execution, PauseProjectionExecution::Published);
 
     let project_bytes = std::fs::read(fixture.capture.join("project.json")).unwrap();
@@ -307,15 +329,10 @@ fn frame_grid_projection_records_probed_media_cadence_and_roundtrips_through_pri
         "CaptureOutput round-trip must match prepublished project.json byte-for-byte"
     );
 
-    let second = execute_frame_grid_pause_projection(
-        &fixture.root,
-        CAPTURE_ID,
-        &fixture.journal,
-        &fixture.event_runs,
-        &StrictFakeVerifier,
-        &mut stager,
-    )
-    .unwrap();
+    let second = fixture.execute(&mut stager).unwrap();
     assert_eq!(second.execution, PauseProjectionExecution::AlreadyComplete);
     assert_eq!(stager.calls, 1);
 }
+
+#[path = "pause_projection_executor_tests.rs"]
+mod publication;

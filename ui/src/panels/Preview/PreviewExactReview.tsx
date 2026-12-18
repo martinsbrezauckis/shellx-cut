@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { MediaPlayer } from '../../ds/containers'
 import { Button } from '../../ds/controls'
 import { timecode } from '../Timeline/layout'
 import { useReleasedMediaRef } from './mediaElementRelease'
@@ -34,7 +35,9 @@ export default function PreviewExactReview({
   })
   return (
     <div className="pv-exact" data-cut-exact>
-      <video ref={releasedExactVideoRef} className="pv-exact-video" src={exactSrc} controls autoPlay data-cut-exact-video />
+      <MediaPlayer className="pv-exact-player" label="Exact preview" failure="This section could not play. Go back to live and render it again.">
+        <video ref={releasedExactVideoRef} className="pv-exact-video" src={exactSrc} autoPlay playsInline data-cut-exact-video />
+      </MediaPlayer>
       <div className="pv-exact-bar">
         <span className="pv-chip pv-exact-chip" data-cut-exact-chip>
           EXACT · {timecode(exact.rangeMs[0])}–{timecode(exact.rangeMs[1])}

@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use record_core::{error_codes, RecordError, Result, Settings};
-use record_recovery::PrivateStaging;
+use record_recovery::{PrivateStaging, PrivateStagingGuard, SharedPrivateStaging};
 
 use crate::checkpoint::Checkpoints;
 use crate::windows_checkpoint_worker::{BackgroundWindowsPublisher, RetiredPart, WriterStage};
@@ -22,7 +22,7 @@ use crate::CaptureConfig;
 // Field order keeps the native encoder closed before its private path drops.
 struct PreparedWriter {
     encoder: WgcVideoEncoder,
-    stage: PrivateStaging,
+    stage: PrivateStagingGuard,
     timing: WgcTimingRecorder,
 }
 
@@ -49,18 +49,20 @@ pub(crate) fn capture(
         u64,
         bool,
         Option<&crate::ResumeScreenSelection>,
+        Option<SharedPrivateStaging>,
     ) -> Result<(LiveWgcControl, WgcTimingRecorder)>,
 ) -> Result<(u64, Checkpoints, Vec<String>)> {
     let duration_ms = cfg.duration_ms.unwrap_or(u64::MAX / 4);
     let interval = checkpoints.interval_ms();
     let initial = checkpoints.begin_windows_wgc(0)?;
+    let initial_stage = checkpoints.active_staging();
     let (publisher, initial_path) = BackgroundWindowsPublisher::start(
         checkpoints,
         initial,
         tool("SHELLX_RECORD_FFMPEG", "ffmpeg"),
         tool("SHELLX_RECORD_FFPROBE", "ffprobe"),
     )?;
-    let (mut control, timing) = start_control(&initial_path, 0, false, None)?;
+    let (mut control, timing) = start_control(&initial_path, 0, false, None, initial_stage)?;
     let mut active = Some(ActiveWriter {
         stage: WriterStage::Journal,
         timing,
@@ -84,6 +86,7 @@ pub(crate) fn capture(
             if let Some(failure) = publisher.failure() {
                 return Err(failure);
             }
+            refuse_when_encoder_stalled()?;
             if let Some(pause) = &mut pause {
                 pause.service(
                     cfg,
@@ -189,11 +192,13 @@ pub(crate) fn capture(
                     && end_at.saturating_sub(elapsed_ms(start)) <= 1_000
                 {
                     // Preparing a sink never owns the callback lock.
+                    refuse_when_encoder_stalled()?;
                     prepared = Some(prepare_writer(cfg, settings, start, origin, 0)?);
                 }
                 thread::sleep(Duration::from_millis(5));
                 continue;
             }
+            refuse_when_encoder_stalled()?;
             if rotation::rotate(
                 &mut control,
                 &publisher,
@@ -226,6 +231,13 @@ pub(crate) fn capture(
     })
 }
 
+/// Exit early on an observed stall. The callback also checks under the
+/// registry lock before swapping, and each previously admitted encoder has
+/// its own reserved reaper even when a timeout races with preparation.
+pub(crate) fn refuse_when_encoder_stalled() -> Result<()> {
+    crate::admit_windows_screen_capture()
+}
+
 pub(crate) fn stop_capture(cfg: &CaptureConfig, stop: &AtomicBool, at: Instant) {
     cfg.clock
         .clone()
@@ -240,17 +252,22 @@ fn prepare_writer(
     origin: QpcCaptureOrigin,
     reserved: u64,
 ) -> Result<PreparedWriter> {
-    let stage = PrivateStaging::create_windows_wgc(&PathBuf::from(&cfg.out_dir))
-        .map_err(|cause| error(&cause.to_string()))?;
-    let fps = settings.fps as u32;
-    let timing = WgcTimingRecorder::new(start, fps, stage.path());
+    let stage = PrivateStagingGuard::new(
+        PrivateStaging::create_windows_wgc(&PathBuf::from(&cfg.out_dir))
+            .map_err(|cause| error(&cause.to_string()))?,
+    );
+    let stage_path = stage
+        .path()
+        .ok_or_else(|| error("private staging path missing"))?;
+    let timing = WgcTimingRecorder::new(start, settings.fps as u32, &stage_path);
     let boundary = origin.reserved_boundary_hns(reserved).map_err(error)?;
     let encoder = WgcVideoEncoder::new_with_clock(
         settings.width,
         settings.height,
-        fps,
-        stage.path(),
+        settings.fps as u32,
+        &stage_path,
         Some((start, origin, boundary)),
+        Some(stage.share()),
     )
     .map_err(|cause| error(&cause.to_string()))?;
     Ok(PreparedWriter {

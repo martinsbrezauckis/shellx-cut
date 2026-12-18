@@ -131,7 +131,7 @@ pub(super) fn keep_decode_check(old: Option<&Value>, mut new: Value) -> Value {
     new
 }
 
-/// The proxy's HDR -> SDR tone map for `asset_id`, or "" for an SDR source.
+/// The proxy's HDR -> SDR tone map or missing SDR color metadata.
 /// Without a zscale-capable ffmpeg the proxy is made unconverted and a warning
 /// says the preview shows the HDR picture as-is.
 pub(super) async fn proxy_tone_map(
@@ -150,7 +150,11 @@ pub(super) async fn proxy_tone_map(
     };
     let color = cut_media::render::source_color::source_color(&asset);
     if color.hdr.is_none() {
-        return String::new();
+        return asset
+            .probe
+            .as_ref()
+            .map(cut_media::video_color::proxy_sdr_tags)
+            .unwrap_or_default();
     }
     let available = run_blocking("media.zscale_probe", || {
         Ok(cut_media::hwencode::zscale_available())
@@ -169,9 +173,42 @@ pub(super) async fn proxy_tone_map(
     }
 }
 
+/// Use the same large-source threshold as the render decoder. Audio-bearing
+/// clips keep their usual transcription schedule.
+pub(super) fn proxy_first(probe: &cut_media::MediaProbe) -> bool {
+    cfg!(target_os = "linux")
+        && probe.kind == "video"
+        && !probe.has_audio
+        && probe
+            .width
+            .zip(probe.height)
+            .and_then(|(w, h)| cut_media::render::resources::decoder_threads(w, h))
+            .is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_first_only_for_silent_large_linux_video() {
+        let mut probe: cut_media::MediaProbe = serde_json::from_value(json!({
+            "kind":"video","has_audio":false,"width":7680,"height":4320,"format":"av1","raw":{}
+        }))
+        .unwrap();
+        assert_eq!(proxy_first(&probe), cfg!(target_os = "linux"));
+        probe.has_audio = true;
+        assert!(!proxy_first(&probe));
+        probe.has_audio = false;
+        probe.kind = "image".into();
+        assert!(!proxy_first(&probe));
+        probe.kind = "video".into();
+        probe.width = None;
+        assert!(!proxy_first(&probe));
+        probe.width = Some(4096);
+        probe.height = Some(2160);
+        assert!(!proxy_first(&probe));
+    }
 
     #[tokio::test]
     async fn failed_decode_check_preserves_error_and_successful_recheck_clears_it() {

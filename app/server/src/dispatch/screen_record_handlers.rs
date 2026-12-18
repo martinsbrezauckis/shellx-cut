@@ -313,9 +313,11 @@ async fn screen_record_stop_complete(
     // Public scenes are optional for legacy captures. When present, do not
     // surface or forward the receipt until its projection and both committed
     // source/project byte hashes have been revalidated after reopen.
-    let scene_receipt =
-        crate::screen_record::completed_receipt_for_stop(&dir, &a.capture_id, &out_dir)?
-            .map(|receipt| receipt.path.display().to_string());
+    let receipt = crate::screen_record::completed_receipt_for_stop(&dir, &a.capture_id, &out_dir)?;
+    let missing_camera = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.missing_presenter_camera(artifacts.camera.as_ref()));
+    let scene_receipt = receipt.map(|receipt| receipt.path.display().to_string());
     let microphone = crate::screen_record::microphone::capture_outcome_projection(&out_dir);
     let raw_streams = json!({
         "screen": source_video.clone(),
@@ -363,7 +365,17 @@ async fn screen_record_stop_complete(
 
     // 5. Optional chain into autoedit → produce the EditPlan from the events track.
     let mut plan: Option<Value> = None;
-    if a.autoedit {
+    let mut notes = stop_files::capture_notes(&out_dir);
+    notes.extend(raw_link_note);
+    let presenter_camera_missing = missing_camera.is_some();
+    if let Some(error) = missing_camera {
+        // Preserve the confirmed raw result, but never invent a screen-only
+        // edit or report a plan when the requested Presenter edit is impossible.
+        if a.autoedit && raw_path.is_none() {
+            return Err(error);
+        }
+        notes.insert(0, error.message);
+    } else if a.autoedit {
         let ae_args = crate::screen_record::autoedit_args_for_capture(
             events_path_s,
             &proj,
@@ -384,10 +396,16 @@ async fn screen_record_stop_complete(
         plan = ae.result.as_ref().and_then(|r| r.get("plan").cloned());
     }
 
-    let mut notes = stop_files::capture_notes(&out_dir);
-    notes.extend(raw_link_note);
+    notes.extend(
+        crate::screen_record::system_audio::saved_signal_note(
+            artifacts.system.as_deref(),
+            a.mux_raw && !raw_has_system,
+        )
+        .await,
+    );
     Ok(VerbResult::ok(json!({
         "capture_id": a.capture_id,
+        "presenter_camera_missing": presenter_camera_missing,
         // What is wrong with a take saved with a problem (empty when exact).
         "notes": notes,
         "held_last_frame_ms": record_recovery::recovery_status(&out_dir).held_last_frame_ms,

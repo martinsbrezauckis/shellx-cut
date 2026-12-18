@@ -1,3 +1,4 @@
+import type { Asset } from '../../lib/clientModel'
 import type { DoctorReport } from '../../lib/doctor'
 
 export interface MediaReadinessProbe {
@@ -16,9 +17,8 @@ export interface MediaReadinessProbe {
   variable_frame_rate?: boolean
 }
 
-export interface MediaReadinessAsset {
+export interface MediaReadinessAsset extends Pick<Asset, 'path' | 'portable_overlay'> {
   id: string
-  path: string
   film?: string
   proxy?: string
   transcript?: string
@@ -106,9 +106,9 @@ const s = (count: number) => (count === 1 ? '' : 's')
 
 /** What an asset is, for the labels a person reads:
  *  - `footage`: video that plays from an editing proxy, or from its original file
- *    until one is made (Proxy ready / Source playback / 4K source);
- *  - `title`: a title or shape movie Cut draws (`titles/title_*.mov`); it plays as
- *    drawn and never has a proxy;
+ *    until one is made (Proxy ready / Source playback / 4K source / 8K source);
+ *  - `title`: a title or shape movie Cut draws, including its packaged copy;
+ *    it plays as drawn and never has a proxy;
  *  - `generated`: a clip made by a generator (`assets/generated/`); a video one
  *    plays like footage;
  *  - `image`, `audio`: stills and sound; no proxy is needed. */
@@ -117,12 +117,26 @@ export type AssetMediaKind = 'footage' | 'title' | 'generated' | 'image' | 'audi
 const DRAWN_TITLE = /[\\/]titles[\\/]title_[^\\/]+\.mov$/i
 const GENERATED = /[\\/]assets[\\/]generated[\\/]/i
 
-export function assetMediaKind(asset: Pick<MediaReadinessAsset, 'path' | 'probe'>): AssetMediaKind {
-  const kind = asset.probe.kind ?? 'video'
+type MediaIdentity = Pick<Asset, 'path' | 'probe' | 'portable_overlay'>
+
+export function assetMediaKind(asset: MediaIdentity): AssetMediaKind {
+  // Packaging replaces the filename with a hash. Only the engine can identify
+  // a packaged overlay, even if its probe is missing.
+  if (asset.portable_overlay === true) return 'title'
+  const kind = (asset.probe as MediaReadinessProbe | undefined)?.kind
   if (kind === 'image') return 'image'
   if (kind === 'audio') return 'audio'
   if (DRAWN_TITLE.test(asset.path)) return 'title'
   return GENERATED.test(asset.path) ? 'generated' : 'footage'
+}
+
+/** Cut can rebuild only its local title files. Packaged copies need relinking. */
+export function canRedrawTitle(asset: MediaIdentity): boolean {
+  return DRAWN_TITLE.test(asset.path) && assetMediaKind(asset) === 'title'
+}
+
+function needsRelink(asset: MediaReadinessAsset): boolean {
+  return asset.offline && (asset.changed || !canRedrawTitle(asset))
 }
 
 /** Video that plays from a proxy (footage and generated clips; never a title). */
@@ -130,12 +144,22 @@ export function isVideoAsset(asset: MediaReadinessAsset): boolean {
   return (asset.probe.kind ?? 'video') === 'video' && assetMediaKind(asset) !== 'title'
 }
 
+function isHighResolution({ width = 0, height = 0 }: MediaReadinessProbe): boolean {
+  return width >= 3840 || height >= 2160 || width * height >= 3840 * 2160
+}
+
+// A wide or tall frame can trigger the warning without matching a standard format.
+function resolutionLabel({ width = 0, height = 0 }: MediaReadinessProbe): string {
+  const long = Math.max(width, height)
+  const short = Math.min(width, height)
+  if (short === 4320 && (long === 7680 || long === 8192)) return '8K source'
+  if (short === 2160 && (long === 3840 || long === 4096)) return '4K source'
+  return 'High resolution'
+}
+
 export function isLargeSourcePlayback(asset: MediaReadinessAsset): boolean {
   if (!isVideoAsset(asset) || asset.proxy) return false
-  const w = asset.probe.width ?? 0
-  const h = asset.probe.height ?? 0
-  const fps = asset.probe.fps ?? 0
-  return w >= 3840 || h >= 2160 || w * h >= 3840 * 2160 || fps >= 50
+  return isHighResolution(asset.probe) || (asset.probe.fps ?? 0) >= 50
 }
 
 export function mediaCapabilitiesFromDoctor(
@@ -200,7 +224,7 @@ export function assetReadiness(asset: MediaReadinessAsset): AssetReadiness {
 
 function sourceReadiness(asset: MediaReadinessAsset): AssetReadiness {
   const kind = asset.probe.kind ?? 'video'
-  if (asset.offline && (asset.changed || assetMediaKind(asset) !== 'title')) {
+  if (needsRelink(asset)) {
     return {
       level: 'missing', label: 'Missing source', hint: 'Relink this file before preview or export.', needsAction: true,
       badges: [{ label: 'Missing source', tone: 'bad', title: 'The original file is missing. Relink it before preview or export.' }],
@@ -215,10 +239,11 @@ function sourceReadiness(asset: MediaReadinessAsset): AssetReadiness {
     }
   }
   if (assetMediaKind(asset) === 'title') {
-    // A title is never relinked: Cut draws its movie again from its settings.
-    const hint = asset.offline
-      ? 'Its picture file is missing; Cut draws it again from the title\'s settings before the next exact frame or render.'
-      : 'A title Cut draws. It plays as drawn and needs no proxy; if its file goes missing, Cut draws it again.'
+    const hint = !canRedrawTitle(asset)
+      ? 'A title included in this project. It needs no proxy.'
+      : asset.offline
+        ? 'Its picture file is missing; Cut draws it again from the title\'s settings before the next exact frame or render.'
+        : 'A title Cut draws. It plays as drawn and needs no proxy; if its file goes missing, Cut draws it again.'
     return {
       level: 'ready',
       label: 'Title',
@@ -239,23 +264,17 @@ function sourceReadiness(asset: MediaReadinessAsset): AssetReadiness {
   }
 
   if (isLargeSourcePlayback(asset)) {
-    const w = asset.probe.width ?? 0
-    const h = asset.probe.height ?? 0
-    if (!(w >= 3840 || h >= 2160 || w * h >= 3840 * 2160)) {
-      return {
-        level: 'large-source',
-        label: 'High frame rate',
-        hint: 'This clip may stutter during preview. Turn on proxies for future imports, or re-import it with proxies if playback lags.',
-        needsAction: true,
-        badges: [{ label: 'High frame rate', tone: 'warn', title: 'High-frame-rate source playback can stutter without a proxy.' }],
-      }
-    }
+    const highResolution = isHighResolution(asset.probe)
+    const label = highResolution ? resolutionLabel(asset.probe) : 'High frame rate'
+    const title = highResolution
+      ? 'High-resolution source playback can stutter without a proxy.'
+      : 'High-frame-rate source playback can stutter without a proxy.'
     return {
       level: 'large-source',
-      label: '4K source',
+      label,
       hint: 'This clip may stutter during preview. Turn on proxies for future imports, or re-import it with proxies if playback lags.',
       needsAction: true,
-      badges: [{ label: '4K source', tone: 'warn', title: 'High-resolution source playback can stutter without a proxy.' }],
+      badges: [{ label, tone: 'warn', title }],
     }
   }
 
@@ -290,7 +309,7 @@ export function summarizeMediaReadiness(
 ): MediaHealthSummary {
   const total = assets.length
   const videos = assets.filter(isVideoAsset)
-  const offlineRows = assets.filter((asset) => asset.offline && (asset.changed || assetMediaKind(asset) !== 'title'))
+  const offlineRows = assets.filter(needsRelink)
   const changedRows = assets.filter((asset) => asset.changed && !asset.offline)
   const availableVideos = videos.filter((asset) => !asset.offline && !asset.changed)
   const sourceOnlyRows = availableVideos.filter((asset) => !asset.proxy)

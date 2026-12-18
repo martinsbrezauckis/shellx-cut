@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub mod error_codes {
     pub const NOT_FOUND: &str = "not_found";
     pub const INVALID_ARGS: &str = "invalid_args";
+    pub const CONFLICT: &str = "conflict";
     pub const IO: &str = "io";
     pub const FFMPEG: &str = "ffmpeg";
     pub const CAPTURE: &str = "capture";

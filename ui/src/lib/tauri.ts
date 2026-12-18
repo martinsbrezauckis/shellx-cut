@@ -165,7 +165,7 @@ export async function openPermissionSettings(kind: PermissionKind): Promise<Perm
   return { status: 'refused', cause: 'System settings could not be opened.', suggested_action: 'Open your system privacy settings and check the recording permission there.' }
 }
 
-export type AboutLinkDestination = 'site' | 'github' | 'release_notes' | 'premium_licence' | 'ffmpeg_licence' | 'vc_runtime_licence' | 'rvm_licence' | 'mms_fa_licence'
+export type AboutLinkDestination = 'site' | 'github' | 'release_notes' | 'premium_licence' | 'ffmpeg_licence' | 'vc_runtime_licence' | 'rvm_licence' | import('./downloadLicences').DownloadLicence
 
 /** Ask the shell to open one fixed About destination in the OS default browser. */
 export async function openAboutLink(

@@ -1,5 +1,5 @@
 /* feedback.css -- the feedback family of the shared components: Notice, Toast, Progress (the Spinner is in base.css), JobRow,
-   Meter, Empty state, Loading and skeleton. Owned by the feedback lane only (ui/src/ds/feedback). Build on base.css:
+   Meter, Empty state, Loading and skeleton. Build on base.css:
    .ds-focusable (focus ring), .ds-greyable (greyed paint of Cancel), the .ds-layer classes (z-order), .ds-sr-only.
    Tokens only. The buttons drawn here (Cancel, a toast's step, the dismiss) wear the classes of the controls family
    (.ds-btn, .ds-iconbtn): this file only places them. */

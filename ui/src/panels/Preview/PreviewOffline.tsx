@@ -5,7 +5,7 @@ import { useOfflineMedia } from '../../app/OfflineMediaContext'
 import type { Project } from '../../lib/client'
 import { offlineAssetView, type OfflineAssetView } from '../../lib/offlineMedia'
 import { activeBaseAssetId } from './model'
-import { assetMediaKind } from '../Assets/mediaReadiness'
+import { canRedrawTitle } from '../Assets/mediaReadiness'
 import { overlayBoxStyle, type OverlayLayer } from './composite'
 import { Hint } from '../../components/Hint'
 import { activeChangedAudioAsset, changedTimelineMedia } from './changedMediaAudio'
@@ -18,10 +18,10 @@ export function usePreviewOfflineMedia(
 ) {
   const media = useOfflineMedia()
   const resolved = useMemo(() => {
-    // A missing title or shape movie is not offline media to relink: Cut draws
+    // A missing local title or shape movie is not offline media to relink: Cut draws
     // it again before the next exact frame (or says, on the picture, why it
     // cannot), so the stage stays live and asks for that frame.
-    const offline = new Set([...media.offlineAssetIds].filter((id) => !isDrawnTitle(project, id)))
+    const offline = new Set([...media.offlineAssetIds].filter((id) => !isRedrawable(project, id)))
     const changed = new Set(media.changedAssetIds)
     const unavailable = new Set([...offline, ...changed])
     const view = (assetId: string | null | undefined) => {
@@ -41,9 +41,9 @@ export function usePreviewOfflineMedia(
   return { ...media, ...resolved }
 }
 
-function isDrawnTitle(project: Project | null, assetId: string): boolean {
+function isRedrawable(project: Project | null, assetId: string): boolean {
   const asset = project?.assets[assetId]
-  return !!asset && assetMediaKind({ path: asset.path, probe: (asset.probe ?? {}) as { kind?: string } }) === 'title'
+  return !!asset && canRedrawTitle(asset)
 }
 
 export function PreviewOfflineAsset({

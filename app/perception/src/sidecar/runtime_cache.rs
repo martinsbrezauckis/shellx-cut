@@ -46,7 +46,7 @@ fn stt_environment_value(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// A prepared cache entry must name the same Runner receipt and manifest. Words
+/// A prepared cache entry must name the same runtime receipt and manifest. Words
 /// also bind the model and language supplied to the native Python invocation. A
 /// normal run intentionally retains its established cache behavior.
 pub(super) fn cache_matches_runtime_context(
@@ -104,5 +104,8 @@ fn prepared_runtime_error(reason: String) -> CutError {
         error_codes::SIDECAR,
         format!("prepared native runtime rejected: {reason}"),
         "the prepared Python runtime setting points to an unusable installation",
-    ).with_suggested_action("repair the selected prepared runtime or remove RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT, then retry captions")
+    )
+    .with_suggested_action(
+        "Ask the person who set up the caption tools for a working copy, then retry captions.",
+    )
 }

@@ -352,10 +352,19 @@ fn first_look(addr: &impl EngineEndpoint) -> FirstLook {
     }
 }
 
-/// Decide a close or quit request. `Hold` means the caller must prevent it;
-/// the guard closes (or exits, when `exit_after`) by itself once the
-/// recording is saved.
 pub(crate) fn on_close_request(app: &AppHandle, exit_after: bool) -> Decision {
+    let quit = |app: &AppHandle| app.exit(0);
+    guard_close(app, if exit_after { quit } else { close_window })
+}
+
+fn close_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    }
+}
+
+/// On Hold, prevent the request. Only an approved close runs the continuation.
+pub(crate) fn guard_close(app: &AppHandle, after: fn(&AppHandle)) -> Decision {
     let Some(state) = app.try_state::<CloseGuardState>() else {
         return Decision::Close;
     };
@@ -400,13 +409,10 @@ pub(crate) fn on_close_request(app: &AppHandle, exit_after: bool) -> Decision {
             save_recording(&app, &addr, capture_id);
         }
         if owned_engine_exited(&app) {
-            release_and_close(&app, exit_after);
+            release_and_close(&app, after);
             return;
         }
-        // A recording is saved first; then running exports ask. When the
-        // engine could not even say whether a recording runs, it is not known
-        // whether anything runs: ask that plainly (closing would leave the
-        // engine to stop by itself, ending any export with it).
+        // After saving, ask about exports or work the engine could not report.
         let outcome = if leave_engine_running(&app) {
             crate::quit_question::ask_when_unknown(&app)
         } else {
@@ -417,7 +423,7 @@ pub(crate) fn on_close_request(app: &AppHandle, exit_after: bool) -> Decision {
             keep_open(&app);
             return;
         }
-        release_and_close(&app, exit_after);
+        release_and_close(&app, after);
     });
     Decision::Hold
 }
@@ -616,15 +622,11 @@ fn keep_open(app: &AppHandle) {
     }
 }
 
-fn release_and_close(app: &AppHandle, exit_after: bool) {
+pub(crate) fn release_and_close(app: &AppHandle, after: fn(&AppHandle)) {
     if let Some(state) = app.try_state::<CloseGuardState>() {
         state.0.lock().unwrap().phase = Phase::Released;
     }
-    if exit_after {
-        app.exit(0);
-    } else if let Some(window) = app.get_webview_window("main") {
-        let _ = window.close();
-    }
+    after(app);
 }
 
 fn set_leave_engine(app: &AppHandle) {
@@ -662,15 +664,13 @@ fn unasked_exit_leaves_engine(answer: Activity) -> bool {
     answer != Activity::Idle
 }
 
-/// True when the close went ahead without knowing whether a recording runs:
-/// the shell must not stop the engine then. The engine notices its shell is
-/// gone and shuts down by itself, finishing any recording first.
 /// A close or quit is being decided or carried out.
 pub(crate) fn closing(app: &AppHandle) -> bool {
     app.try_state::<CloseGuardState>()
         .is_some_and(|state| state.0.lock().unwrap().phase != Phase::Open)
 }
 
+/// On unknown recording status leave the engine to finish saving on parent exit.
 pub(crate) fn leave_engine_running(app: &AppHandle) -> bool {
     app.try_state::<CloseGuardState>()
         .is_some_and(|state| state.0.lock().unwrap().leave_engine)

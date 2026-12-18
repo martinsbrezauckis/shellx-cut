@@ -146,7 +146,7 @@ their capability checks pass:
 |---|---|
 | Claude Code (`claude`) | Version 2.1.248 or later, restricted Read capability, and a platform-safe copied-frame workspace. Each review uses a fresh copied-frame working directory. |
 | Codex (`codex`) | Direct sampled-frame image input, strict structured output, and a tool-free review route. Doctor must report `judge.codex.details.judge_ready:true`; binary discovery or version alone is insufficient. |
-| Grok Build (`grok`) | Version 1.0.21 or later with the verified no-model-tools policy. |
+| Grok Build (`grok`) | The required judge flags and a verified no-model-tools policy. |
 | Antigravity (`agy`) | Deferred until restricted tool and file access are verified. A detected installation may still report `found:true`, but is not `judge_ready`. |
 
 For a Codex installation that fails admission, or for Antigravity, an explicit
@@ -154,6 +154,14 @@ render-judge request returns `status:"not_run"` before render probing, frame
 extraction, prompt construction, or a model subprocess. The recorded reason
 explains the unavailable capability. This render-judge limit does not remove
 those providers from Agent Chat or other product features.
+
+For Codex, check `judge.codex.details.availability_reason` in Doctor.
+Cut checks the effective settings, feature inventory, and hooks before review.
+When the CLI reports MCP connection sharing, lazy startup, or shared REPL
+directories, Cut requests that those switches be turned off in the review
+process and verifies the result. A required switch that stays on, an unknown
+enabled feature, or an external notification command can block review.
+Choose another ready reviewer if needed. Cut leaves your CLI settings unchanged.
 
 Auto retains its configured order—Claude, Codex, Antigravity, then Grok—but
 skips every unready rung. After a ready rung is actually attempted, an

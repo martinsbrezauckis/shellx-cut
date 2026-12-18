@@ -9,7 +9,6 @@ import { createPlayheadSeeks } from './app/playheadSeeks'
 // Dependencies: lib/client (verbs), lib/events (WS), the layout
 // folder (splitters + persisted sizes), topbar/, the panels folder, statusbar/. Callers: main.tsx.
 
-import { RecordingInputHookWarning } from './panels/Record/RecordingInputHookWarning'
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   callVerb,
@@ -25,6 +24,7 @@ import {
   applyProjectDelta,
   fetchProjectSync,
   loadProjectHistoryOnce,
+  jobNeedsProjectSync,
   loadProjectOpsPages,
   mergeProjectOps,
   needsColdHistoryLoad,
@@ -63,14 +63,13 @@ import { useRecordingSession, type FallbackProjectStartOutcome } from './app/use
 import { useShellOpenProject } from './app/useShellOpenProject'
 import { RecordingDeliveryProvider } from './app/RecordingDeliveryContext'
 import { useRenderQueueOwner } from './topbar/useRenderQueueOwner'
-import { RecordingSessionProvider } from './app/RecordingSessionContext'
+import { RecordingSessionBanner, RecordingSessionProvider } from './app/RecordingSessionContext'
 import RecordingRecoveryNotice from './app/RecordingRecoveryNotice'
 import QuitQuestion from './app/QuitQuestion'
 import SurfaceLoading from './app/SurfaceLoading'
 import { recordExitAnswer } from './app/recordExitAnswer'
 import { useRegionCycling } from './ds/containers'
 import { announceReason } from './lib/availability/controlRegistry'
-import { Button } from './ds/controls'
 import './app/quitQuestion.css'
 import './app/recordingSession.css'
 import { useSourceNavigationController } from './app/useSourceNavigationController'
@@ -712,7 +711,10 @@ function Editor() {
     onProjectStartOutcome: handleRecordingProjectOutcome,
     onResult: () => { void resync() },
   })
+  // Dismissing a confirmation leaves the saved take available in Record.
+  const [dismissedCaptureId, setDismissedCaptureId] = useState<string | null>(null)
   const recordingBannerShown = recordingSession.state.phase !== 'idle' && layout.workspaceMode !== 'record'
+    && !(recordingSession.dismissibleCaptureId && recordingSession.dismissibleCaptureId === dismissedCaptureId)
     && !recordingNoticeBelongsElsewhere(recordingSession.state, project?.project_identity, projectSession)
   const renderQueueOwner = useRenderQueueOwner(project, projectSession)
   const bannerRowShown = recordingBannerShown || recoveryNoticeVisible || oddSizeNoticeVisible || refusalNoticeVisible
@@ -817,17 +819,8 @@ function Editor() {
           void syncProject(false, ev.from_revision, ev.revision)
           break
         case 'job_progress':
-          // Import-chain (probe→proxy→filmstrip→ready) and the background ENRICH
-          // job (transcribe→perception, decoupled complete as JOB
-          // progress, NOT ops — so no op_applied fires to refresh the project.
-          // Without this the transcript panel stays "transcribe pending" and the
-          // preview stays "PROXY RENDERING…" until a manual reload, even though
-          // the data is ready (asset.transcript/proxy get set mid-chain). Re-fetch
-          // as either chain advances (and on any job finishing) so the UI
-          // converges live. These snapshots share the revision coalescer: a
-          // progress burst has one in-flight snapshot plus at most one trailing
-          // snapshot. Job PILLS render in statusbar/ (self-subscribed).
-          if (ev.kind === 'import_chain' || ev.kind === 'enrich' || ev.terminal) {
+          // Progress bursts share one in-flight and at most one trailing snapshot.
+          if (jobNeedsProjectSync(ev)) {
             void syncProject(true)
           }
           break
@@ -996,23 +989,11 @@ function Editor() {
       {/* One grid row for the recording status and the recovery notice. */}
       <div style={bannerRowShown ? undefined : { display: 'none' }}>
       {recordingBannerShown && (
-        <div
-          className="app__recording-session"
-          data-cut-recording-session={recordingSession.state.phase}
-          data-cut-recording-no-project={!project ? 'true' : undefined}
-          role="status"
-        >
-          <span>{recordingSession.state.message}</span>
-          <RecordingInputHookWarning input={recordingSession.state.inputHook} saved={Boolean(recordingSession.state.rawPath)} />
-          {recordingSession.state.indicatorWarning && <span> · {recordingSession.state.indicatorWarning}</span>}
-          {(recordingSession.state.phase === 'recording' || recordingSession.state.phase === 'recovery' || (recordingSession.state.phase === 'starting' && recordingSession.state.captureId)) && (
-            <Button size="sm" data-cut-action="record-session-stop" onClick={() => void (recordingSession.state.recoveryAction === 'check_status' ? recordingSession.refreshStopStatus() : recordingSession.stop())}>
-              {recordingSession.state.phase !== 'recovery' ? 'Stop' : recordingSession.state.recoveryAction === 'retry_stop' ? 'Retry Stop' : 'Check status'}
-            </Button>
-          )}
-          {/* Record opens without a project too: it makes its own when a capture starts */}
-          <Button size="sm" data-cut-action="record-session-open" onClick={() => requestLayout((current) => ({ ...current, workspaceMode: 'record' }))}>Open Record</Button>
-        </div>
+        <RecordingSessionBanner
+          hasProject={Boolean(project)}
+          onOpen={() => requestLayout((current) => ({ ...current, workspaceMode: 'record' }))}
+          onDismiss={setDismissedCaptureId}
+        />
       )}
 
       <RecordingRecoveryNotice projectKey={projectIdentityKey(project)} onVisibleChange={setRecoveryNoticeVisible} />

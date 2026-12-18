@@ -1,7 +1,7 @@
 """Prepared offline model selection for Cut's local translation runner.
 
 An ordinary installation keeps the runner's existing Hugging Face model and
-cache behavior.  A supplied Runner context instead names one sealed model group
+cache behavior.  A supplied runtime context instead names one sealed model group
 and returns its verified directory.  It never treats host caches, an arbitrary
 model ID, or a second Opus candidate as an acceptable substitute.
 """

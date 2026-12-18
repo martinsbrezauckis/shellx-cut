@@ -83,6 +83,58 @@ fn terminal_outcomes_are_persisted_without_changing_job_state() {
 }
 
 #[test]
+fn failure_classification_is_independent_of_recovery_details() {
+    let manager = JobManager::new(EventBus::new());
+    for (code, outcome, reason, message) in [
+        (
+            "job_cancelled",
+            JobOutcome::Cancelled,
+            JobOutcomeReason::UserCancelled,
+            "canceled",
+        ),
+        (
+            cut_core::error::codes::RENDER_CANCELLED,
+            JobOutcome::Cancelled,
+            JobOutcomeReason::UserCancelled,
+            "canceled",
+        ),
+        (
+            "job_superseded",
+            JobOutcome::Superseded,
+            JobOutcomeReason::Superseded,
+            "superseded",
+        ),
+        (
+            "job_wait_ended",
+            JobOutcome::Failed,
+            JobOutcomeReason::WaitEnded,
+            "stopped waiting; export may still be running",
+        ),
+        (
+            "job_failed",
+            JobOutcome::Failed,
+            JobOutcomeReason::TrueFailure,
+            "failed",
+        ),
+    ] {
+        for result in [None, Some(serde_json::json!({"count": 2}))] {
+            let job = manager.create("render");
+            let error = CutError::new(code, "stopped", "fixture");
+            match result.clone() {
+                Some(details) => manager.fail_with_result(&job.job_id, error, details),
+                None => manager.fail(&job.job_id, error),
+            }
+            let record = manager.get(&job.job_id).unwrap();
+            assert_eq!(record.state, JobState::Failed, "{code}");
+            assert_eq!(record.outcome, Some(outcome), "{code}");
+            assert_eq!(record.outcome_reason, Some(reason), "{code}");
+            assert_eq!(record.message.as_deref(), Some(message), "{code}");
+            assert_eq!(record.result, result, "{code}");
+        }
+    }
+}
+
+#[test]
 fn cooperative_worker_preserves_its_cancellation_reason() {
     let manager = JobManager::new(EventBus::new());
     for (reason, outcome, outcome_reason) in [
@@ -299,7 +351,7 @@ fn a_superseded_job_and_a_queued_cancel_do_not_read_as_complete() {
     assert_eq!(manager.get(&failed.job_id).unwrap().progress, 0.6);
 }
 
-/// Row 210: `outcome` answers "did the job do what was asked". A job that ran
+/// `outcome` answers "did the job do what was asked". A job that ran
 /// to its end but did not fully deliver is `partial`, never `succeeded`; a
 /// clean or merely warned job stays `succeeded`. Read as an agent reads it.
 #[test]

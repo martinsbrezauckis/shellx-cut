@@ -1,6 +1,6 @@
 //! Prepared native runtime selection for Python sidecars.
 //!
-//! The release runner's locator pins the interpreter and import origins. The
+//! The prepared context pins the interpreter and import origins. The
 //! application continues to select its bundled scripts beside `instruments.py`.
 //! A present locator is authoritative: errors never fall through to the legacy
 //! Python ladder.
@@ -53,7 +53,7 @@ fn selected_native_runtime_context(prefer_premium: bool) -> Result<Option<Runtim
         Some(_) | None => RuntimeContext::from_env(),
     }
 }
-/// Resolve the native interpreter when the Runner supplied a context, otherwise
+/// Resolve the native interpreter from a supplied context, otherwise
 /// retain the established sidecar ladder. Both paths keep the application-owned
 /// `instruments.py` selection.
 ///
@@ -72,7 +72,7 @@ pub(super) fn sidecar_runtime_unchecked() -> Result<SidecarRuntime, CutError> {
     sidecar_runtime_for_member(false)
 }
 
-/// Select a separately sealed premium Python when Runner supplied one. Older
+/// Select a separately sealed premium Python when available. Older
 /// single-Python catalogs retain their existing premium matte behavior.
 pub fn premium_sidecar_runtime() -> Result<SidecarRuntime, CutError> {
     let runtime = sidecar_runtime_for_member(true)?;

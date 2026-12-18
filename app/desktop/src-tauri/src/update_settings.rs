@@ -243,15 +243,16 @@ mod tests {
         let dir = scratch("cut-home");
         let custom_home = dir.join("custom-home");
         std::fs::create_dir_all(&custom_home).unwrap();
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "update_settings::tests::shellx_cut_home_moves_update_preferences_path",
-            ])
-            .env(FIXTURE, &dir)
-            .env("SHELLX_CUT_HOME", &custom_home)
-            .output()
-            .unwrap();
+        let result = crate::spawn_gate::output(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "update_settings::tests::shellx_cut_home_moves_update_preferences_path",
+                ])
+                .env(FIXTURE, &dir)
+                .env("SHELLX_CUT_HOME", &custom_home),
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             result.status.success(),

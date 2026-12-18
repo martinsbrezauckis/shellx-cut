@@ -218,7 +218,7 @@ mod flush_timeout_tests;
 mod bounded_exit_tests {
     use super::*;
 
-    /// Row 211: a blocking worker that keeps running (an export's encoder
+    /// A blocking worker that keeps running (an export's encoder
     /// pipe) no longer holds the engine's exit past the grace.
     #[test]
     fn a_running_blocking_worker_does_not_hold_the_exit() {

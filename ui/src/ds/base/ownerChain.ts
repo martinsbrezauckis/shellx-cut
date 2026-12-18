@@ -30,6 +30,3 @@ export function isInsideOwned(target: Node | null, roots: readonly (Element | nu
   }
   return false
 }
-
-/** For tests: how many layers have an owner on record. */
-export function ownerCount(): number { return owners.size }

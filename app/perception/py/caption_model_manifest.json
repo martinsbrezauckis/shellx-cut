@@ -39,7 +39,7 @@
         }
       ],
       "repo": "istupakov/canary-1b-v2-onnx",
-      "revision": "5ebc1520cef7b6b318b3526ad17adbfe00bc1bfc"
+      "revision": "f9a929289d588aac87279cff269453e72fe09267"
     },
     "nemo-parakeet-tdt-0.6b-v2": {
       "files": [
@@ -70,7 +70,7 @@
         }
       ],
       "repo": "istupakov/parakeet-tdt-0.6b-v2-onnx",
-      "revision": "0bbb45a3365852604aef28b538a8f066f4ccaa85"
+      "revision": "0b347285c3f96d8bcf393051dd9b5e0d24504302"
     },
     "nemo-parakeet-tdt-0.6b-v3": {
       "files": [
@@ -101,7 +101,7 @@
         }
       ],
       "repo": "istupakov/parakeet-tdt-0.6b-v3-onnx",
-      "revision": "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"
+      "revision": "58ad42ca7cd6be27495249391ac7ad53db30d16e"
     }
   },
   "torch_aligner": {

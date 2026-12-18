@@ -5,7 +5,7 @@
 // a hue strip and, when `presets` are given, a row of named swatches.
 //
 // The colour VALUE is data and the only place a raw colour is written (the swatch's
-// background, the picker's gradients: marked ds-allow below). The swatch has a 1 px
+// background and the picker's gradients). The swatch has a 1 px
 // control border so white is visible on a light surface.
 //
 // Value in "#RRGGBB" (upper case); `onChange` fires with a valid colour while the person
@@ -22,6 +22,7 @@ import {
   cx, Layer, layerClassName, mergeIds, useEscapeLayer, scopeOf, useControlAvailability, useDismiss, useFloatingPosition, useMergedRefs, useStableId, type ReasonNext, textTraits,
 } from '../base'
 import { Field, fieldDescribedBy } from './Field'
+import { ColorSwatch, ColorSwatches } from './ColorSwatches'
 import { useProjectSessionFence } from './ProjectSessionFence'
 import { hexToHsv, hsvToHex, normalizeHex, type Hsv } from './colorModel'
 
@@ -187,7 +188,7 @@ export function ColorField({
         data-cut-availability-rule={swatchGrey?.rule}
         data-cut-part="swatch"
         className={cx('ds-colorfield__swatch', 'ds-focusable', 'ds-greyable', swatchProps?.className)}
-        // ds-allow: inline-color the swatch shows the colour value itself (data)
+        // The swatch displays the user's color.
         style={{ backgroundColor: normal }}
         onClick={av.guard(() => { if (!readOnly) setOpen((was) => !was) })}
         onKeyDown={(event) => {
@@ -227,7 +228,7 @@ export function ColorField({
                   aria-valuetext={`${Math.round(hsv.s * 100)}% / ${Math.round(hsv.v * 100)}%`}
                   data-cut-part="area"
                   className="ds-color__area ds-focusable"
-                  // ds-allow: inline-color the area is drawn from the current hue (data)
+                  // The picker area displays the current hue.
                   style={{ backgroundColor: hueColor }}
                   onKeyDown={(event) => nudge(event, 'area')}
                 >
@@ -250,23 +251,17 @@ export function ColorField({
               </>
             )}
             {presets && presets.length > 0 ? (
-              <div className="ds-color__presets" role="group" aria-label={swatchLabel}>
+              <ColorSwatches label={swatchLabel}>
                 {presets.map((preset) => (
-                  <button
-                    key={preset.value}
-                    type="button"
+                  <ColorSwatch key={preset.value} color={preset.value}
                     data-cut-part="preset"
                     data-cut-part-key={preset.value}
-                    className="ds-color__preset ds-focusable"
-                    aria-label={`${preset.name} ${preset.value}`}
-                    aria-pressed={normalizeHex(preset.value) === normal}
-                    title={`${preset.name} ${preset.value}`}
-                    // ds-allow: inline-color a preset swatch shows its own colour (data)
-                    style={{ backgroundColor: preset.value }}
+                    label={`${preset.name} ${preset.value}`}
+                    pressed={normalizeHex(preset.value) === normal}
                     onClick={() => { pick(preset.value); close(true) }}
                   />
                 ))}
-              </div>
+              </ColorSwatches>
             ) : null}
           </div>
         </Layer>

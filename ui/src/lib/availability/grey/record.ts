@@ -1,12 +1,9 @@
 import type { GreyRule } from '../types'
 
-// Greying rules of WP16 Record. Owned by that package lane; ids start with
-// 'record.'. A condition another package also has belongs in common.ts.
-// Read the greying contract (GREYING.md) before adding one: most conditions
-// need no rule (the control simply works, the place offers its starting
-// action, or a group sentence covers it).
+// Rules for Record use the `record.` prefix.
+// Rules shared with other screens live in common.ts.
 export const recordGreyRules: readonly GreyRule[] = [
-  // wp16a begin
+  // Recording sources, readiness and output
   { id: 'record.source-none', state: 'not-now', sentence: 'Choose a screen or window to record.' },
   { id: 'record.checks-running', state: 'busy', sentence: 'Wait for the source checks to finish.' },
   { id: 'record.capture-not-ready', state: 'not-now', sentence: 'Fix the capture check first.', next: { label: 'Check again' } },
@@ -29,8 +26,6 @@ export const recordGreyRules: readonly GreyRule[] = [
   { id: 'record.locked-recording', state: 'not-now', sentence: 'Stop the recording to change these settings.', next: { label: 'Stop recording', verb: 'screen_record.stop' } },
   { id: 'record.pause-on', state: 'not-now', sentence: 'Turn off Pause and resume to use this.', next: { label: 'Turn off Pause and resume' } },
   { id: 'record.raw-mode', state: 'not-now', sentence: 'Switch to Polished clip in Edit to use this.', next: { label: 'Use polished clip' } },
-  // wp16a end
-  // wp16b begin
   // Camera, timer, pause and region wording of the settings controls.
   { id: 'record.camera-none', state: 'not-now', sentence: 'Connect a camera, then refresh the sources.', next: { label: 'Refresh sources' } },
   { id: 'record.camera-presentation-fixed', state: 'not-now', sentence: 'The screen ended, so the camera stays in its chosen mode.' },
@@ -44,5 +39,4 @@ export const recordGreyRules: readonly GreyRule[] = [
   { id: 'record.region-unsupported', state: 'not-now', sentence: 'Choose Display or use the desktop app to select an area.' },
   { id: 'record.region-rehearsal', state: 'not-now', sentence: 'Use the area preview, or record a short take with Start.' },
   { id: 'record.region-preview-pending', state: 'not-now', sentence: 'Wait for the area preview or check screen recording permission.' },
-  // wp16b end
 ]

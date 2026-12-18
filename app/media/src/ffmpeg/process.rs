@@ -7,6 +7,8 @@ mod activity;
 mod child;
 mod control;
 mod exhaustion;
+mod frames;
+pub(super) use frames::command_output_with_frames;
 mod hw_exit;
 #[cfg(target_os = "macos")]
 pub mod macos_spawn;

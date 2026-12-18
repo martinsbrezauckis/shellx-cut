@@ -9,34 +9,40 @@
 use std::io;
 use std::path::Path;
 
+#[cfg(any(unix, windows))]
+fn temporary_path(path: &Path) -> io::Result<std::path::PathBuf> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        #[cfg(windows)]
+        let link = {
+            use std::os::windows::fs::MetadataExt;
+            meta.file_attributes()
+                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                != 0
+        };
+        #[cfg(unix)]
+        let link = meta.file_type().is_symlink();
+        if link {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to follow link for private record",
+            ));
+        }
+    }
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|_| io::Error::other("random temp name failed"))?;
+    let nonce = u64::from_be_bytes(nonce);
+    let tmp_name = format!(".engine.adoption.{}.{nonce:016x}.tmp", std::process::id());
+    Ok(parent.join(tmp_name))
+}
+
 #[allow(dead_code)]
 #[cfg(unix)]
 pub(crate) fn write_private_file(path: &Path, data: &[u8]) -> io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    let parent = path.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "private record path has no parent directory",
-        )
-    })?;
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "refusing to follow symlink for private record",
-            ));
-        }
-    }
-    let mut nonce = [0u8; 8];
-    getrandom::fill(&mut nonce).map_err(|_| io::Error::other("random temp name failed"))?;
-    let tmp_name = format!(
-        ".engine.adoption.{}.{}.tmp",
-        std::process::id(),
-        nonce.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    );
-    let tmp_path = parent.join(tmp_name);
+    let tmp_path = temporary_path(path)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -277,7 +283,7 @@ pub(crate) mod windows_impl {
     }
 
     impl TokenSid {
-        fn user() -> io::Result<Self> {
+        pub(crate) fn user() -> io::Result<Self> {
             unsafe fn sid_from_user(ptr: *const u8) -> PSID {
                 (*(ptr.cast::<TOKEN_USER>())).User.Sid
             }
@@ -342,7 +348,7 @@ pub(crate) mod windows_impl {
     }
 
     impl WellKnownSid {
-        fn new(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Self> {
+        pub(crate) fn new(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Self> {
             let mut buf = [0u64; 16];
             let mut size = size_of_val(&buf) as u32;
             if unsafe { CreateWellKnownSid(kind, null_mut(), buf.as_mut_ptr().cast(), &mut size) }
@@ -394,7 +400,7 @@ pub(crate) mod windows_impl {
         Some(aces)
     }
 
-    unsafe fn read_allow_ace(ace: *mut c_void) -> Option<(ACCESS_ALLOWED_ACE, PSID)> {
+    unsafe fn read_allow_ace(ace: *mut c_void) -> Option<PSID> {
         let header = unsafe { ace.cast::<ACE_HEADER>().read() };
         let ace_size = usize::from(header.AceSize);
         if header.AceType != ACCESS_ALLOWED_ACE_TYPE || ace_size < size_of::<ACCESS_ALLOWED_ACE>() {
@@ -413,10 +419,7 @@ pub(crate) mod windows_impl {
         {
             return None;
         }
-        Some((
-            unsafe { ace.cast::<ACCESS_ALLOWED_ACE>().read() },
-            sid.cast(),
-        ))
+        Some(sid.cast())
     }
 
     fn sid_matches_any(candidate: PSID, allowed: &[PSID]) -> bool {
@@ -430,6 +433,15 @@ pub(crate) mod windows_impl {
         current_user: PSID,
         allowed_principals: &[PSID],
     ) -> bool {
+        check_acl(descriptor, &[current_user], allowed_principals, true)
+    }
+
+    pub(crate) fn check_acl(
+        descriptor: &mut [u64],
+        owners: &[PSID],
+        allowed_principals: &[PSID],
+        require_protected: bool,
+    ) -> bool {
         let held = size_of_val(descriptor);
         let sd_ptr = descriptor.as_mut_ptr().cast();
         let mut control = 0u16;
@@ -437,14 +449,14 @@ pub(crate) mod windows_impl {
         if unsafe { GetSecurityDescriptorControl(sd_ptr, &mut control, &mut rev) } == 0 {
             return false;
         }
-        if (control & SE_DACL_PROTECTED) == 0 {
+        if require_protected && (control & SE_DACL_PROTECTED) == 0 {
             return false;
         }
         let mut owner: PSID = null_mut();
         let mut owner_defaulted = 0;
         if unsafe { GetSecurityDescriptorOwner(sd_ptr, &mut owner, &mut owner_defaulted) } == 0
             || owner.is_null()
-            || !sid_matches_any(owner, &[current_user])
+            || !sid_matches_any(owner, owners)
         {
             return false;
         }
@@ -472,7 +484,7 @@ pub(crate) mod windows_impl {
             match header.AceType {
                 ACCESS_DENIED_ACE_TYPE => {}
                 ACCESS_ALLOWED_ACE_TYPE => {
-                    let Some((_, ace_sid)) = (unsafe { read_allow_ace(ace_raw) }) else {
+                    let Some(ace_sid) = (unsafe { read_allow_ace(ace_raw) }) else {
                         return false;
                     };
                     if !sid_matches_any(ace_sid, allowed_principals) {
@@ -486,7 +498,7 @@ pub(crate) mod windows_impl {
         saw_allow
     }
 
-    fn read_handle_security_descriptor(handle: HANDLE) -> Option<Vec<u64>> {
+    pub(crate) fn read_handle_security_descriptor(handle: HANDLE) -> Option<Vec<u64>> {
         let requested = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
         let mut needed = 0u32;
         unsafe {
@@ -515,24 +527,12 @@ pub(crate) mod windows_impl {
         Some(sd_buf)
     }
 
-    pub(crate) fn write_private_file(path: &Path, data: &[u8]) -> io::Result<()> {
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "private record path has no parent directory",
-            )
-        })?;
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            use std::os::windows::fs::MetadataExt;
-            if meta.file_type().is_symlink()
-                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "refusing to follow symlink or reparse point for private record",
-                ));
-            }
-        }
+    /// Atomic, protected creation for both the adoption record and desktop log.
+    pub(crate) fn create_private_file(
+        path: &Path,
+        access: u32,
+        share: u32,
+    ) -> io::Result<std::fs::File> {
         let user = TokenSid::user()?;
         let system = WellKnownSid::new(WinLocalSystemSid)?;
         let admins = WellKnownSid::new(WinBuiltinAdministratorsSid)?;
@@ -571,20 +571,12 @@ pub(crate) mod windows_impl {
             lpSecurityDescriptor: sd_ptr,
             bInheritHandle: 0,
         };
-        let mut nonce = [0u8; 4];
-        getrandom::fill(&mut nonce).map_err(|_| io::Error::other("random temp name failed"))?;
-        let tmp_name = format!(
-            ".engine.adoption.{}.{}.tmp",
-            std::process::id(),
-            nonce.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        );
-        let tmp_path = parent.join(tmp_name);
-        let tmp_wide: Vec<u16> = tmp_path.as_os_str().encode_wide().chain([0]).collect();
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         let raw = unsafe {
             CreateFileW(
-                tmp_wide.as_ptr(),
-                GENERIC_WRITE,
-                0,
+                wide.as_ptr(),
+                access,
+                share,
                 &sa,
                 CREATE_NEW,
                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -594,7 +586,14 @@ pub(crate) mod windows_impl {
         if raw == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
-        let mut file = std::fs::File::from(unsafe { OwnedHandle::from_raw_handle(raw.cast()) });
+        Ok(std::fs::File::from(unsafe {
+            OwnedHandle::from_raw_handle(raw.cast())
+        }))
+    }
+
+    pub(crate) fn write_private_file(path: &Path, data: &[u8]) -> io::Result<()> {
+        let tmp_path = super::temporary_path(path)?;
+        let mut file = create_private_file(&tmp_path, GENERIC_WRITE, 0)?;
         if let Err(err) = file.write_all(data).and_then(|()| file.sync_all()) {
             drop(file);
             let _ = std::fs::remove_file(&tmp_path);
@@ -602,6 +601,7 @@ pub(crate) mod windows_impl {
         }
         drop(file);
 
+        let tmp_wide: Vec<u16> = tmp_path.as_os_str().encode_wide().chain([0]).collect();
         let dst_wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         if unsafe {
             MoveFileExW(

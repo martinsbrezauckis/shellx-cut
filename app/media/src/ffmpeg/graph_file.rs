@@ -3,7 +3,7 @@
 //! One command-line argument may hold at most 128 KiB on Linux
 //! (`MAX_ARG_STRLEN`) and a whole Windows command line 32 767 characters, so a
 //! timeline of a few hundred cuts could not render at all: the spawn failed
-//! with "Argument list too long" (seen on the box with 300 cuts, row 194). A
+//! with "Argument list too long" (observed with 300 cuts). A
 //! graph longer than [`INLINE_LIMIT`] is written to a file in the engine's
 //! private work folder and passed as `-/filter_complex <file>` (ffmpeg 7 and
 //! later) or `-filter_complex_script <file>` (older builds). Shorter graphs stay

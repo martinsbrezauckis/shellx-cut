@@ -1,4 +1,4 @@
-//! Typed consumer for a Runner native-runtime context set.
+//! Typed consumer for a prepared native runtime context set.
 //!
 //! The set preserves separately sealed roots behind the existing one-locator
 //! contract. Consumers select only their declared member IDs after every member
@@ -58,7 +58,7 @@ impl ContextSetMember {
     }
 }
 
-/// A generic member set delivered through Runner's existing sealed locator.
+/// A generic member set delivered through the same sealed locator.
 /// Cut's callers choose their product-owned member IDs; this type never assigns
 /// meaning to an ID.
 #[derive(Clone, Debug, PartialEq, Eq)]

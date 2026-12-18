@@ -390,3 +390,52 @@ fn undo_of_a_restore_brings_a_recording_landing_back_as_one_step() {
     assert!(s.project.tracks.iter().all(|t| t.clips.is_empty()));
     reopen(s);
 }
+
+#[test]
+fn portable_first_undo_restores_the_packaged_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ProjectStore::create(dir.path(), "source", None).unwrap();
+    marker(&mut source, 1);
+    let main = tl(&source);
+    for alternate in [false, true] {
+        if alternate {
+            source
+                .sequence_create("Review", false, actor(), None)
+                .unwrap();
+            marker(&mut source, 2);
+        }
+        let copy = tempfile::tempdir().unwrap();
+        let mut store = ProjectStore::create(copy.path(), "copy", None).unwrap();
+        let package = store
+            .record_portable_snapshot(source.project.clone(), "package.manifest.json", actor())
+            .unwrap();
+        assert_eq!(history(&store), (vec![package.op_id], 0));
+        // A person opens the saved copy before editing. Also exercise the live
+        // store when the snapshot replaced the default active sequence.
+        let mut store = if alternate { store } else { reopen(store) };
+        let baseline = tl(&source);
+        marker(&mut store, 3);
+        let edited = tl(&store);
+        store.undo(actor()).unwrap();
+        assert_eq!(tl(&store), baseline);
+        assert!(!store.undo_available());
+
+        let mut store = reopen(store);
+        store.redo(actor()).unwrap();
+        assert_eq!(tl(&store), edited);
+        store.undo(actor()).unwrap();
+        assert_eq!(tl(&store), baseline);
+        if alternate {
+            store.sequence_switch("seq1", actor(), None).unwrap();
+            marker(&mut store, 4);
+            let mut store = reopen(store);
+            store.undo(actor()).unwrap();
+            assert_eq!(tl(&store), main);
+            assert!(!store.undo_available());
+            store.sequence_switch("seq2", actor(), None).unwrap();
+            store.redo(actor()).unwrap();
+            assert_eq!(tl(&store), edited);
+            reopen(store);
+        }
+    }
+}

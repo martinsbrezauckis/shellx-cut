@@ -1,5 +1,5 @@
 import { useMemo, type MouseEvent } from 'react'
-import { Button } from '../../ds/controls'
+import { Button, InlineWord } from '../../ds/controls'
 import type { WordSpan } from '../../lib/client'
 import type { CutSpan } from '../Review/shared'
 import { cutWordsByIndex } from './cutWordProjection'
@@ -12,8 +12,8 @@ interface AssetWordsProps {
   words: WordSpan[]
   cuts: CutSpan[]
   /** Non-destructive mute ranges (SOURCE ms, union across the asset's audio
-   *  clips) — words overlapping any range render dimmed with an amber dotted
-   *  underline (distinct from the red strike of a CUT: the word still occupies
+   *  clips) — words overlapping any range render dimmed with an amber
+   *  strike (distinct from the gray strike of a CUT: the word still occupies
    *  its time, just silent). */
   muted: Array<[number, number]>
   /** Non-destructive ignored SOURCE word ranges. Ignored words stay readable in
@@ -65,45 +65,31 @@ export default function AssetWords({
   const renderWord = (w: WordSpan, removed: boolean) => {
     const isMuted = !removed && muted.some((r) => w.start_ms < r[1] && w.end_ms > r[0])
     const isIgnored = !removed && ignored.some((r) => w.idx >= r[0] && w.idx <= r[1])
-    const cls = [
-      'tx-word',
-      removed ? '' : FILLER_WORDS.has(normalize(w.word)) ? 'tx-word--filler' : '',
-      isIgnored ? 'tx-word--ignored' : '',
-      isMuted ? 'tx-word--muted' : '',
-      w.idx === activeIdx ? 'tx-word--active' : '',
-      inRange(w.idx, sel) ? 'tx-word--sel' : '',
-      inRange(w.idx, pending) ? 'tx-word--pending' : '',
-    ]
-      .filter(Boolean)
-      .join(' ')
+    const selected = inRange(w.idx, sel)
     return (
-      <Hint
+      <InlineWord
         key={w.idx}
-        className={cls}
+        className={selected ? 'tx-word tx-word--sel' : 'tx-word'}
+        label={`Open source at ${w.start_ms} milliseconds for word ${w.word}`}
+        removed={removed}
+        filler={!removed && FILLER_WORDS.has(normalize(w.word))}
+        muted={isMuted}
+        ignored={isIgnored}
+        active={w.idx === activeIdx}
+        selected={selected}
+        pending={inRange(w.idx, pending)}
         data-cut-action="word"
         data-word-idx={w.idx}
         data-asset={assetId}
         data-cut-word={`${assetId}:${w.idx}`}
         {...(isMuted ? { 'data-cut-word-muted': `${assetId}:${w.idx}` } : {})}
         {...(isIgnored ? { 'data-cut-word-ignored': `${assetId}:${w.idx}` } : {})}
-        tip={
-          isIgnored
-            ? 'ignored for captions/reels — select and Unignore to restore'
-            : isMuted
-              ? 'muted (non-destructive) — select and Unmute to restore'
-              : undefined
-        }
-        {...(!removed ? { role: 'button', tabIndex: 0, 'aria-label': `Open source at ${w.start_ms} milliseconds for word ${w.word}` } : {})}
         onMouseDown={(e) => onWordDown(assetId, w.idx, w.start_ms, e)}
         onMouseEnter={() => onWordEnter(assetId, w.idx, w.start_ms)}
-        onKeyDown={(e) => {
-          if (removed || (e.key !== 'Enter' && e.key !== ' ')) return
-          e.preventDefault()
-          onWordActivate(assetId, w.idx, w.start_ms)
-        }}
+        onActivate={() => onWordActivate(assetId, w.idx, w.start_ms)}
       >
-        {w.word}{' '}
-      </Hint>
+        {w.word}
+      </InlineWord>
     )
   }
 

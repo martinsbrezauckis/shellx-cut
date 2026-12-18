@@ -367,7 +367,7 @@ test('shared setup reads keep newer reports and leave post-event refreshes fresh
   console.log('doctor order: held panel read fenced; post-event refresh fresh; older event fenced; simultaneous askers=1; shared borrowers=3 fenced')
 })
 
-test('project switch completion preserves later workspace and panel choices', { timeout: 120_000 }, async t => {
+async function openNavigationApp(t) {
   const portProbe = createTcpServer()
   await new Promise(resolveListen => portProbe.listen(0, '127.0.0.1', resolveListen))
   const port = portProbe.address().port
@@ -403,15 +403,20 @@ test('project switch completion preserves later workspace and panel choices', { 
   let nextHeldReply
   let projectNumber = 0
   let hold = false
-  const project = () => ({ schema: 'shellx-cut/project/1', name: `Navigation ${projectNumber}`,
-    project_identity: { schema: 'shellx-cut/project-identity/1', origin_path_sha256: String(projectNumber), project_name: `Navigation ${projectNumber}` },
+  const renames = []
+  const navigationName = () => `Navigation ${projectNumber}`
+  const project = (name = renames.at(-1) ?? navigationName()) => ({ schema: 'shellx-cut/project/1', name,
+    project_identity: { schema: 'shellx-cut/project-identity/1', origin_path_sha256: String(projectNumber), project_name: name },
     project_revision: `revision-${projectNumber}`, settings: { width: 1920, height: 1080, fps: 30 },
     assets: {}, tracks: [], markers: [], caption_styles: {}, checkpoints: [] })
   await page.route('**/api/verb/**', async route => {
     const verb = new URL(route.request().url()).pathname.split('/').pop()
     let result
     if (verb === 'project.state') result = project()
-    else if (verb === 'project.ops') result = { ops: [], has_more: false }
+    else if (verb === 'project.rename') {
+      renames.push(route.request().postDataJSON().name)
+      result = {}
+    } else if (verb === 'project.ops') result = { ops: [], has_more: false }
     else if (verb === 'system.doctor') result = { schema: 'shellx-cut/doctor/1', scanned_at: 'navigation-fixture',
       os: 'windows', arch: 'x86_64', app_version: '0.6.116', essential_ok: true, cards: [] }
     const body = JSON.stringify(result ? { ok: true, result } : { ok: false })
@@ -423,7 +428,6 @@ test('project switch completion preserves later workspace and panel choices', { 
   })
   await page.goto(server.resolvedUrls.local[0], { timeout: 20_000 })
   await page.locator('[data-cut-project]').filter({ hasText: 'Navigation 0' }).waitFor()
-  const mode = () => page.locator('[data-cut-app-root]').getAttribute('data-cut-workspace-mode')
   const switchProject = async (held = true) => {
     projectNumber += 1
     hold = held
@@ -436,8 +440,62 @@ test('project switch completion preserves later workspace and panel choices', { 
   }
   const finish = async reply => {
     await reply()
-    await page.locator('[data-cut-project]').filter({ hasText: `Navigation ${projectNumber}` }).waitFor()
+    await page.locator('[data-cut-project]').filter({ hasText: navigationName() }).waitFor()
   }
+  return { page, pageErrors, switchProject, finish, navigationName, renames }
+}
+
+test('inline project rename keeps the suffix, cancels on Escape and commits on Enter or blur', async t => {
+  const { page, pageErrors, renames } = await openNavigationApp(t)
+  const bar = page.locator('[data-cut-panel="topbar"]')
+  const title = bar.locator('[data-cut-project]')
+  const field = bar.locator('[data-cut-project-rename]')
+  const expected = []
+  for (const theme of ['dark', 'light']) {
+    const toggle = bar.locator('[data-cut-theme-toggle]')
+    if (await toggle.getAttribute('data-cut-theme') !== theme) await toggle.click()
+    for (const width of [1920, 1701, 1537, 1280, 1100]) {
+      const where = `${theme}-${width}`
+      await page.setViewportSize({ width, height: 980 })
+      const name = expected.at(-1) ?? 'Navigation 0'
+      await title.click()
+      assert.equal(await field.inputValue(), name)
+      assert.equal(await field.getAttribute('aria-label'), 'Project name')
+      assert.equal(await field.evaluate(input => input.matches('.ds-input:focus-visible')), true, where)
+      assert.equal(await field.evaluate(input => {
+        const row = input.parentElement
+        const bounds = row.getBoundingClientRect()
+        const box = input.getBoundingClientRect()
+        const ring = parseFloat(getComputedStyle(input).outlineWidth)
+        return ring > 0 && box.width > 50 && row.scrollWidth <= row.clientWidth &&
+          box.top - ring >= bounds.top && box.bottom + ring <= bounds.bottom &&
+          box.left - ring >= bounds.left && box.right + ring <= bounds.right
+      }), true, `${where} fits the field, its focus ring and the filename suffix`)
+      assert.match(await field.evaluate(input => input.parentElement.textContent), /\.cutproj$/)
+      if (process.env.CUT_RENAME_SHOTS) {
+        await bar.screenshot({ path: `${process.env.CUT_RENAME_SHOTS}/${where}.png`, animations: 'disabled' })
+      }
+      await field.fill('Discard me')
+      await field.press('Escape')
+      await title.filter({ hasText: name }).waitFor()
+      assert.deepEqual(renames, expected)
+      for (const key of ['Enter', 'Tab']) {
+        const next = `${key} ${where}`
+        await title.click()
+        await field.fill(`  ${next}  `)
+        await field.press(key)
+        await title.filter({ hasText: `${next}.cutproj` }).waitFor()
+        expected.push(next)
+        assert.deepEqual(renames, expected, `${key} sends the trimmed name once without the suffix`)
+      }
+    }
+  }
+  assert.deepEqual(pageErrors, [])
+})
+
+test('project switch completion preserves later workspace and panel choices', { timeout: 120_000 }, async t => {
+  const { page, pageErrors, switchProject, finish, navigationName } = await openNavigationApp(t)
+  const mode = () => page.locator('[data-cut-app-root]').getAttribute('data-cut-workspace-mode')
   const failures = []
   const scenarios = [
     ['Record tab', async () => {
@@ -486,7 +544,7 @@ test('project switch completion preserves later workspace and panel choices', { 
   for (let i = 0; i < 10; i += 1) {
     await switchProject(false)
     await page.locator('[data-cut-mode="record"]').click()
-    await page.locator('[data-cut-project]').filter({ hasText: `Navigation ${projectNumber}` }).waitFor()
+    await page.locator('[data-cut-project]').filter({ hasText: navigationName() }).waitFor()
     assert.equal(await mode(), 'record', `fast navigation ${i + 1}`)
     await page.locator('[data-cut-mode="edit"]').click()
   }

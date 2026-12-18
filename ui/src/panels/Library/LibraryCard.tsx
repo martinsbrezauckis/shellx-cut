@@ -3,6 +3,7 @@ import type { KeyboardEvent } from 'react'
 import { Icon } from '../../icons'
 import { IconButton } from '../../ds/controls'
 import type { LibItem } from '../../lib/client'
+import { libraryItemMenuProps } from './libraryItemMenuProps'
 import { LibraryActions } from './LibraryActions'
 import { LibraryPoster } from './LibraryPoster'
 import { LibraryTags } from './LibraryTags'
@@ -83,18 +84,8 @@ export function LibraryCard({
       tabIndex={keyboardTabIndex}
       role="group"
       aria-label={`${item.name} Library media`}
-      aria-keyshortcuts="Shift+F10 ContextMenu"
       onFocus={() => onKeyboardFocus(item.id)}
-      onKeyDown={(event) => {
-        if (event.target === event.currentTarget && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
-          event.preventDefault()
-          const rect = event.currentTarget.getBoundingClientRect()
-          onOpenMenu(rect.left + Math.min(24, rect.width / 2), rect.top + Math.min(24, rect.height / 2), item.id)
-          return
-        }
-        onKeyboardKeyDown(item.id, event)
-      }}
-      onContextMenu={(event) => { event.preventDefault(); onOpenMenu(event.clientX, event.clientY, item.id) }}
+      {...libraryItemMenuProps(item.id, onOpenMenu, onKeyboardKeyDown)}
       onDragStart={(event) => event.preventDefault()}
       tip={item.media_ok === false ? undefined : 'Use Insert at playhead or Add to project'}
     >

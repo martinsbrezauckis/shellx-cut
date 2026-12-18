@@ -18,6 +18,7 @@ pub fn capture_screenshot_png(
     window: Option<String>,
 ) -> Result<(u32, u32), CutError> {
     align_ffmpeg_env();
+    super::refuse_windows_screen_capture_if_reaper_active()?;
     let cap = record_capture::live_capture().ok_or_else(|| {
         CutError::new(
             error_codes::NOT_FOUND,

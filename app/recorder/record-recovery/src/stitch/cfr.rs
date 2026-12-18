@@ -91,7 +91,8 @@ pub fn prepare_cfr_segment(
     let _ = std::fs::remove_file(&main_part);
     let _ = std::fs::remove_file(&unit_part);
     let made = transcode(
-        ffmpeg, ffprobe, root, segment, media, &color, &plan, &grid, &main_part, &unit_part, 1,
+        ffmpeg, ffprobe, root, None, segment, media, &color, &plan, &grid, &main_part, &unit_part,
+        1,
     );
     let made = match made {
         Ok(made) => made,
@@ -161,6 +162,7 @@ pub(crate) fn transcode(
     ffmpeg: &str,
     ffprobe: &str,
     root: &Path,
+    snapshot: Option<&Path>,
     segment: &Checkpoint,
     media: &MediaFacts,
     source_color: &ColorFacts,
@@ -170,10 +172,13 @@ pub(crate) fn transcode(
     unit_output: &Path,
     unit_seconds: u64,
 ) -> Result<Made, ManifestError> {
-    if !is_local_checkpoint_file(root, segment.sequence)? {
-        return Err(ManifestError::Invalid("checkpoint became unsafe".into()));
-    }
-    let source = checkpoint_path(root, segment.sequence);
+    let source = match snapshot {
+        Some(path) => path.to_path_buf(),
+        None if is_local_checkpoint_file(root, segment.sequence)? => {
+            checkpoint_path(root, segment.sequence)
+        }
+        None => return Err(ManifestError::Invalid("checkpoint became unsafe".into())),
+    };
     let frames = part_frames_with_unit(plan, grid.num, grid.den, unit_seconds);
     let fps = if grid.admitted.is_some() {
         format!("fps={}:eof_action=pass", grid.rate)

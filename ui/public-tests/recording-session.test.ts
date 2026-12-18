@@ -88,7 +88,7 @@ assert.doesNotMatch(classifyStopFailure('capture-1', { ok: false, code: 'not_fou
 
 console.log('recording session model: passed')
 
-// Rows 181 and 183: a take saved with a problem says what is wrong after the
+// A take saved with a problem says what is wrong after the
 // saved message; an exact take reads as before. Stop shows which part it saves.
 assert.equal(savedWithProblemText(undefined), '')
 assert.equal(savedWithProblemText([]), '')

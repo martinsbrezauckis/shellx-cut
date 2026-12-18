@@ -4,6 +4,7 @@ import { ASSET_DRAG_DROP, ASSET_DRAG_MOVE, type AssetDragDetail } from '../../li
 import { assetHasAudio, placeLinkedAV, planTimelineAssetDrop, resolvePlacementTargets } from '../../lib/placement'
 import { humanFailureMessage, publishUserActionMessage } from '../../lib/userActionFeedback'
 import { laidToLinkedPlacementPosition, trackRows, type TrackRow } from './layout'
+import type { TimelineGestureHudState } from './TimelineGestureHud'
 import type { AssetDropState } from './TimelineOverlays'
 import { SENTENCES, ruleSentence, unlockTrackStep } from './timelineSentences'
 
@@ -20,10 +21,11 @@ interface TimelineAssetDropArgs {
   clientXToMs: (clientX: number) => number
   clientYToRow: (clientY: number) => TrackRow | null
   snapAsset: (atMs: number, durationMs: number, shift: boolean) => number
+  setHud: Dispatch<SetStateAction<TimelineGestureHudState | null>>
   setAssetDnd: Dispatch<SetStateAction<AssetDropState | null>>
 }
 
-export function useTimelineAssetDrop({ project, scrollRef, clientXToMs, clientYToRow, snapAsset, setAssetDnd }: TimelineAssetDropArgs) {
+export function useTimelineAssetDrop({ project, scrollRef, clientXToMs, clientYToRow, snapAsset, setAssetDnd, setHud }: TimelineAssetDropArgs) {
   useEffect(() => {
     const resolve = (e: Event) => {
       const d = e instanceof CustomEvent ? assetDragDetailFrom(e.detail) : null
@@ -34,42 +36,70 @@ export function useTimelineAssetDrop({ project, scrollRef, clientXToMs, clientYT
       const durationMs = kind === 'image' ? 3000 : probe?.duration_ms ?? 0
       const row = clientYToRow(d.clientY)
       const laidMs = snapAsset(clientXToMs(d.clientX), durationMs, !!d.shift)
-      const plan = planTimelineAssetDrop({ asset: d.asset, kind, at_ms: 0,
+      const hasAudio = assetHasAudio(project, d.asset)
+      const request = { asset: d.asset, kind, at_ms: Math.round(laidMs),
         duration_ms: kind === 'image' ? durationMs : undefined,
-        hasAudio: assetHasAudio(project, d.asset), target: row, alt: d.alt })
-      if (!plan) return { error: ruleSentence('track.locked-target'), unlockTrackId: row?.id }
-      const targets = resolvePlacementTargets(project, plan)
-      const createsLinkedTarget = kind === 'video' && assetHasAudio(project, d.asset)
-        && (plan.newVideoTrack || plan.newAudioTrack || !targets.videoTrack || !targets.audioTrack)
+        hasAudio, target: row, alt: d.alt }
+      const previewPlan = planTimelineAssetDrop(request)
+      const refuse = (error: string, unlockTrackId?: string) => ({
+        error, unlockTrackId, hud: { x: d.clientX, y: d.clientY, label: error, tone: 'warn' as const, above: true },
+      })
+      if (!previewPlan) {
+        if (row?.kind !== (kind === 'audio' ? 'audio' : 'video')) {
+          return refuse(kind === 'audio' ? 'Drop audio on an audio track.' : 'Drop this on a video track.')
+        }
+        return refuse(ruleSentence('track.locked-target'), row.id)
+      }
+      const targets = resolvePlacementTargets(project, previewPlan)
+      const locked = project?.tracks.find(t => t.locked && (t.id === targets.videoTrack || t.id === targets.audioTrack))
+      if (locked) {
+        const message = kind === 'video' && locked.kind === 'audio'
+          ? 'Unlock the audio track to place the linked sound.' : ruleSentence('track.locked-target')
+        return refuse(message, locked.id)
+      }
+      const createsLinkedTarget = kind === 'video' && hasAudio
+        && (previewPlan.newVideoTrack || previewPlan.newAudioTrack || !targets.videoTrack || !targets.audioTrack)
       const position = project
         ? laidToLinkedPlacementPosition(project, laidMs, [targets.videoTrack, targets.audioTrack], createsLinkedTarget)
         : { ok: true as const, atMs: Math.round(laidMs) }
-      if (!position.ok) return { error: position.error }
-      plan.at_ms = position.atMs
-      plan.videoTrack ??= targets.videoTrack
-      plan.audioTrack ??= targets.audioTrack
+      if (!position.ok) return refuse(position.error)
+      // A prior crossfade can shift the engine time. Build the history
+      // rationale with that same coordinate, keeping the preview on screen time.
+      const plan = position.atMs === request.at_ms ? previewPlan
+        : planTimelineAssetDrop({ ...request, at_ms: position.atMs })
+      if (!plan) return null
       const destination = trackRows(project).find(t => t.id === (kind === 'audio' ? targets.audioTrack : targets.videoTrack))
-      return { plan, preview: { atMs: laidMs, durationMs, trackId: destination?.id ?? null,
+      return { plan: { ...plan, ...targets }, preview: { atMs: laidMs, durationMs, trackId: destination?.id ?? null,
         top: destination?.top ?? 0, height: destination?.height ?? 40, insert: !!d.alt } }
     }
     const onMove = (e: Event) => {
       const resolved = resolve(e)
-      setAssetDnd(resolved?.preview ?? null)
+      setAssetDnd(resolved && 'preview' in resolved ? resolved.preview : null)
+      setHud(resolved && 'hud' in resolved ? resolved.hud : null)
+    }
+    const clearPreview = () => {
+      setAssetDnd(null)
+      setHud(null)
     }
     const onDrop = async (e: Event) => {
       const resolved = resolve(e)
-      setAssetDnd(null)
+      clearPreview()
       if (!resolved) return
-      if (resolved.error) { publishUserActionMessage(resolved.error, resolved.unlockTrackId ? { source: 'app', step: unlockTrackStep(resolved.unlockTrackId) } : undefined); return }
-      if (!resolved.plan) return
+      if ('error' in resolved) {
+        publishUserActionMessage(resolved.error, resolved.unlockTrackId
+          ? { source: 'app', step: unlockTrackStep(resolved.unlockTrackId) } : undefined)
+        return
+      }
       const result = await placeLinkedAV({ ...resolved.plan, project })
       if (!result.ok) publishUserActionMessage(humanFailureMessage(result.error, SENTENCES.mediaNotPlaced))
     }
+    window.addEventListener('pointercancel', clearPreview)
     document.addEventListener(ASSET_DRAG_MOVE, onMove)
     document.addEventListener(ASSET_DRAG_DROP, onDrop)
     return () => {
+      window.removeEventListener('pointercancel', clearPreview)
       document.removeEventListener(ASSET_DRAG_MOVE, onMove)
       document.removeEventListener(ASSET_DRAG_DROP, onDrop)
     }
-  }, [clientXToMs, clientYToRow, project, scrollRef, snapAsset, setAssetDnd])
+  }, [clientXToMs, clientYToRow, project, scrollRef, snapAsset, setAssetDnd, setHud])
 }

@@ -1,11 +1,8 @@
 import type { GreyRule } from '../types'
 
-// Greying rules of WP19 Library, Assets, Projects. Owned by that package lane; ids start with
-// 'library.'. A condition another package also has belongs in common.ts.
-// Read the greying contract (GREYING.md) before adding one: most conditions
-// need no rule (the control simply works, the place offers its starting
-// action, or a group sentence covers it).
-// WP19b (Assets and Projects). One block, ids start with library.assets- / library.projects-.
+// Rules for Library, Assets, Projects use the `library.` prefix.
+// Rules shared with other screens live in common.ts.
+// Assets and Projects use library.assets- and library.projects-.
 export const libraryAssetsProjectsGreyRules: readonly GreyRule[] = [
   { id: 'library.assets-in-use', state: 'not-now', sentence: 'Remove its clips from the timeline first.' },
   { id: 'library.assets-source-loading', state: 'busy', sentence: 'Wait for the source to load.' },

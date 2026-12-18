@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::contract::{owner_probe, OwnerProbe, UNAVAILABLE_IDENTITY};
-use crate::integrity::{quarantine, quarantine_path, verified_prefix, PrefixIssue};
+use crate::integrity::{quarantine, quarantine_path, verified_recovery_prefix, PrefixIssue};
 use crate::manifest::{read_manifest, ManifestOwner};
 use crate::{CaptureManifest, ManifestError, RecoveryReceipt, RecoveryState};
 
@@ -38,7 +38,7 @@ pub fn recover_interrupted(
     // the Linux capture's leftovers (an unplayable fragment) and keep a closed
     // one as a file beside the take.
     let _ = crate::gst_leftovers::sweep(root, ffmpeg, ffprobe);
-    let (usable, issue) = verified_prefix(root, &manifest.checkpoints, ffmpeg, ffprobe)?;
+    let (usable, issue) = verified_recovery_prefix(root, &manifest, ffmpeg, ffprobe)?;
     // Persist proved-corrupt evidence before any torn-journal repair.  A crash
     // between these two independent publications must retry as
     // `AlreadyQuarantined`, never reinterpret the absent checkpoint as merely
@@ -49,7 +49,7 @@ pub fn recover_interrupted(
         _ => None,
     };
     let recovered = (!usable.is_empty())
-        .then(|| crate::stitch::stitch_complete(root, &usable, ffmpeg, ffprobe, "recovered.mp4"))
+        .then(|| crate::stitch::stitch_recovered(root, &usable, ffmpeg, ffprobe))
         .transpose()?;
     let (lost_tail_ms, lost_tail_lower_bound_ms, lost_tail_upper_bound_ms) =
         lost_tail(&manifest, usable.len());

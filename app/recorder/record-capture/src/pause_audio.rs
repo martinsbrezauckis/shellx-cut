@@ -254,6 +254,18 @@ impl WallAudioPacket {
         rate: u32,
         next: u64,
     ) -> Option<Self> {
+        Self::place_with_jitter(origin, opened_at, time, frames, rate, next, 0)
+    }
+
+    pub(crate) fn place_with_jitter(
+        origin: Instant,
+        opened_at: Instant,
+        time: AudioPacketTime,
+        frames: usize,
+        rate: u32,
+        next: u64,
+        jitter_frames: u64,
+    ) -> Option<Self> {
         let captured_at = time.instant();
         let before = opened_at.max(origin).saturating_duration_since(captured_at);
         let prefix = (before.as_nanos() * u128::from(rate)).div_ceil(1_000_000_000);
@@ -270,6 +282,13 @@ impl WallAudioPacket {
                 .div_euclid(1_000_000_000),
         )
         .ok()?;
+        // Only smooth placement after trimming against the actual open
+        // edge. Never recover even one sample from the rejected prefix.
+        let first = if skip == 0 && first.abs_diff(next) <= jitter_frames {
+            next
+        } else {
+            first
+        };
         let skip = match time {
             AudioPacketTime::Captured(_) => {
                 skip.checked_add(usize::try_from(next.saturating_sub(first)).ok()?)?

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "recording_log_capture.rs"]
+mod recording_log_capture;
+
 /// Every runtime capture path uses the same plain spelling before native
 /// capture and Recording Scenes ownership checks. Plain and Unix paths pass
 /// through unchanged.
@@ -349,37 +352,7 @@ fn recording_tool_tail_is_escaped_in_the_engine_log_and_absent_from_the_reply() 
 
 #[test]
 fn recording_tool_failure_log_requires_id_and_emits_only_id_and_kind() {
-    use std::sync::{Arc, Mutex};
-    use tracing::field::{Field, Visit};
-    use tracing::span::{Attributes, Id, Record};
-    use tracing::{Event, Metadata, Subscriber};
-
-    #[derive(Clone, Default)]
-    struct Capture(Arc<Mutex<Vec<Vec<(String, String)>>>>);
-    struct FieldCollector(Vec<(String, String)>);
-    impl Visit for FieldCollector {
-        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-            self.0
-                .push((field.name().to_string(), format!("{value:?}")));
-        }
-    }
-    impl Subscriber for Capture {
-        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _span: &Attributes<'_>) -> Id {
-            Id::from_u64(1)
-        }
-        fn record(&self, _span: &Id, _values: &Record<'_>) {}
-        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
-        fn event(&self, event: &Event<'_>) {
-            let mut collector = FieldCollector(Vec::new());
-            event.record(&mut collector);
-            self.0.lock().unwrap().push(collector.0);
-        }
-        fn enter(&self, _span: &Id) {}
-        fn exit(&self, _span: &Id) {}
-    }
+    use recording_log_capture::Capture;
 
     let capture = Capture::default();
     let reply = tracing::subscriber::with_default(capture.clone(), || {
@@ -393,7 +366,7 @@ fn recording_tool_failure_log_requires_id_and_emits_only_id_and_kind() {
         ))
     });
     assert_eq!(reply.code, "ffmpeg");
-    let no_id_events = capture.0.lock().unwrap().clone();
+    let no_id_events = capture.events();
     assert!(
         no_id_events.is_empty(),
         "no-id recording tool failure must drop the log line: {no_id_events:?}"
@@ -403,7 +376,7 @@ fn recording_tool_failure_log_requires_id_and_emits_only_id_and_kind() {
     tracing::subscriber::with_default(capture_with_id.clone(), || {
         log_recording_tool_failure(Some("cap_field_1"), "ffmpeg");
     });
-    let events = capture_with_id.0.lock().unwrap().clone();
+    let events = capture_with_id.events();
     assert_eq!(events.len(), 1, "expected 1 event with id: {events:?}");
     let fields = &events[0];
     let names: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
@@ -817,6 +790,32 @@ fn record_err_and_no_recording_keep_distinct_causes_and_never_leak_native_text()
             .unwrap()
             .contains("/private/"));
     }
+
+    let reaper_err = record_err(record_capture::wgc_reaper_active_error());
+    assert_eq!(reaper_err.code, cut_core::error_codes::CONFLICT);
+    assert_eq!(
+        reaper_err.message,
+        record_capture::WGC_REAPER_ACTIVE_MESSAGE
+    );
+    assert_eq!(reaper_err.cause, record_capture::WGC_REAPER_ACTIVE_CAUSE);
+    assert_eq!(
+        reaper_err.suggested_action.as_deref(),
+        Some(record_capture::WGC_REAPER_ACTIVE_ACTION)
+    );
+    let fallback_reply = created_project_rollback::refused_fallback_reply(
+        reaper_err.clone(),
+        created_project_rollback::RollbackOutcome::NotCreated,
+    );
+    let fallback_err = fallback_reply.error.expect("fallback error");
+    assert_eq!(fallback_err.code, cut_core::error_codes::CONFLICT);
+    assert_eq!(
+        fallback_err.message,
+        record_capture::WGC_REAPER_ACTIVE_MESSAGE
+    );
+    assert_eq!(
+        fallback_err.suggested_action.as_deref(),
+        Some(record_capture::WGC_REAPER_ACTIVE_ACTION)
+    );
 }
 
 #[test]

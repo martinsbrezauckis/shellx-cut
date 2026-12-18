@@ -29,6 +29,12 @@ async function verifyGeneratedManual(): Promise<void> {
   assert.equal(MANUAL_FEATURES.length, 206, 'the generated feature array retains every indexed entry')
   assert.equal(new Set(MANUAL_FEATURES.map((feature) => feature.id)).size, 206, 'every indexed manual feature id is unique')
   assert.equal(MANUAL_CONTENT.unindexed.length, 0, 'every declared web-manual feature is indexed into the frontend content')
+
+  const menu = MANUAL_FEATURES.find((feature) => feature.id === 'cut.context.menu')
+  assert.ok(menu)
+  assert.doesNotMatch(menu.requirement, /between enabled commands/i)
+  assert.match(menu.requirement, /focus an unavailable command.*reason.*screen reader/i)
+  assert.match(menu.requirement, /Enter and Space cannot run/i)
 }
 
 async function verifySchemaReferenceParity(): Promise<void> {

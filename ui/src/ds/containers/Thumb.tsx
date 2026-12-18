@@ -6,7 +6,7 @@
 //   ready     the poster (`src`), or the kind's glyph when there is no picture or the picture failed to load
 //   loading   a spinner on the well; aria-busy
 //   missing   the picture could not be made or is gone: the glyph, quietly (a file that has no preview yet)
-//   offline   the SOURCE is gone: hatched, an error mark and the word (`stateLabel`, default "Offline"): never colour alone
+//   offline   the SOURCE is gone: hatched with an alert and label by default, or with a visible status beside the poster
 // `selected` draws the 2 px inset outline and a check mark (a shape, not only a colour); the row or card says it
 // to assistive technology (aria-selected / aria-pressed), the thumbnail only shows it.
 // `duration` is text the caller formats ("0:42"); it sits bottom right on the media scrim.
@@ -34,6 +34,8 @@ export interface ThumbProps extends HTMLAttributes<HTMLSpanElement> {
   size?: 'sm' | 'md' | 'lg' | 'fluid'
   /** The word for the offline state. */
   stateLabel?: string
+  /** Use adjacent only when the parent already displays the offline status beside the thumbnail. */
+  offlineLabelPlacement?: 'overlay' | 'adjacent'
   onImageError?: (event: SyntheticEvent<HTMLImageElement>) => void
   children?: ReactNode
 }
@@ -44,7 +46,8 @@ function KindGlyph({ kind }: { kind: ThumbKind }) {
 }
 
 export function Thumb({
-  src, alt = '', kind = 'video', state = 'ready', duration, selected, size = 'fluid', stateLabel = 'Offline', onImageError, className, children, ref, ...rest
+  src, alt = '', kind = 'video', state = 'ready', duration, selected, size = 'fluid', stateLabel = 'Offline',
+  offlineLabelPlacement = 'overlay', onImageError, className, children, ref, ...rest
 }: ThumbProps) {
   const [failed, setFailed] = useState<string | null>(null)
   const showImage = state === 'ready' && Boolean(src) && failed !== src
@@ -72,7 +75,7 @@ export function Thumb({
       ) : (
         <KindGlyph kind={kind} />
       )}
-      {state === 'offline' && (
+      {state === 'offline' && offlineLabelPlacement === 'overlay' && (
         <span className="ds-thumb__state"><CircleAlert className="ds-icon ds-icon--sm" aria-hidden="true" focusable="false" />{stateLabel}</span>
       )}
       {children}

@@ -3,7 +3,7 @@ name = "cut-native-runtime-context"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Typed Release Runner native Python runtime context for ShellX Cut"
+description = "Typed prepared native runtime contexts for ShellX Cut"
 
 [dependencies]
 serde = { workspace = true }

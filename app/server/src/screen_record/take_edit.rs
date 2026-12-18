@@ -175,18 +175,20 @@ pub(crate) async fn handle(
     } else {
         plan(&store.dir, &take)?
     };
+    let mut segments = segments_to_record(&take.segments)?;
+    zoom_segments::fit_automatic_segments(&mut segments, pending.duration_ms);
     if verb == "screen_record.zoom_list" {
         let edl = cut_core::edl_from_project(&store.project);
-        let mut segments = Vec::new();
-        for segment in &take.segments {
+        let mut listed = Vec::new();
+        for segment in &segments {
             let mut value = serde_json::to_value(segment)?;
             value["timeline"] = timeline_range(&edl, clip, segment.start_ms, segment.end_ms);
-            segments.push(value);
+            listed.push(value);
         }
         let mut result = json!({
             "clip": clip, "take": take.id,
             "source": {"w": pending.source_w, "h": pending.source_h},
-            "duration_ms": pending.duration_ms, "segments": segments,
+            "duration_ms": pending.duration_ms, "segments": listed,
             "stale": take.stale(), "applied_plan": take.applied_plan,
             "pending_plan": take.pending_plan
         });
@@ -198,7 +200,6 @@ pub(crate) async fn handle(
         "screen_record.zoom_set",
         &json!({"take": take.id}),
     )?;
-    let mut segments = segments_to_record(&take.segments)?;
     let mut selected = None;
     let mut removed = Vec::new();
     match verb {
@@ -243,6 +244,17 @@ pub(crate) async fn handle(
                 .unwrap_or(0)
                 + 1;
             let id = format!("z{next}");
+            // Match zoom_auto: the editor's choice wins over suggestions,
+            // but never remove an existing manual edit.
+            let overlaps = |s: &zoom_segments::ZoomSegment| start < s.end_ms && s.start_ms < end;
+            if segments.iter().any(|s| s.origin == ZoomOrigin::Manual && overlaps(s)) {
+                return Err(bad(
+                    "This zoom overlaps a manual zoom.",
+                    "The requested time range contains part of an existing manual zoom.",
+                    "Call screen_record.zoom_list and choose a free span or use screen_record.zoom_update to change the existing zoom.",
+                ));
+            }
+            segments.retain(|s| !overlaps(s));
             let length = end - start;
             let ramp_in = 550.min(length / 2);
             segments.push(zoom_segments::ZoomSegment {
@@ -545,7 +557,8 @@ pub(crate) fn prepare_polished_link(
     }
     let events = file(dir, &events.display().to_string())?;
     let original = super::polish::load_plan(plan_path)?;
-    let segments = zoom_segments::keys_to_segments(&original.zoom).map_err(record_error)?;
+    let mut segments = zoom_segments::keys_to_segments(&original.zoom).map_err(record_error)?;
+    zoom_segments::fit_automatic_segments(&mut segments, original.duration_ms);
     let member_sha256 =
         recording_member_digests(dir, capture, [source, &events, plan_path], camera_artifact)?;
     Ok(Some(PolishedLink {

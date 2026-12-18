@@ -838,11 +838,11 @@ fn same_media_file_identity(left: &std::fs::Metadata, right: &std::fs::Metadata)
 /// `assets[<id>]` record (replay-safe, via a recorded media.remove op so it stays
 /// removed across revert/rebuild) and unlink its derived proxy / filmstrip /
 /// transcript / perception files + probe receipt under the .cutproj (all
-/// regenerable). The linked SOURCE media file on disk is NEVER touched.
+/// regenerable). External originals stay on disk. Generated files have separate rules below.
 ///
 /// SAFE DEFAULT: refuses (CONFLICT) while any timeline clip still references the
 /// asset — the caller deletes those clips first (that timeline delete IS undoable;
-/// asset removal is NOT — re-import to restore). This is the "delete files" half
+/// asset removal is NOT). This is the "delete files" half
 /// of the cleanup workflow (project.delete is the "delete projects" half). Requires an
 /// open project. User-imported sources are NEVER touched. Project-owned generated
 /// sources under assets/generated are deleted with their provenance sidecar after
@@ -2254,14 +2254,15 @@ pub(super) fn spawn_import_chain_placing(
                 manifest_summary = summary;
             }
         }
-        // 2) proxy + filmstrip moved OUT of the import chain into a BACKGROUND job
-        // The import finishes "ready to edit" immediately and the 960x540
-        // editing proxy transcodes in the background with live progress. Editing
-        // is never blocked: the Preview plays the SOURCE until the proxy lands,
-        // then auto-swaps when asset.proxy updates. The final
-        // render uses the SOURCE regardless, so output quality is unaffected. This
-        // pairs with the transcribe/perception decouple: a multi-GB import no
-        // longer sits on a frozen "proxy"/"encoding" step. SKIPPED on proxy:false.
+        // A silent, very large Linux video is difficult to edit until its
+        // proxy lands. Let that encode precede automatic analysis without
+        // holding the import, delaying transcription or reserving analysis.
+        let (proxy_done, wait) = if make_proxy && decode_check::proxy_first(&probed) {
+            let (done, wait) = tokio::sync::oneshot::channel();
+            (Some(done), Some(wait))
+        } else {
+            (None, None)
+        };
         let proxy_job = if make_proxy {
             Some(spawn_proxy_chain(
                 state.clone(),
@@ -2272,6 +2273,7 @@ pub(super) fn spawn_import_chain_placing(
                 dir.clone(),
                 probed.kind.clone(),
                 probed.duration_ms,
+                proxy_done,
             ))
         } else {
             tracing::info!(
@@ -2280,16 +2282,8 @@ pub(super) fn spawn_import_chain_placing(
             );
             None
         };
-        // ── READY TO EDIT. probe + auto-place are done, so the clip is on the
-        // timeline and the user can cut immediately (proxy + analysis stream in
-        // the background). The heavy ANALYSIS — transcribe + the perception
-        // battery — is SLOW on long footage
-        // and must NEVER block editing: a large file must not leave the import
-        // pill FROZEN at 55% (the blocking transcribe step, no sub-progress). So
-        // finish the import job HERE and run transcribe+perception as a separate
-        // background ENRICH job, NON-FATAL (an absent captions runtime is skipped
-        // cleanly with no warning, and a slow/failed sidecar degrades to a warning
-        // on THAT job — "core editing works without it" — never a failed import).
+        // Both job IDs are available immediately. Optional enrichment
+        // failures belong to the background job and never fail import.
         let enrich_job = spawn_enrich_chain(
             state.clone(),
             asset_id.clone(),
@@ -2297,6 +2291,7 @@ pub(super) fn spawn_import_chain_placing(
             hash.clone(),
             receipts.clone(),
             probed.kind.clone(),
+            proxy_job.clone().zip(wait),
         );
         state.jobs.progress(&jid, 1.0, Some("ready to edit".into()));
         let mut result = json!({
@@ -2365,15 +2360,7 @@ pub(crate) fn spawn_plain_import_chain(
     spawn_import_chain(state, asset_id, src, hash, None, make_proxy, false)
 }
 
-/// Background PROXY job: transcode the 960x540 editing proxy + build the
-/// filmstrip, OUT of the import chain so a multi-GB import is "ready to edit"
-/// instantly. NON-FATAL — editing works from the SOURCE (Preview source-fallback,
-/// and the final render uses the source, so a failed/slow proxy only costs
-/// smooth scrubbing, never the import. The proxy transcode streams real progress
-/// (0.05..0.85) so a long encode never reads as a frozen number; the filmstrip
-/// rides the finished proxy (0.85..1.0, video only). `asset.proxy`/`asset.filmstrip`
-/// update on completion → the UI auto-swaps source→proxy. Returns the job id,
-/// surfaced in the import result as `proxy_job`.
+// Allow editing from the original while Cut builds the proxy and filmstrip.
 const PROXY_MAX_RUNNING: usize = 1;
 pub(crate) const ANALYSIS_MAX_RUNNING: usize = 1;
 
@@ -2390,6 +2377,7 @@ fn spawn_proxy_chain(
     dir: PathBuf,
     kind: String,
     duration_ms: Option<u64>,
+    proxy_done: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> String {
     let job = state.jobs.create("proxy");
     let job_id = job.job_id.clone();
@@ -2397,9 +2385,7 @@ fn spawn_proxy_chain(
     let jobs = state.jobs.clone();
     jobs.spawn_limited(&job_id, "proxy", PROXY_MAX_RUNNING, async move {
         let mut warnings: Vec<String> = Vec::new();
-        // Hold the shared lease from the first generated proxy through its
-        // filmstrip and both ledger records. An exclusive purge either starts
-        // before this chain or refuses while this producer is active.
+        // Exclude purges through proxy, filmstrip and both ledger records.
         let _cache_write = state.cache_lifecycle_lease.read().await;
         let identity = match crate::cache_lifecycle::CacheSource::capture(
             &state,
@@ -2490,9 +2476,17 @@ fn spawn_proxy_chain(
                 false
             }
         };
-        // Decode check (video only; rides the proxy): the proxy decoded the
-        // whole source, so its length is the source's readable length. A file
-        // cut off part-way gets a plain warning on the asset and on this job.
+        // The editor can switch as soon as the proxy is saved, before
+        // analysis, decode verification and timeline thumbnails finish.
+        if proxy_ok {
+            state
+                .jobs
+                .progress(&jid, 0.86, Some("editing proxy ready".into()));
+        }
+        if let Some(done) = proxy_done {
+            let _ = done.send(());
+        }
+        // Report truncated video on both the asset and the job.
         let mut decode_check: Option<Value> = None;
         if proxy_ok && kind == "video" {
             let proxy_path = proxies.join(format!("{asset_id}.mp4"));
@@ -2510,7 +2504,6 @@ fn spawn_proxy_chain(
                 )),
             }
         }
-        // Filmstrip — timeline thumbnail strip (video only; rides the proxy).
         if proxy_ok && kind == "video" {
             if let Some(d) = duration_ms.filter(|d| *d > 0) {
                 state
@@ -2587,15 +2580,8 @@ fn spawn_proxy_chain(
     job_id
 }
 
-/// Background ENRICH job: transcribe (word timestamps) + the perception battery.
-/// Split OUT of the import chain so heavy/slow analysis NEVER blocks
-/// editing — the clip is already auto-placed + proxied when this starts. Each
-/// step is NON-FATAL: an absent captions runtime is skipped cleanly with no
-/// warning, and a slow or failed sidecar degrades to a warning on THIS job,
-/// never a failed import (the "core editing works without the sidecar"
-/// contract, preventing a long import from appearing frozen). Transcript-
-/// dependent verbs (captions / cut_words / remove_fillers) wait on this
-/// job's id, returned in the import result as `enrich_job`.
+/// Transcription and perception run in the background. Transcript-dependent
+/// verbs wait for this job even when it is still queued.
 fn spawn_enrich_chain(
     state: AppState,
     asset_id: String,
@@ -2603,12 +2589,13 @@ fn spawn_enrich_chain(
     hash: String,
     receipts: PathBuf,
     kind: String,
+    wait: Option<(String, tokio::sync::oneshot::Receiver<()>)>,
 ) -> String {
     let job = state.jobs.create("enrich");
     let job_id = job.job_id.clone();
     let jid = job_id.clone();
     let jobs = state.jobs.clone();
-    jobs.spawn_limited(&job_id, "analysis", ANALYSIS_MAX_RUNNING, async move {
+    let analyze = async move {
         let mut warnings: Vec<String> = Vec::new();
         // transcribe — word timestamps (the slow one on long footage). Real
         // sub-progress is streamed from the python sidecar's PROGRESS lines into
@@ -2794,7 +2781,8 @@ fn spawn_enrich_chain(
         } else {
             state.jobs.finish(&jid, result);
         }
-    });
+    };
+    jobs.spawn_limited_after(&job_id, "analysis", ANALYSIS_MAX_RUNNING, wait, analyze);
     job_id
 }
 

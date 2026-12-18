@@ -849,7 +849,7 @@ pub(in crate::dispatch) async fn edit_reverse(
     // rate, and a render reverses a clip in parts of one timeline second
     // (render::reverse_memory, item 170), so the clip's length does not matter:
     // refuse when even one second needs more than this computer lets a render
-    // use (row 197a). Unknown video facts use the render's conservative bound;
+    // use. Unknown video facts use the render's conservative bound;
     // audio keeps the video-size fallback without received probe fields.
     // Anything admitted can still be refused by render if the source changes.
     if a.enabled != Some(false) {

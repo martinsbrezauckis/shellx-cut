@@ -460,7 +460,7 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
   const current = options.find((o) => o.name === agent) ?? { name: agent, state: null }
   const currentBadge = chatAgentBadge(current.name, current.state, agentsBusy)
   const unreadable = Boolean(engine.unreadableDetail)
-  // Greying (WP20): the draft stays editable while a request runs; only Send waits. These
+  // Greying: the draft stays editable while a request runs; only Send waits. These
   // are drawn only with a project open, so a greyed answer never names a control that is not on screen.
   const agentSelect = useControl('chat-agent-select', { 'transcript.chat-busy': busy })
   const modelField = useControl('chat-model', { 'transcript.chat-busy': busy })

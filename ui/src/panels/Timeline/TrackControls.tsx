@@ -70,7 +70,7 @@ export function MuteButton({ trackId, muted, name = trackId }: { trackId: string
   }, [busy, effectiveMuted, muted, trackId])
   return (
     <IconButton
-      size="xs"
+      size="track"
       label={`Mute ${name}`}
       tooltip={effectiveMuted ? `Muted: click to unmute ${name}` : undefined}
       icon={<MuteIcon muted={effectiveMuted} />}
@@ -114,7 +114,7 @@ export function SoloButton({ trackId, solo, name = trackId }: { trackId: string;
   }, [busy, effectiveSolo, solo, trackId])
   return (
     <IconButton
-      size="xs"
+      size="track"
       label={`Solo ${name}`}
       tooltip={effectiveSolo ? `Soloed: click to clear solo on ${name}` : undefined}
       glyph="S"
@@ -149,7 +149,7 @@ export function TrackOrderControls({ tracks, trackId, name = trackId }: { tracks
   return (
     <span className="tl-order-controls" data-cut-track-order={trackId}>
       <IconButton
-        size="xs"
+        size="track"
         label={`Send ${name} back`}
         tooltip="Send this track backward in its stack"
         icon={<Icon name="chevronUp" size={14} />}
@@ -161,7 +161,7 @@ export function TrackOrderControls({ tracks, trackId, name = trackId }: { tracks
         onClick={() => move('back')}
       />
       <IconButton
-        size="xs"
+        size="track"
         label={`Bring ${name} forward`}
         tooltip="Bring this track forward in its stack"
         icon={<Icon name="chevronDown" size={14} />}
@@ -186,7 +186,7 @@ export function TrackVisibilityButton({ trackId, visible, name = trackId }: { tr
   }, [trackId, visible])
   return (
     <IconButton
-      size="xs"
+      size="track"
       label={`Hide ${name} in the preview and export`}
       tooltip={visible ? undefined : `${name} is hidden: click to show it`}
       icon={<Icon name={visible ? 'eye' : 'redact'} size={14} />}
@@ -211,7 +211,7 @@ export function TrackLockButton({ trackId, locked, name = trackId }: { trackId: 
   }, [trackId, locked])
   return (
     <IconButton
-      size="xs"
+      size="track"
       label={`Lock ${name}`}
       tooltip={locked ? `${name} is locked: click to unlock` : undefined}
       icon={<Icon name="lock" size={14} />}

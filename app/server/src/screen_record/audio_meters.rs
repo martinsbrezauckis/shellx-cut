@@ -118,17 +118,21 @@ impl CaptureAudioMeters {
     }
 
     pub(crate) fn status(&self) -> AudioMetersStatus {
+        let mut system_audio = self
+            .system_audio
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status();
+        if system_audio.state == "live" && system_audio.peak_dbfs.is_some_and(|peak| peak < -60.0) {
+            system_audio.detail = Some("Silent or very quiet right now.");
+        }
         AudioMetersStatus {
             microphone: self
                 .microphone
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .status(),
-            system_audio: self
-                .system_audio
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .status(),
+            system_audio,
         }
     }
 
@@ -229,7 +233,11 @@ impl AudioMeterStatus {
                 "live" | "stale" => "awaiting_samples",
                 state => state,
             },
-            detail: self.detail,
+            detail: if self.state == "live" {
+                None
+            } else {
+                self.detail
+            },
             ..Self::not_requested()
         };
     }

@@ -14,10 +14,76 @@ mod tests;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) fn body(
-    reader: impl AsyncRead + Send + Unpin + 'static,
-    permit: OwnedSemaphorePermit,
-) -> Body {
+/// Keep the same media prefix for all requests. A preview video element
+/// can receive a new final moov whose bytes participate in the HTTP range.
+pub(super) async fn response(
+    mut file: tokio::fs::File,
+    len: u64,
+    ct: &'static str,
+    color: Option<super::preview_color::PreviewColor>,
+    headers: &axum::http::HeaderMap,
+    stream_permit: OwnedSemaphorePermit,
+) -> axum::response::Response {
+    use axum::{http::StatusCode, response::IntoResponse};
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let (len, trailer) = match color {
+        Some(mode) => super::preview_color::trailer(&mut file, len, mode).await,
+        None => None,
+    }
+    .unwrap_or_else(|| (len, Vec::new()));
+    let mut trailer = std::io::Cursor::new(trailer);
+    let prefix = len - trailer.get_ref().len() as u64;
+    // Resolve the requested range (synthesize `bytes=0-` when absent).
+    let (start, end) = match headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        Some(spec) => match super::parse_single_range(spec, len) {
+            Some(r) => r,
+            None => {
+                return (
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [
+                        (axum::http::header::ACCEPT_RANGES, "bytes".to_string()),
+                        (axum::http::header::CONTENT_RANGE, format!("bytes */{len}")),
+                    ],
+                )
+                    .into_response();
+            }
+        },
+        None => (0, len - 1),
+    };
+    if file
+        .seek(std::io::SeekFrom::Start(start.min(prefix)))
+        .await
+        .is_err()
+    {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "seek failed").into_response();
+    }
+    trailer.set_position(start.saturating_sub(prefix));
+    let length = end - start + 1;
+    (
+        StatusCode::PARTIAL_CONTENT,
+        [
+            (axum::http::header::CONTENT_TYPE, ct.to_string()),
+            (axum::http::header::ACCEPT_RANGES, "bytes".to_string()),
+            (axum::http::header::CONTENT_LENGTH, length.to_string()),
+            (
+                axum::http::header::CONTENT_RANGE,
+                format!("bytes {start}-{end}/{len}"),
+            ),
+        ],
+        body(
+            file.take(prefix.saturating_sub(start))
+                .chain(trailer)
+                .take(length),
+            stream_permit,
+        ),
+    )
+        .into_response()
+}
+
+fn body(reader: impl AsyncRead + Send + Unpin + 'static, permit: OwnedSemaphorePermit) -> Body {
     body_with_idle_timeout(reader, permit, IDLE_TIMEOUT)
 }
 

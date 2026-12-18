@@ -35,6 +35,8 @@ fn validate_header(header: &Header) -> Result<u64, CutError> {
         }
     }
     check_supported_project(&header.project).map_err(|_| invalid_archive())?;
+    crate::dispatch::edit_tools::validate_portable_overlays(&header.project)
+        .map_err(|_| invalid_archive())?;
     let referenced = referenced_asset_ids(&header.project, &[])?;
     if referenced.len() != header.project.assets.len()
         || referenced

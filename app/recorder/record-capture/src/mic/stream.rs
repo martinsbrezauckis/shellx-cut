@@ -14,7 +14,7 @@ use std::time::Duration;
 mod types;
 use types::MicStreamEnd;
 
-const MIC_PENDING_SECONDS: u64 = 2;
+pub(super) const MIC_PENDING_SECONDS: u64 = 2;
 
 pub(super) fn run_stream(
     device: &cpal::Device,
@@ -100,7 +100,7 @@ pub(super) fn run_stream(
     };
     // Buffered: unbuffered, every 16-bit sample was its own write call (about
     // 96,000 a second for stereo 48 kHz), which costs CPU while recording and
-    // time at Stop. A crash loses at most the buffer, about 40 ms of microphone.
+    // time at Stop. Windows may hold a suspect packet one extra writer interval.
     let mut writer = match hound::WavWriter::new(std::io::BufWriter::new(staging), spec) {
         Ok(writer) => writer,
         Err(error) => {
@@ -161,14 +161,12 @@ pub(super) fn run_stream(
         let mut leading_silence_written = false;
         let mut drain_buffer = Vec::new();
         let mut drain_gaps = Vec::new();
-        let mut drain_pending = || -> Result<bool> {
+        let mut drain_pending = |final_drain| -> Result<bool> {
             let overflowed = {
                 let mut pending = pending_samples
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                std::mem::swap(&mut drain_buffer, &mut pending.samples);
-                std::mem::swap(&mut drain_gaps, &mut pending.gaps);
-                std::mem::take(&mut pending.overflowed)
+                pending.drain_into(&mut drain_buffer, &mut drain_gaps, final_drain)
             };
             if overflowed {
                 return Err(RecordError::new(
@@ -232,7 +230,7 @@ pub(super) fn run_stream(
                 microphone_lost = true;
                 break;
             }
-            match drain_pending() {
+            match drain_pending(false) {
                 Ok(true) => {
                     // Classic WAV cannot represent another full frame. End the shared capture so
                     // video and audio stay aligned instead of silently truncating or corrupting audio.
@@ -255,7 +253,7 @@ pub(super) fn run_stream(
 
         if capture_error.is_none() {
             if microphone_lost || source.failed() {
-                if let Err(error) = drain_pending() {
+                if let Err(error) = drain_pending(true) {
                     capture_error = Some(error);
                 }
             } else if let Some(error) = stream_error
@@ -268,7 +266,7 @@ pub(super) fn run_stream(
                     "capture microphone audio",
                     error,
                 ));
-            } else if let Err(error) = drain_pending() {
+            } else if let Err(error) = drain_pending(true) {
                 capture_error = Some(error);
             }
         }

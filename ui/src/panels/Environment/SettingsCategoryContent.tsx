@@ -76,7 +76,7 @@ function CardGroups({
       variant="error"
       text="The machine check did not finish."
       data-cut-env-scan-failed
-      action={<Button data-cut-action="settings-scan-retry" data-cut-settings-scan-retry data-cut-env-scan-retry onClick={() => void onRefresh()}>Re-scan</Button>}
+      action={<Button data-cut-action="settings-scan-retry" data-cut-settings-scan-retry data-cut-env-scan-retry onClick={() => void onRefresh()}>{groups.includes('tools') ? 'Check again' : 'Re-scan'}</Button>}
     />
   ) : (
     <div className="env-empty" data-cut-env-checking>

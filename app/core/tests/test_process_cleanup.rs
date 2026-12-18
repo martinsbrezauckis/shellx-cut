@@ -226,6 +226,23 @@ fn symlink_inside_home_does_not_delete_outside_target() {
     );
 }
 
+#[test]
+fn identity_follows_the_directory_across_a_rename() {
+    use cut_core::test_isolation::directory_identity;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let moved = temp.path().join("moved");
+    std::fs::create_dir(&home).unwrap();
+    let pinned = directory_identity(&home).expect("a plain directory has an identity");
+    std::fs::rename(&home, &moved).unwrap();
+    assert_eq!(directory_identity(&moved), Some(pinned));
+    assert_eq!(directory_identity(&home), None);
+
+    std::fs::write(&home, b"file").unwrap();
+    assert_eq!(directory_identity(&home), None);
+}
+
 #[cfg(windows)]
 #[test]
 fn a_deleted_and_recreated_directory_has_a_new_identity() {

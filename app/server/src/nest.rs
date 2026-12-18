@@ -107,6 +107,7 @@ fn sub_project(parent: &Project, nest: &Nest) -> Project {
 fn nest_cache_tag(sub: &Project, edl: &Edl) -> String {
     let mut h = Sha256::new();
     h.update(b"source-rect-v4");
+    cut_media::mask::update_render_cache_key(&mut h, edl);
     h.update(serde_json::to_vec(&sub.settings).unwrap_or_default());
     // Clip transforms live outside the EDL. Whole records include every look
     // field and keyframe, including fields introduced by future renderers.

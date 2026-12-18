@@ -1,4 +1,4 @@
-//! A render queue's own outcome follows its deliveries (row 201b): one failed
+//! A render queue's own outcome follows its deliveries: one failed
 //! of one is a failed job; one failed of three is "done, but 1 of 3 failed"
 //! (`items_failed`), never a plain "done"; and a recipe that waits on a queue
 //! stops when some deliveries failed instead of carrying on.

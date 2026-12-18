@@ -304,7 +304,7 @@ mod tests {
         )
         .unwrap()
         .0;
-        assert!(inputs[0].proxy);
+        assert!(inputs[0].proxy_color.is_some());
         assert!(
             !inputs[0].image,
             "selected proxy is a video, despite image source"
@@ -321,7 +321,7 @@ mod tests {
         )
         .unwrap()
         .0;
-        assert!(!inputs[0].proxy);
+        assert!(inputs[0].proxy_color.is_none());
         assert!(
             inputs[0].image,
             "vanished proxy falls back to measured still"
@@ -361,7 +361,7 @@ mod tests {
         )
         .expect("an offline original must not disable its usable proxy")
         .0;
-        assert!(inputs[0].proxy);
+        assert!(inputs[0].proxy_color.is_some());
         assert!(!inputs[0].image);
     }
 

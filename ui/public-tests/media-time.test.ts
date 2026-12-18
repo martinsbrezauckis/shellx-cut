@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict'
 import { sourceMsAtTimelinePosition, timelineMsAtSourcePosition } from '../src/lib/mediaTime'
-import { framesOf, sourceAtPlayhead, sourceFrameMatch, sourceTimelineOccurrences } from '../src/panels/Timeline/layout'
+import { shortDur as libraryDuration } from '../src/panels/Library/model'
+import { framesOf, shortDur, sourceAtPlayhead, sourceFrameMatch, sourceTimelineOccurrences } from '../src/panels/Timeline/layout'
+
+for (const format of [shortDur, libraryDuration]) {
+  assert.equal(format(4_200), '4.2s')
+  assert.equal(format(59_949), '59.9s')
+  assert.equal(format(60_000), '1:00')
+  assert.equal(format(119_499), '1:59')
+  assert.equal(format(119_500), '2:00', 'rounding seconds must carry into the next minute')
+  assert.equal(format(3_599_999), '60:00')
+  assert.equal(format(59_950), '1:00')
+}
+assert.equal(shortDur(0), '0.0s', 'a timeline position can be zero')
+assert.equal(libraryDuration(0), '', 'a missing media duration has no label')
+assert.equal(libraryDuration(undefined), '')
 
 const project = {
   tracks: [{

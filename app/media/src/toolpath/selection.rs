@@ -4,7 +4,7 @@
 //! engine's own default, so an engine started by the desktop shell and one
 //! started by hand (`cutd serve`, how agents run it) choose the same build.
 //! Order of precedence, unchanged:
-//!   1. `SHELLX_CUT_FFMPEG` (an exact pin: tests, the Runner, power users);
+//!   1. `SHELLX_CUT_FFMPEG` (an exact pin: tests, prepared tools, power users);
 //!   2. the person's choice (Choose ffmpeg / `system.set_ffmpeg`);
 //!   3. the automatic pick, when it is on and a hardware-capable build exists;
 //!   4. the first FFmpeg in the fixed search order.
@@ -14,10 +14,14 @@
 //! deterministic. `SHELLX_CUT_FFMPEG_AUTO=1` turns it on and `=0` turns it off
 //! for any engine.
 
-use super::{ENV_FFMPEG, ENV_FFMPEG_AUTO};
+use super::{
+    all_candidate_caps, ffmpeg_candidates, resolve_tool, ToolCache, ENV_FFMPEG, ENV_FFMPEG_AUTO,
+};
+use crate::hwencode::FfmpegCaps;
 use serde::Serialize;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 /// Whether the automatic pick is on for this engine, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -169,6 +173,72 @@ pub(super) enum Step {
     SearchOrder,
 }
 
+pub(super) struct SelectionCandidates {
+    pub(super) paths: Vec<PathBuf>,
+    pub(super) sole_ladder: Option<OsString>,
+    pub(super) ranked: OnceLock<Arc<[FfmpegCaps]>>,
+    features: OnceLock<Arc<[FfmpegCaps]>>,
+}
+
+/// Share discovery across path-only, feature and full selection. Doctor and
+/// refresh still discover tools afresh. A lone build from the wider system
+/// scan can differ from the ladder, in which case ranking remains necessary.
+pub(super) fn selection_candidates() -> Arc<SelectionCandidates> {
+    static FOUND: ToolCache<Arc<SelectionCandidates>> = ToolCache::new();
+    FOUND.get_or_init(|| {
+        let paths = ffmpeg_candidates();
+        let sole_ladder = match paths.as_slice() {
+            [only] if only.as_os_str() == resolve_tool("ffmpeg", ENV_FFMPEG) => {
+                Some(only.as_os_str().to_owned())
+            }
+            _ => None,
+        };
+        Arc::new(SelectionCandidates {
+            paths,
+            sole_ladder,
+            ranked: OnceLock::new(),
+            features: OnceLock::new(),
+        })
+    })
+}
+
+/// A single ladder build still has to meet every render requirement. Its
+/// hardware rank cannot affect the answer, even when a manual choice failed.
+pub(super) fn render_candidate_caps() -> Arc<[FfmpegCaps]> {
+    let found = selection_candidates();
+    let Some(path) = &found.sole_ladder else {
+        return all_candidate_caps();
+    };
+    // Reuse a completed full probe without waiting on one in progress.
+    found
+        .features
+        .get_or_init(|| {
+            found.ranked.get().cloned().unwrap_or_else(|| {
+                Arc::from([crate::hwencode::probe_ffmpeg_features(Path::new(path))])
+            })
+        })
+        .clone()
+}
+
+/// The best HARDWARE-capable installed ffmpeg, or None when no installed ffmpeg
+/// has hardware acceleration (then we stay on the deterministic ladder — software
+/// renders are unchanged). Probed ONCE and cached for the tools generation.
+///
+/// Recursion-safe: `ffmpeg_candidates()` resolves via the LADDER (not this
+/// auto-aware path) and `probe_ffmpeg_caps` runs each binary by EXPLICIT path
+/// (never `ffmpeg()`), so initialising this cache cannot re-enter `ffmpeg()`.
+pub(super) fn auto_best_ffmpeg() -> Option<(OsString, Step)> {
+    static BEST: ToolCache<Option<OsString>> = ToolCache::new();
+    BEST.get_or_init(|| {
+        let caps = all_candidate_caps();
+        let best = crate::hwencode::best_ffmpeg(caps.iter())?;
+        // Only auto-switch to a HARDWARE-capable build; software-only stays on the
+        // ladder default so deterministic software renders never silently change.
+        best.hw.any().then(|| OsString::from(best.path.clone()))
+    })
+    .map(|path| (path, Step::AutomaticHardware))
+}
+
 /// The FFmpeg in use and why. Runs the same choice as [`super::ffmpeg`] and
 /// adds the count of builds found (a folder walk, no process starts beyond the
 /// automatic pick's own cached probes).
@@ -187,7 +257,9 @@ pub fn ffmpeg_selection_using(
     let (program, step) = super::choose_ffmpeg_using(|| {
         let caps = probe_all();
         let best = crate::hwencode::best_ffmpeg(&caps)?;
-        best.hw.any().then(|| OsString::from(&best.path))
+        best.hw
+            .any()
+            .then(|| (OsString::from(&best.path), Step::AutomaticHardware))
     });
     finish_selection(program, step, candidates.len())
 }

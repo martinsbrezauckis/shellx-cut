@@ -36,16 +36,8 @@ impl TemplateInput {
         Ok(input)
     }
 
-    fn policy(&self) -> Result<MotionTemplatePolicy, CutError> {
-        match self.policy.as_deref().unwrap_or("insert") {
-            "preview" => Ok(MotionTemplatePolicy::Preview),
-            "insert" => Ok(MotionTemplatePolicy::Insert),
-            _ => Err(invalid_choice_error(
-                "motion.template_to_cut",
-                "policy",
-                &["preview", "insert"],
-            )),
-        }
+    fn policy(&self) -> Result<MotionPolicy, CutError> {
+        MotionPolicy::parse("motion.template_to_cut", self.policy.as_deref())
     }
 
     async fn build(self, state: &AppState) -> Result<MotionTemplateRequest, CutError> {
@@ -54,15 +46,9 @@ impl TemplateInput {
             .template
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_TEMPLATE_ALIAS.to_string());
-        let out_dir = match self.out_dir.filter(|value| !value.trim().is_empty()) {
-            Some(path) => PathBuf::from(path),
-            None => default_motion_out_dir(state, &template, policy).await,
-        };
-        let caller_scope = motion_caller_scope(state, &out_dir).await;
-        let dry_run_render = match policy {
-            MotionTemplatePolicy::Preview => true,
-            MotionTemplatePolicy::Insert => self.dry_run_render.unwrap_or(false),
-        };
+        let source = MotionSource::Template(&template);
+        let (out_dir, caller_scope) =
+            motion_output_paths(state, self.out_dir, source, policy).await;
         Ok(MotionTemplateRequest {
             template,
             params: self.params,
@@ -71,7 +57,7 @@ impl TemplateInput {
             at_ms: self.at_ms.unwrap_or(0),
             track: self.track.unwrap_or_else(|| "v1".to_string()),
             duration_ms: self.duration_ms,
-            dry_run_render,
+            dry_run_render: policy.dry_run_render(self.dry_run_render),
             checkpoint: self.checkpoint.unwrap_or(true),
             rationale: self.rationale,
             motion_job_id: self.job_id,
@@ -127,16 +113,8 @@ impl ScriptInput {
         Ok(input)
     }
 
-    fn policy(&self) -> Result<MotionScriptPolicy, CutError> {
-        match self.policy.as_deref().unwrap_or("insert") {
-            "preview" => Ok(MotionScriptPolicy::Preview),
-            "insert" => Ok(MotionScriptPolicy::Insert),
-            _ => Err(invalid_choice_error(
-                "motion.script_to_cut",
-                "policy",
-                &["preview", "insert"],
-            )),
-        }
+    fn policy(&self) -> Result<MotionPolicy, CutError> {
+        MotionPolicy::parse("motion.script_to_cut", self.policy.as_deref())
     }
 
     async fn build(self, state: &AppState) -> Result<MotionScriptRequest, CutError> {
@@ -152,15 +130,9 @@ impl ScriptInput {
             .and_then(Value::as_str)
             .map(safe_fragment)
             .unwrap_or_else(|| "scripted_video".to_string());
-        let out_dir = match self.out_dir.filter(|value| !value.trim().is_empty()) {
-            Some(path) => PathBuf::from(path),
-            None => default_motion_script_out_dir(state, &default_leaf, policy).await,
-        };
-        let caller_scope = motion_caller_scope(state, &out_dir).await;
-        let dry_run_render = match policy {
-            MotionScriptPolicy::Preview => true,
-            MotionScriptPolicy::Insert => self.dry_run_render.unwrap_or(false),
-        };
+        let source = MotionSource::Script(&default_leaf);
+        let (out_dir, caller_scope) =
+            motion_output_paths(state, self.out_dir, source, policy).await;
         Ok(MotionScriptRequest {
             script: self.script,
             script_path,
@@ -169,7 +141,7 @@ impl ScriptInput {
             at_ms: self.at_ms.unwrap_or(0),
             track: self.track.unwrap_or_else(|| "v1".to_string()),
             duration_ms: self.duration_ms,
-            dry_run_render,
+            dry_run_render: policy.dry_run_render(self.dry_run_render),
             checkpoint: self.checkpoint.unwrap_or(true),
             rationale: self.rationale,
             motion_job_id: self.job_id,
@@ -207,7 +179,7 @@ async fn motion_template_to_cut_materialized(
     let input = TemplateInput::parse(args)?;
     let direct_materialization = direct_materialization(
         state,
-        input.policy()? == MotionTemplatePolicy::Insert,
+        input.policy()? == MotionPolicy::Insert,
         materialization.is_some(),
     )
     .await?;
@@ -215,10 +187,8 @@ async fn motion_template_to_cut_materialized(
     let request = input.build(state).await?;
     let connector = run_motion_template_connector(&request).await?;
     match request.policy {
-        MotionTemplatePolicy::Preview => {
-            Ok(VerbResult::ok(motion_preview_result(&request, connector)))
-        }
-        MotionTemplatePolicy::Insert => {
+        MotionPolicy::Preview => Ok(VerbResult::ok(motion_preview_result(&request, connector))),
+        MotionPolicy::Insert => {
             apply_motion_template_insert(state, request, connector, actor).await
         }
     }
@@ -253,7 +223,7 @@ async fn motion_script_to_cut_materialized(
     let input = ScriptInput::parse(args)?;
     let direct_materialization = direct_materialization(
         state,
-        input.policy()? == MotionScriptPolicy::Insert,
+        input.policy()? == MotionPolicy::Insert,
         materialization.is_some(),
     )
     .await?;
@@ -262,12 +232,12 @@ async fn motion_script_to_cut_materialized(
     let script_path = materialize_motion_script(&request).await?;
     let connector = run_motion_script_connector(&request, &script_path).await?;
     match request.policy {
-        MotionScriptPolicy::Preview => Ok(VerbResult::ok(motion_script_preview_result(
+        MotionPolicy::Preview => Ok(VerbResult::ok(motion_script_preview_result(
             &request,
             &script_path,
             connector,
         ))),
-        MotionScriptPolicy::Insert => {
+        MotionPolicy::Insert => {
             apply_motion_script_insert(state, request, script_path, connector, actor).await
         }
     }
@@ -331,4 +301,45 @@ async fn wait_for_motion_request_build_gate() {
         value.project_pinned.notify_one();
         value.continue_after_pin.notified().await;
     }
+}
+
+#[tokio::test]
+async fn motion_output_defaults_follow_project_policy_and_source() -> Result<(), CutError> {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    let project = cut_core::ProjectStore::create(tmp.path(), "Motion", None)?;
+    let dir = project.dir.clone();
+    let fallback = std::env::temp_dir().join("shellx-cut");
+    for (store, root) in [(None, &fallback), (Some(project), &dir)] {
+        let has_project = store.is_some();
+        *state.project.write().await = store;
+        for policy in ["preview", "insert"] {
+            if !has_project && policy == "insert" {
+                continue;
+            }
+            let template_args = json!({"policy": policy, "template": "Title / A"});
+            let script_args =
+                json!({"policy": policy, "script": {"id": "Title / A"}, "out_dir": " "});
+            let template = TemplateInput::parse(template_args)?.build(&state).await?;
+            let script = ScriptInput::parse(script_args)?.build(&state).await?;
+            assert_eq!(template.dry_run_render, policy == "preview");
+            assert_eq!(script.dry_run_render, policy == "preview");
+            let motion = root.join("motion");
+            let scripts = motion.join("script-to-cut");
+            assert_eq!(template.out_dir, motion.join(policy).join("title_a"));
+            assert_eq!(script.out_dir, scripts.join(policy).join("title_a"));
+            for (output, scope) in [
+                (template.out_dir, template.caller_scope),
+                (script.out_dir, script.caller_scope),
+            ] {
+                assert_eq!(&scope, if has_project { &dir } else { &output });
+            }
+        }
+    }
+    let script = ScriptInput::parse(json!({"script_path": "input.json", "out_dir": tmp.path()}))?
+        .build(&state)
+        .await?;
+    assert_eq!(script.out_dir, tmp.path());
+    assert_eq!(script.caller_scope, dir);
+    Ok(())
 }

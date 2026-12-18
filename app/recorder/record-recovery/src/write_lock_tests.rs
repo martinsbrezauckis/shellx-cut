@@ -267,7 +267,7 @@ fn tear_the_tail(root: &Path) {
 /// rename. The helper waits for the section the repair holds; when it gets it,
 /// the journal at the path is no longer its file, so it writes nothing: the
 /// visible journal is the repaired one, the part stays unpublished, and the
-/// folder reports a live writer until the helper has returned.
+/// folder reports a live writer until the helper releases the journal.
 #[test]
 fn a_take_back_waiting_on_repair_torn_never_lands_in_the_replaced_journal() {
     let dir = tempfile::tempdir().unwrap();
@@ -304,10 +304,14 @@ fn a_take_back_waiting_on_repair_torn_never_lands_in_the_replaced_journal() {
     let _ = repaired;
     release_helper.send(()).unwrap();
     let outcome = withdrawer.join().unwrap();
-    wait_until_gone(&root);
+    assert!(!take_back_writer_live(&root), "the helper left a fence");
     #[cfg(unix)]
     {
-        assert!(outcome.is_err(), "the take-back reported success");
+        assert!(
+            matches!(&outcome, Err(crate::contract::ManifestError::Invalid(reason))
+                if reason == crate::writer_fence::REPLACED_REASON),
+            "expected the replacement refusal, got {outcome:?}"
+        );
         assert!(
             journal_bytes(&root) == expected,
             "the visible journal is not the repaired one"

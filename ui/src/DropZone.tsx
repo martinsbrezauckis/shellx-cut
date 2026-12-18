@@ -25,7 +25,8 @@ import {
   supportedMediaKind,
 } from './lib/projectBootstrap'
 import { Icon } from './icons'
-import { toast } from './ds/feedback'
+import { Spinner } from './ds/base'
+import { Notice, toast } from './ds/feedback'
 import './dropzone.css'
 
 const FIRST_STILL_DURATION_MS = 5_000
@@ -230,13 +231,14 @@ export default function DropZone({
       role="status"
       aria-live="polite"
     >
-      <div className="dz__card">
-        {msg ?? (
-          <>
-            <Icon name="import" size={18} tone="asset" />
-            {project ? 'Drop media to import' : 'Drop media to start a project'}
-          </>
-        )}
+      <div className="dz__content">
+        <Notice
+          tone="neutral"
+          form="compact"
+          live="off"
+          title={msg ?? (project ? 'Drop media to import' : 'Drop media to start a project')}
+          icon={msg ? <Spinner /> : <Icon name="import" size={18} tone="asset" />}
+        />
       </div>
     </div>
   )

@@ -316,12 +316,8 @@ pub(super) async fn place_title_overlay(
 /// (Per-word KINETIC captions build a richer spec from the transcript — a
 /// follow-up; this is the lower-third / title-card surface.)
 /// Reject an absurd overlay span before it reaches the per-frame title renderer.
-/// `encode_title_overlay` writes one full-canvas RGBA frame (W·H·4 bytes) per
-/// frame to a temp file, so an unbounded `range_ms` (e.g. `[0, u64::MAX]`) would
-/// try to render billions of frames → fill the disk and never return. A
-/// title/shape overlay is a short animated graphic; 10 minutes is far past any
-/// real use, and the cap is duration-only (fps-independent) so the check is cheap
-/// and clear. The bound applies to both title and shape overlays.
+/// Each frame is rasterized at full canvas size and streamed to the encoder.
+/// Bound the work for both titles and shapes before calculating the frame count.
 const MAX_OVERLAY_MS: u64 = 10 * 60 * 1000;
 pub(super) fn reject_overlay_too_long(range_ms: [u64; 2]) -> Result<(), CutError> {
     let dur = range_ms[1].saturating_sub(range_ms[0]);
@@ -395,7 +391,7 @@ fn validate_normalized_box_axis(
 /// to the original except for the changed field(s). `text` + `range_ms` are the
 /// only required fields; everything else carries the preset/free/template
 /// defaults. (title-editing regression.)
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[allow(dead_code)]
 pub(crate) struct TitleArgs {
     pub(crate) text: String,
@@ -426,6 +422,7 @@ pub(crate) struct TitleArgs {
     /// kinetic_emphasis: the word to emphasize (case-insensitive substring);
     /// omit to emphasize the longest word.
     pub(crate) emphasis: Option<String>,
+    #[serde(skip_serializing)]
     pub(crate) rationale: Option<String>,
 }
 
@@ -721,7 +718,7 @@ const TITLE_OVERRIDE_KEYS: &[&str] = &[
 /// only when present and non-null — so a title.update that passes just `{text}`
 /// changes the words and keeps every other styling field. `clip`/`range_ms`/
 /// `rationale` are never folded.
-fn apply_title_overrides(base: &mut Value, overrides: &Value) {
+pub(super) fn apply_title_overrides(base: &mut Value, overrides: &Value) {
     if let (Some(obj), Some(ov)) = (base.as_object_mut(), overrides.as_object()) {
         for k in TITLE_OVERRIDE_KEYS {
             if let Some(v) = ov.get(*k) {
@@ -760,49 +757,9 @@ pub(in crate::dispatch) fn inherit_split_metadata<T: Clone>(
 /// reconstructed. This is the boundary that keeps `title.update` from silently
 /// producing a wrong render.
 pub(super) fn recover_title_args(ops: &[OpRecord], clip_id: &str) -> Result<Value, CutError> {
-    use std::collections::{BTreeMap, HashSet};
-
     overlay_metadata::validate_split_metadata_projection(ops)?;
-    let added_clip = |op: &OpRecord| -> Option<String> {
-        op.effects
-            .iter()
-            .find_map(|effect| effect.detail.get("added_clip").and_then(|v| v.as_str()))
-            .map(str::to_string)
-    };
-    let mut specs: BTreeMap<String, Value> = BTreeMap::new();
-    let mut kinetic: HashSet<String> = HashSet::new();
-    for op in ops {
-        match op.verb.as_str() {
-            "title.add" => {
-                if let Some(clip) = added_clip(op) {
-                    specs.insert(clip, op.args.clone());
-                }
-            }
-            "captions.kinetic" => {
-                if let Some(clip) = added_clip(op) {
-                    specs.insert(clip.clone(), op.args.clone());
-                    kinetic.insert(clip);
-                }
-            }
-            "edit.split" => {
-                inherit_split_metadata(&mut specs, op);
-                if let Some((left, right)) = split_effect_ids(op) {
-                    if kinetic.contains(left) {
-                        kinetic.insert(right.to_string());
-                    }
-                }
-            }
-            "title.update" => {
-                if let Some(clip) = op.args.get("clip").and_then(|v| v.as_str()) {
-                    if let Some(spec) = specs.get_mut(clip) {
-                        apply_title_overrides(spec, &op.args);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if kinetic.contains(clip_id) {
+    let mut specs = OverlaySpecs::fold(ops);
+    if specs.kinetic.contains(clip_id) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "this title was generated from captions (captions.kinetic)",
@@ -811,7 +768,7 @@ pub(super) fn recover_title_args(ops: &[OpRecord], clip_id: &str) -> Result<Valu
         .with_clip(clip_id)
         .with_suggested_action("Edit the source caption with captions.set_text, then create a new kinetic title with captions.kinetic."));
     }
-    specs.remove(clip_id).ok_or_else(|| {
+    specs.titles.remove(clip_id).ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "can't recover this title's spec to edit",
@@ -1009,7 +966,7 @@ pub(in crate::dispatch) async fn title_templates(
 /// box/endpoint/paint defaults. NOTE: `text` is the centered label (the public
 /// `shape.update` field for it is `label`, mapped to `text` by
 /// [`apply_shape_overrides`]). (shape-editing regression)
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[allow(dead_code)]
 pub(crate) struct ShapeArgs {
     pub(crate) shape: String,
@@ -1035,6 +992,7 @@ pub(crate) struct ShapeArgs {
     pub(crate) font_px: Option<f64>,
     /// Entry/exit animation override (fade|slide_*|pop|none); default fade.
     pub(crate) animation: Option<String>,
+    #[serde(skip_serializing)]
     pub(crate) rationale: Option<String>,
 }
 
@@ -1315,37 +1273,9 @@ pub(in crate::dispatch) fn apply_shape_overrides(base: &mut Value, overrides: &V
 /// title clip has a `title.add` one. A title clip (or any non-shape clip) reaches
 /// no shape ancestry here → a clean, actionable error instead of a wrong render.
 pub(super) fn recover_shape_args(ops: &[OpRecord], clip_id: &str) -> Result<Value, CutError> {
-    use std::collections::BTreeMap;
-
     overlay_metadata::validate_split_metadata_projection(ops)?;
-    let added_clip = |op: &OpRecord| -> Option<String> {
-        op.effects
-            .iter()
-            .find_map(|effect| effect.detail.get("added_clip").and_then(|v| v.as_str()))
-            .map(str::to_string)
-    };
-    let mut specs: BTreeMap<String, Value> = BTreeMap::new();
-    for op in ops {
-        match op.verb.as_str() {
-            "edit.add_shape" => {
-                if let Some(clip) = added_clip(op) {
-                    specs.insert(clip, op.args.clone());
-                }
-            }
-            "edit.split" => {
-                inherit_split_metadata(&mut specs, op);
-            }
-            "shape.update" => {
-                if let Some(clip) = op.args.get("clip").and_then(|v| v.as_str()) {
-                    if let Some(spec) = specs.get_mut(clip) {
-                        apply_shape_overrides(spec, &op.args);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    specs.remove(clip_id).ok_or_else(|| {
+    let mut specs = OverlaySpecs::fold(ops);
+    specs.shapes.remove(clip_id).ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "can't recover this shape's spec to edit",

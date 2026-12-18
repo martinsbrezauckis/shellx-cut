@@ -1,6 +1,6 @@
 use super::types::{
     source_spans, PauseProjectionArtifactVerifier, ProjectionMediaFacts,
-    StagedPauseProjectionSource, VerifiedPauseProjectionSource,
+    VerifiedPauseProjectionSource,
 };
 use cut_core::{error_codes, CutError};
 use record_recovery::{
@@ -83,31 +83,6 @@ where
             },
         )
         .collect()
-}
-pub(super) fn validate_staged_source(
-    path: &Path,
-    staged: StagedPauseProjectionSource,
-    actual: ProjectionMediaFacts,
-    expected_duration_ms: u64,
-) -> Result<(), CutError> {
-    if staged.duration_ms != expected_duration_ms
-        || actual.duration_ms != expected_duration_ms
-        || actual.has_audio
-    {
-        return Err(invalid(
-            "the prepared video duration or audio differs",
-            KEEP_AND_REPORT,
-        ));
-    }
-    let metadata =
-        open_read_nofollow(path).and_then(|file| file.metadata().map_err(source_error))?;
-    if !is_plain_regular_file(path).map_err(source_error)? || metadata.len() == 0 {
-        return Err(invalid(
-            "the prepared video is empty or not a regular file",
-            CHECK_ACCESS,
-        ));
-    }
-    Ok(())
 }
 /// Copy verified sources to a private stage; check hash and size on the open
 /// source so a path replacement cannot change the media being assembled.

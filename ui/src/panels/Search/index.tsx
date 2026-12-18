@@ -3,8 +3,9 @@
 // authority; this panel owns only filters, selection, and navigation intent.
 
 import type { Project } from '../../lib/client'
+import { LicenceLink } from '../../components/ToolLicencePointer'
 import { Button } from '../../ds/controls'
-import { EmptyState, Loading } from '../../ds/feedback'
+import { EmptyState, Loading, Notice } from '../../ds/feedback'
 import { AvailabilityGroup } from '../../lib/availability'
 import { stepFor } from '../drawers/StartState'
 import Coverage from './Coverage'
@@ -35,6 +36,25 @@ function SearchPanel({ project, playheadMs = 0, active = true, search }: SearchD
   // answer is on its way nothing is claimed.
   const noIndex = project !== null && assetCount > 0 && search.status !== null && !search.status.index_id && !search.rebuild
   const checking = project !== null && assetCount > 0 && search.status === null && search.statusBusy
+  const notice = search.notice
+  const feedback = (
+    <>
+      {(search.error || search.coverageError) && (
+        <Notice tone="error" live="assertive" data-cut-intelligence-error>
+          {search.error}
+          {search.coverageError && ` ${search.coverageError} ${noIndex ? 'Try preparing search again.' : 'Check search coverage again.'}`}
+        </Notice>
+      )}
+      {notice?.text && !(noIndex && notice.tone === 'success') && <Notice tone={notice.tone} live="off" data-cut-intelligence-notice>{notice.text}</Notice>}
+      {notice?.empty && (
+        <EmptyState
+          form="rail" variant="no-content" title="No cited moments matched this search."
+          text="Try different words or change the search filters."
+          data-cut-intelligence-notice={notice.text ? undefined : true}
+        />
+      )}
+    </>
+  )
   const conditions = {
     'project.none': project === null,
     'project.no-media': project !== null && assetCount === 0,
@@ -51,9 +71,10 @@ function SearchPanel({ project, playheadMs = 0, active = true, search }: SearchD
             const step = stepFor(answer, { 'drawers.search-not-prepared': () => { void search.prepare() } })
             return (
               <div className="mi-start" data-cut-intelligence-empty={answer.rule === 'project.none' ? 'project' : answer.rule === 'project.no-media' ? 'media' : 'index'}>
+                {noIndex && feedback}
                 <EmptyState
                   form="rail" variant="no-content" answer={answer} group={line.group} id={line.id}
-                  action={step ? <Button variant={answer.rule === 'project.none' || answer.rule === 'project.no-media' ? 'secondary' : 'cut'} data-cut-action="find-moment-start-step" onClick={step.run}>{step.label}</Button> : undefined}
+                  action={step ? <Button variant={answer.rule === 'project.none' || answer.rule === 'project.no-media' ? 'secondary' : 'cut'} busy={noIndex && search.starting} data-cut-action="find-moment-start-step" onClick={step.run}>{step.label}</Button> : undefined}
                 />
               </div>
             )
@@ -65,18 +86,23 @@ function SearchPanel({ project, playheadMs = 0, active = true, search }: SearchD
             <>
               <SearchControls
                 active={active} query={search.query} mode={search.mode} scope={search.scope}
-                searching={search.searching} preparing={Boolean(search.rebuild)} indexed={Boolean(search.status?.index_id) || search.status === null}
+                searching={search.searching} preparing={search.starting || Boolean(search.rebuild)} indexed={Boolean(search.status?.index_id) || search.status === null}
                 onQuery={search.setQuery} onMode={search.setMode} onScope={search.setScope}
                 onSearch={() => { void search.runSearch() }}
               />
+              {(search.mode === 'visual' || search.mode === 'all') && !!search.status?.coverage?.visual?.ready && (
+                <Notice tone="info" live="off" data-cut-tool-licence="siglip">
+                  Picture search may download the default SigLIP 2 model (<LicenceLink to="apache_licence" />).
+                </Notice>
+              )}
               <Coverage
-                status={search.status} busy={search.statusBusy} rebuild={search.rebuild}
+                status={search.status} busy={search.statusBusy} starting={search.starting} rebuild={search.rebuild}
                 onPrepare={() => { void search.prepare() }}
                 onCancel={() => { void search.cancelPrepare() }}
                 onRefresh={() => { void search.refreshStatus() }}
               />
-              {search.error && <div className="mi-message mi-message--error" role="alert" data-cut-intelligence-error>{search.error}</div>}
-              {search.notice && <p className="mi-message" data-cut-intelligence-notice>{search.notice}</p>}
+              {search.searching && <Loading size="sm" label="Searching for moments" slowLabel="Still searching for moments" />}
+              {feedback}
               <SearchResults
                 project={project} playheadMs={playheadMs}
                 hits={search.hits} searchedQuery={search.searchedQuery}

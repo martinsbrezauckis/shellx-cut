@@ -619,25 +619,25 @@ mod tests {
         )
         .unwrap();
         let loaded = load_all(&receipts);
-        let e = loaded.source_loudness.assets["old"].error.as_ref().unwrap();
+        let assets = &loaded.source_loudness.assets;
+        let e = assets["old"].error.as_ref().unwrap();
         assert_eq!(e.code, error_codes::FFMPEG);
         assert_eq!(e.message, "The video tool could not finish this job");
         assert_eq!(
             e.cause,
             "The video tool stopped before the work was complete."
         );
-        assert!(e.suggested_action.is_none() && e.clip_id.is_none() && e.requirement.is_none());
-        let u = loaded.source_loudness.assets["unknown"]
-            .error
-            .as_ref()
-            .unwrap();
+        let action = "Check that the source media plays, then try again.";
+        assert_eq!(e.suggested_action.as_deref(), Some(action));
+        assert!(e.clip_id.is_none() && e.requirement.is_none());
+        let u = assets["unknown"].error.as_ref().unwrap();
         assert_eq!(u.code, "crafted_code");
         assert_eq!(u.message, "Cut could not finish this job");
         assert_eq!(
             u.cause,
             "A tool or the computer reported a problem before the work was complete."
         );
-        let odd = loaded.source_loudness.assets["odd"].error.as_ref().unwrap();
+        let odd = assets["odd"].error.as_ref().unwrap();
         assert_eq!(odd.code, error_codes::JOB_FAILED);
         assert_only_fixed_text(&serde_json::to_string(&loaded.source_loudness).unwrap());
 
@@ -660,7 +660,7 @@ mod tests {
         );
         let text = std::fs::read_to_string(receipts.join("check_source_loudness.json")).unwrap();
         assert!(
-            text.contains("The video tool could not finish this job"),
+            text.contains("The video tool could not finish this job") && text.contains(action),
             "{text}"
         );
         assert_only_fixed_text(&text);

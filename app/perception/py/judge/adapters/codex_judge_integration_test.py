@@ -1,5 +1,6 @@
 """Local adapter wiring fixtures; no provider or render subprocess starts."""
 
+import json
 import os
 import sys
 import tempfile
@@ -228,6 +229,90 @@ class CodexAdapterWiringTests(unittest.TestCase):
         self.assertFalse(result["judge_ready"])
         self.assertEqual(result["availability_reason"], "codex_effective_policy_mcp_value")
         self.assertFalse(os.path.exists(probe.call_args.args[2]))
+
+    def test_review_readiness_checks_each_reported_blocker_before_a_turn(self):
+        # D-0024 retained names and failure categories only. Reconstruct the
+        # protocol responses with synthetic values and no installed CLI.
+        policy = adapter.codex_judge_policy
+        runtime = adapter.codex_judge_runtime
+        mcp = ("mcp_connection_sharing", "mcp_lazy_stdio_startup", "mcp_shared_repl_cwd")
+        compatible = """api_key_cyber_access_programs bedrock_setup_wizard cli_daybreak
+            code_mode_host_output_truncation code_mode_interrupt concurrent_reasoning_summaries
+            gateway_setup_wizard gcp_setup_wizard omit_skill_descriptions reasoning_effort_override
+            tui_workspace unified_image_budget""".split()
+        unqualified = """command_sessions_world_state daemon_updates defer_async_user_messaging
+            defer_goal_tools deferred_tool_world_state guardian_include_additional_context
+            hide_model_catalog_in_context incremental_tools incremental_tools_legacy
+            incremental_tools_legacy_gcp mcp_oauth_refresh_coordination model_catalog_in_context
+            model_catalog_lookup pets pets_creation prediction_preserve_parent_tools
+            retain_client_tool_outputs""".split()
+        outputs = [b"codex-cli 0.177.4", " ".join(policy.TRANSPORT_FLAGS).encode(),
+                   json.dumps({"models": [{"slug": adapter.DEFAULT_CLI_MODEL,
+                                           "supported_in_api": True,
+                                           "input_modalities": ["image"]}]}).encode()]
+
+        def read(argv, cwd, *args, include_features=False, **kwargs):
+            if not include_features:
+                return {"config": {"mcp_servers": {}, "features": {
+                    "api_key_cyber_access_programs": True, **dict.fromkeys(mcp, True)}}}
+            for name in mcp:
+                self.assertIn(f"features.{name}=false", argv)
+            self.assertFalse(any("api_key_cyber_access_programs" in arg for arg in argv))
+            features = dict.fromkeys(policy._DISABLED_FEATURES, False)
+            features.update(dict.fromkeys(mcp, case == "reported"))
+            features["api_key_cyber_access_programs"] = ({"enabled": True}
+                                                         if case == "shape" else True)
+            leaves = [item.split("=", 1)[0] for item in argv if "=" in item]
+            origins = {leaf + (".enabled" if leaf.removeprefix("features.")
+                               in policy._STRUCTURED_FEATURES else ""):
+                       {"name": {"type": "sessionFlags"}} for leaf in leaves}
+            if case == "overridden":
+                origins["features." + mcp[0]]["name"]["type"] = "user"
+            notify = ["private-command"] if case in ("reported", "notify") else []
+            config = {"model_catalog_json": os.path.join(cwd, "model-catalog.json"),
+                      "web_search": "disabled", "cloud": {"skills": {"enabled": False}},
+                      "features": features, "mcp_servers": {}, "notify": notify}
+            states = {**features, **dict.fromkeys(compatible, True)}
+            if case in ("reported", "unsupported"):
+                states.update(dict.fromkeys(unqualified, True))
+            if case in ("reported", "removed"):
+                states.update(worktrees=True, realtime_conversation=True)
+            if case == "missing":
+                del states[mcp[0]]
+            inventory = [{"name": name, "enabled": value, "defaultEnabled": True}
+                         for name, value in states.items()]
+            hooks = {"cwd": cwd, "hooks": [], "warnings": [], "errors": []}
+            if case == "hooks":
+                hooks["warnings"].append("private-warning")
+            return {"origins": origins, "config": config}, inventory, {"data": [hooks]}
+
+        for case, code, terms in (
+                ("reported", "codex_effective_policy_unknown_enabled_feature",
+                 ("MCP", "notify", "realtime_conversation", "worktrees", "unsupported")),
+                ("notify", "codex_effective_policy_extension_config", ("notify",)),
+                ("removed", "codex_feature_inventory_disabled_enabled", ("worktrees",)),
+                ("unsupported", "codex_feature_inventory_unknown_enabled", ("unsupported",)),
+                ("shape", "codex_effective_policy_unsupported_feature_shape", ("format",)),
+                ("missing", "codex_effective_policy_mcp_transport", ("MCP",)),
+                ("overridden", "codex_effective_policy_mcp_transport", ("MCP",)),
+                ("hooks", "codex_hook_inventory_warnings_or_errors", ("hooks",)),
+                ("compatible", None, ())):
+            with self.subTest(case=case), ExitStack() as stack:
+                stack.enter_context(patch.object(adapter.shutil, "which", return_value="/fixture"))
+                stack.enter_context(patch.object(adapter, "_child_route", return_value=(["fixture"], {})))
+                stack.enter_context(patch.object(runtime, "run_bounded", side_effect=outputs))
+                stack.enter_context(patch.object(runtime, "verify_default_local_environment"))
+                stack.enter_context(patch.object(runtime, "config_read", side_effect=read))
+                turn = stack.enter_context(patch.object(runtime, "exec_review"))
+                result = adapter.detect()
+                turn.assert_not_called()
+                self.assertEqual(result["judge_ready"], code is None)
+                self.assertEqual(result.get("capability_error"), code)
+                self.assertNotIn("private-", repr(result))
+                if code is None:
+                    self.assertIsNone(result["availability_reason"])
+                for term in terms:
+                    self.assertIn(term, result["availability_reason"])
 
     def test_detect_before_native_admission_never_starts_app_server(self):
         help_text = " ".join(adapter.codex_judge_policy.TRANSPORT_FLAGS)

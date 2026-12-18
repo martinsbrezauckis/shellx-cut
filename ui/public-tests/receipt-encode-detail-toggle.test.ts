@@ -35,11 +35,16 @@ const fallback = render({
   fallback_reason: 'No usable hardware encoder was found, so this export used software encoding.',
   fallback_detail: 'h264_nvenc: Required: 13.1 Found: 13.0',
 })
-const disclosure = fallback.match(/<details class="rr-rc__encode-detail">(.*?)<\/details>/)
-assert.ok(disclosure, 'the technical detail is a disclosure')
-assert.doesNotMatch(disclosure[0], /<details[^>]* open/, 'it starts closed')
-assert.match(disclosure[1], /^<summary data-cut-action="receipt-encode-detail-toggle">Technical detail<\/summary>/, 'the toggle is the first thing in it')
-assert.match(disclosure[1], /<code>h264_nvenc: Required: 13\.1 Found: 13\.0<\/code>/, 'ffmpeg\'s line is inside, after the toggle')
+const disclosure = fallback.match(/<section class="[^"]*rr-rc__encode-detail" data-ds-open="false">(.*?)<\/section>/)
+assert.ok(disclosure, 'the technical detail is a closed disclosure')
+const toggle = disclosure[1].match(/^<div class="ds-disclosure__bar"><button ([^>]+)>.*?>Technical detail<\/span><\/button>/)
+assert.ok(toggle, 'the toggle is the first thing in it')
+assert.match(toggle[1], /data-cut-action="receipt-encode-detail-toggle"/)
+assert.match(toggle[1], /aria-expanded="false"/)
+const bodyId = toggle[1].match(/aria-controls="([^"]+)"/)?.[1]
+assert.ok(bodyId)
+assert.ok(disclosure[1].includes(`id="${bodyId}"`), 'the trigger controls this disclosure body')
+assert.match(disclosure[1].slice(toggle[0].length), /hidden=""[^>]*><code>h264_nvenc: Required: 13\.1 Found: 13\.0<\/code>/, 'ffmpeg line is hidden after the toggle')
 assert.match(fallback, /No usable hardware encoder was found/, 'the plain reason stays visible outside the disclosure')
 assert.doesNotMatch(fallback.replace(disclosure[0], ''), /h264_nvenc/, 'the raw line is only inside the disclosure')
 

@@ -228,6 +228,8 @@ fn gstreamer_sparse_checkpoint_span_stitches_on_capture_clock() {
     let location = format!("location={}", staging.display());
     assert!(Command::new("gst-launch-1.0")
         .args([
+            // Keep pipeline progress out of libtest's named result line under --nocapture.
+            "--quiet",
             "-e",
             "videotestsrc",
             "num-buffers=1",

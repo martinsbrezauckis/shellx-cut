@@ -11,7 +11,7 @@
 // transform (the clip composites full-frame). No live preview here: it fires the
 // verb and the COMPOSED preview at the playhead shows the actual result.
 //
-// Greying (WP15, wp15b): with no project, or no video clip selected, the body is ONE sentence (group
+// Greying: with no project, or no video clip selected, the body is ONE sentence (group
 // `layer-clip`). Opened without a clip the drawer is docked (the timeline stays usable, so a clip can be
 // chosen; the form is keyed by the clip and re-seeds); opened with a clip it is modal. A clip on a locked
 // track shows one line with [Unlock track] and greys every control in place (group `layer-edit`). The crop

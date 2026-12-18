@@ -1,12 +1,12 @@
 # The debug API — REST, WebSocket, and MCP
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.206; published=0.6.205 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.207; published=0.6.206 -->
 
 Role: the single-page operator reference for driving ShellX Cut from outside
 the UI — every endpoint, the security model, and MCP client setup. The verb
 catalog itself lives in `schema/verbs.json` (contract) and
 `skill/shellx-cut/reference.md` (the per-verb guide).
-This reference describes the Debug API in v0.6.206 prepublication source (release status is recorded in the marker above).
+This reference describes the Debug API in v0.6.207 prepublication source (release status is recorded in the marker above).
 
 For `ui.screenshot`, read the returned notes: if the preview frame cannot be verified in the picture, use `render.frame` to inspect the composed frame.
 
@@ -119,7 +119,7 @@ All verbs go through one route; the rest are read-side support surfaces.
 | `/api/third-party-notices` | GET | the bundled `THIRD-PARTY-NOTICES.txt` (libraries compiled into ShellX Cut with copyright lines and license texts) as plain text; Settings > About shows it |
 | `/api/export/*path` | GET | download rendered artifacts by PROJECT-RELATIVE path, resolved against the open project's `exports/` subtree. Refuses (409) when the same relative name also matches a different file in the chosen output folder — an ambiguous request is never answered with a guess |
 | `/api/export-file?path=` | GET | download ONE exact export by absolute path — the shape that can name a file in the folder chosen with `project.set_output_dir`. Fenced to the authorized export roots (project `exports/` subtree, `CUTD_OUTPUTS_DIR`, the chosen output folder); a path that is missing or outside them is refused, never substituted |
-| `/api/source/{asset}` | GET | stream a registered asset's original source (seekable, chunked; fenced to the asset registry) |
+| `/api/source/{asset}` | GET | Stream a registered original with byte ranges. For same-origin video playback in Windows Edge, Cut may complete missing SDR color tags in an H.264 MP4 preview. A direct API fetch returns the original bytes. |
 | `/api/recording-rehearsal/{handle}` | GET | play a disposable rehearsal MP4 by its opaque playback handle; unavailable handles return 404 |
 | `/api/library-blob/{file}` | GET | fenced blob serving for library-stored media |
 | `/api/library-poster?id=` | GET | library item poster/thumbnail (id-fenced via the library manifest) |
@@ -365,7 +365,7 @@ contract rejects an unknown journal verb instead of guessing that it is an
 undoable timeline edit. The generated dispatcher target is not a caller option;
 it makes the schema name-to-handler route exhaustively checked at build time.
 
-Release installers include the start-here guide, agent rules, public feature and
+Release installers include `START_HERE_FOR_AGENT.txt`, the README, public feature and
 Debug API docs, verb schema, feature-surface contract, Motion boundary, and the complete
 ShellX Cut skill directory (reference plus every craft guide). Package checks
 verify that every served `/api/agent-doc/*path` file is
@@ -415,12 +415,19 @@ Active records also retain the latest optional human-readable `message` reported
 by the worker, so `jobs.status`/`jobs.list` can restore a current phase after a
 reload without waiting for another event. Older queued or persisted records may
 omit it. A limited queued job also carries
-`queue:{resource,max_running}` while it waits for shared local capacity. A job
-orchestrating another active job may also carry `waiting_on:{job_id,kind}` only
-for the child it currently awaits; this is relationship evidence, not a retry
-promise. `queue` clears when its slot is acquired, `waiting_on` clears when the
-child returns, and both clear when the owning job becomes terminal. Clients can
-explain a wait without guessing from a zero progress value.
+`queue:{resource,max_running}` while it waits for shared local capacity. An active
+job can also name a job it depends on through `waiting_on:{job_id,kind}`.
+On Linux, if a video has no audio and exceeds 8,847,360 pixels per frame
+(4096 × 2160), the automatic `enrich` job waits for the editing proxy
+when one was requested. Editing can begin while both jobs are pending.
+The wait ends when the proxy is available or its creation fails or is
+cancelled. Analysis still uses the original file.
+
+The `waiting_on` field clears when the wait ends, even if the proxy job
+still has filmstrip work to do. The `queue` field clears when the job
+acquires its slot. Both fields clear when the job ends. Check `retry`
+to determine whether the job can be retried.
+
 New terminal records also report `outcome` and `outcome_reason`: a user cancel,
 project-switch cancel, restart interruption, supersession, wait ended, and true failure
 stay distinct even though they retain `state:"failed"` for existing clients.
@@ -478,8 +485,9 @@ separate.
 For startup errors, check `shellx-cut-engine.log` under
 `$XDG_STATE_HOME/shellx-cut` (Linux, default `~/.local/state/shellx-cut`),
 `~/Library/Logs/ShellX Cut` (macOS), or `%LOCALAPPDATA%\ShellX Cut` (Windows).
-An isolated launch uses `SHELLX_CUT_HOME` directly. The desktop app looks for
-a missing-library message only in the last 64 KiB written during this launch.
+An isolated launch uses `SHELLX_CUT_HOME` directly and skips logging if the
+folder is shared. The desktop app looks for a missing-library message only
+in the last 64 KiB written during this launch.
 After a restart, an update rejection may be in `shellx-cut-engine.log.1`.
 
 Job-owned external workers (translation local/CLI, dubbing, diarization,
@@ -633,8 +641,10 @@ refusals of `ui.keymap` and `ui.update` carry `cause` and `suggested_action`:
   on Linux, an AppImage that can replace itself (a writable, non-symlinked
   image with its runtime identity) checks and installs in-app, while DEB/RPM
   installs and any other AppImage check and show a notice/link to the release
-  page without downloading or installing; `update.mode` reports which),
-  `sentence` and `install`. `check` is rate-limited to one
+  page without downloading or installing),
+  `sentence` and `install`. The `install` guidance follows About. It points builds
+  without an updater to the release page and only suggests Install & restart
+  when an in-app update is ready. `check` is rate-limited to one
   completed agent check per 60 seconds; `next_check_after` is the Unix time in
   milliseconds when another can run, or `null`. Nothing here downloads or
   installs an update: changing Settings > Storage & privacy > Check for app
@@ -867,6 +877,9 @@ For zoom_add send EXACTLY ONE of recording `at_ms` or absolute project
 outside the clip refuse (move inside or use at_ms), and frozen stretches refuse
 (unfreeze or use at_ms). Returned segment times remain recording-clock ms.
 The default add is a two-second, 2× pointer-target zoom.
+Adding a zoom replaces any automatic zooms it overlaps. Overlapping a manual
+zoom is refused. Choose a free span or change that zoom with zoom_update.
+Automatic zooms end within the recording, including on older editable takes.
 
 `screen_record.zoom_update{clip,id,target:"pointer"}` resets cx/cy to the last
 recorded pointer sample at start_ms (center fallback), normalized and clamped at
@@ -1000,9 +1013,9 @@ pending, status reports that transition rather than claiming a settled pause.
 While a take is confirmed paused, `screen_record.configure_paused` binds a
 settings patch to that capture and requires the current `settings_revision` from
 `pause.settings.revision` or the last Configure reply. Stage a current display or window identity, a reviewed
-region, a camera device or layout, a microphone input, or system sound. Camera
+region, a camera device or layout, a microphone input, or computer sound. Camera
 must have been selected at Start. Switching it off ends its clip. Microphone
-and system sound can turn on or off at a cut. An explicit Linux portal choice
+and computer sound can turn on or off at a cut. An explicit Linux portal choice
 uses `source:{kind:"portal",portal_kind:"display"|"window"}`. The operating
 system asks for the source while the take stays paused. Agent Chat cannot stage
 source changes.
@@ -1141,7 +1154,11 @@ without opening a device. `screen_record.start{scenes}` freezes 1–32 uniquely
 named Screen or Presenter PiP presets and exactly one capture-wide Off,
 Elapsed, or Countdown timer. Its `scenes.saved:true` acknowledgement means the
 catalog and initial scene header are durably journaled; it does not claim that
-the camera or timer has started. During capture, `screen_record.scene_activate`
+the camera or timer has started. Live scene switching is agent-only. Use
+`POST /api/verb/screen_record.scene_activate` or MCP `screen_record_scene_activate`
+outside Agent Chat with the live `capture_id` and the exact `scene_id` and
+`preset_revision` frozen at Start. Record keeps the camera switch locked
+while recording. During capture, `screen_record.scene_activate`
 and `screen_record.scene_timer` return only after the reducer-validated event is
 saved at a logical time issued by the capture's shared `CaptureClock`.
 Presenter PiP activation fails closed until the selected camera is admitted.
@@ -1278,9 +1295,9 @@ A recording is never lost silently:
   `files_folder`. The app shows them at start.
 - `screen_record.recover{capture_id}` (with the recording's project open) adds what
   was saved to the end of the timeline: the finished or stitched video joined with
-  the microphone and system sound (an unfinished sound file is copied with corrected
+  the microphone and computer sound (an unfinished sound file is copied with corrected
   sizes; the original is kept), or, when no video part was saved, the microphone and
-  the system sound each on its own track, starting together as they were recorded. The project is checkpointed first. Nothing in the recording folder
+  the computer sound each on its own track, starting together as they were recorded. The project is checkpointed first. Nothing in the recording folder
   is deleted. The reply says what was kept against what was recorded:
   `recovered_ms`, `recorded_ms_at_least` (proved by the sound files, written every
   second, and the last video part that was started), `lost_tail_lower_bound_ms`
@@ -1369,7 +1386,7 @@ reports it unknown; it never starts a capture or encoder. Start checks again
 before creating a capture folder. Only explicit Start may restore a selected
 minimized window. Native failure details stay in diagnostics.
 `degraded` and `missing` are evidenced failures. The Doctor response separately
-reports `start_allowed` for a plain take: required screen, FFmpeg, input-backend support and GStreamer failures still refuse, while Linux admits the exact prompt-deferred XDG ScreenCast portal observation and optional unavailable `wayland_input`. `keys:true` still requires readable input devices: turn keys off, or run `sudo usermod -aG input $USER`, then log out and back in. Screen pixels, microphone and system audio do not require evdev. That lets `screen_record.start` open the user-selected
+reports `start_allowed` for a plain take: required screen, FFmpeg, input-backend support and GStreamer failures still refuse, while Linux admits the exact prompt-deferred XDG ScreenCast portal observation and optional unavailable `wayland_input`. `keys:true` still requires readable input devices: turn keys off, or run `sudo usermod -aG input $USER`, then log out and back in. Screen pixels, microphone and computer sound do not require evdev. That lets `screen_record.start` open the user-selected
 source picker without manufacturing a green Doctor result. On macOS,
 drive these verbs through the installed signed app: ScreenCaptureKit uses Screen
 Recording permission and `system_audio:true` uses the separate Audio Capture
@@ -1384,7 +1401,7 @@ Audio Capture prompt. The optional card does not change `ready` or
 `start_allowed` for an ordinary screen-only recording. Packet delivery is
 proved only by a user-started recording and its finalized timing/artifact.
 For a short, explicit delivery check instead of a full recording, use
-`screen_record.system_audio_probe{max_ms?}` or the **Test system audio** button in
+`screen_record.system_audio_probe{max_ms?}` or the **Test computer sound** button in
 Record. The caller should play a sound during the 0.5–5 second window. This
 consenting action can trigger the separate macOS Audio Capture prompt, returns
 `live:true` only after a real packet, and separately sets `signal_detected:true`
@@ -1552,6 +1569,13 @@ curl -sS http://127.0.0.1:6161/api/verb/project.state \
   -H 'content-type: application/json' -d '{}'
 ```
 
+For `agent.chat`, pass a named agent or omit `agent` to choose the first
+detected, wired CLI in this order — Claude Code, Codex, Grok, Antigravity.
+Chat keeps that selection for the turn. It does not accept a literal `auto`
+or transfer a failed turn to another provider. In contrast, automatic prompt
+and storyboard planning can try a second provider after a failure.
+Choose a named planner when only one provider may receive the brief.
+
 Agent Chat accepts registered project asset IDs as references, never source paths, and
 stores every turn in the open project's engine conversation record (`<project>.cutproj/chat/<id>.json`).
 Pass `conversation_id` to continue an existing conversation or read/list project chats with `agent.chat_list`, `agent.chat_get`, `agent.chat_migrate`, and `agent.chat_patch`:
@@ -1615,7 +1639,7 @@ never copied or rewritten. Antigravity keeps its normal settings and login while
 Cut creates a new disposable sandboxed project containing one Cut-only MCP
 plugin. Its headless approval mode is bounded by that empty workspace and Cut's
 filtered server-side verb policy; the resolved CLI must advertise the complete
-launch contract before each turn, including on Windows. See [SECURITY.md](../../SECURITY.md).
+launch contract before each turn, including on Windows. See [SECURITY.md](https://github.com/martinsbrezauckis/shellx-cut/blob/main/SECURITY.md).
 
 Every launched turn applies its validated result directly and returns a turn
 receipt:
@@ -1797,10 +1821,13 @@ Antigravity's `/mcp` overlay exposes live status and connection logs. For
 **all four clients**, finish by calling the MCP tool `system_mcp_test {}`
 (`system.mcp_test` in Cut verb notation) through that client. The bounded test
 allows 120 seconds for the full doctor's cold tool/hardware checks and reports
-total proxy-check time as `elapsed_ms`; no doctor checks are skipped. That Cut-owned
-read-only check proves protocol negotiation, ping, every verb as a tool, and that the
-MCP proxy resolves to the same running Cut engine. Test MCP checks that tool discovery
-matches the running engine's verb registry.
+total proxy-check time as `elapsed_ms`; no doctor checks are skipped. The proxy advertises every verb as a tool, including
+internal compatibility entries. Test MCP checks that tool discovery
+matches the running engine's verb registry in count, includes `system_doctor`
+and `system_mcp_test`, and fits the response size limit. It also checks
+protocol negotiation, ping and a Doctor reply from the same running Cut engine.
+It does not compare every name, run every operation or test provider sign-in.
+Check `behavior.ui_exposure` and `behavior.agent_chat` before choosing a tool.
 
 REST and MCP are generated from the same canonical verb registry. Run
 `scripts/mcp-probe.mjs --budget` to list the tools and check their size. Run Test

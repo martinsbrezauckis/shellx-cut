@@ -3,6 +3,7 @@ use super::media::{
 };
 use super::rendering::ReceiptIdReservation;
 use super::*;
+use crate::private_home;
 use crate::state::AppState;
 static AGENT_CLI_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn lock_agent_cli_env() -> std::sync::MutexGuard<'static, ()> {
@@ -10,7 +11,6 @@ fn lock_agent_cli_env() -> std::sync::MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
-mod private_home;
 struct TestAdapterPythonEnv {
     previous: Option<std::ffi::OsString>,
 }
@@ -124,6 +124,7 @@ mod lock_replies;
 mod locked_track_classification;
 mod media_async_transition;
 mod media_tool_gate;
+mod motion_job_queries;
 #[cfg(unix)]
 mod motion_project_files;
 #[cfg(unix)]
@@ -739,45 +740,51 @@ fn translation_auto_tries_next_cli_agent_before_local_fallback() {
 #[test]
 fn adapter_python_resolution_never_uses_path_python_on_macos() {
     assert_eq!(
-            adapter_python_for_platform(
-                None,
-                None,
-                Some(PathBuf::from("/usr/bin/python3")),
-                true,
-            ),
+        adapter_python_for_platform(
             None,
-            "clean macOS must not spawn bare/path python because it opens the Command Line Tools prompt"
-        );
+            None,
+            || panic!("probing PATH on macOS can open the Command Line Tools prompt"),
+            true,
+        ),
+        None,
+    );
 }
 
 #[test]
 fn adapter_python_resolution_prefers_explicit_and_managed_runtimes() {
-    assert_eq!(
-        adapter_python_for_platform(
-            Some(PathBuf::from("/opt/shellx/python")),
+    for is_macos in [false, true] {
+        for managed in [None, Some(PathBuf::from("/managed/python"))] {
+            assert_eq!(
+                adapter_python_for_platform(
+                    Some(PathBuf::from("/opt/shellx/python")),
+                    managed,
+                    || panic!("explicit adapter Python must skip the PATH probe"),
+                    is_macos,
+                ),
+                Some(PathBuf::from("/opt/shellx/python")),
+            );
+        }
+        assert_eq!(
+            adapter_python_for_platform(
+                None,
+                Some(PathBuf::from("/managed/python")),
+                || panic!("managed Python must skip the PATH probe"),
+                is_macos,
+            ),
             Some(PathBuf::from("/managed/python")),
-            Some(PathBuf::from("/usr/bin/python3")),
-            true,
-        ),
-        Some(PathBuf::from("/opt/shellx/python")),
-        "explicit adapter Python wins"
-    );
-    assert_eq!(
-        adapter_python_for_platform(
-            None,
-            Some(PathBuf::from("/managed/python")),
-            Some(PathBuf::from("/usr/bin/python3")),
-            true,
-        ),
-        Some(PathBuf::from("/managed/python")),
-        "managed perception runtime is safe on macOS"
-    );
+        );
+    }
 }
 
 #[test]
 fn adapter_python_resolution_keeps_path_fallback_off_macos() {
     assert_eq!(
-        adapter_python_for_platform(None, None, Some(PathBuf::from("/usr/bin/python3")), false),
+        adapter_python_for_platform(
+            None,
+            None,
+            || Some(PathBuf::from("/usr/bin/python3")),
+            false,
+        ),
         Some(PathBuf::from("/usr/bin/python3")),
         "Windows/Linux keep the existing PATH-python fallback"
     );
@@ -2928,7 +2935,7 @@ async fn capture_manifest_ingests_markers() {
         .as_str()
         .unwrap()
         .contains("capture-manifest ingest"));
-    // One event had no usable time: the import says so (row 201b sibling).
+    // One event had no usable time: the import says so.
     let video = wait_job(&state, &video_job, 60).await;
     assert_eq!(
         video.completion,
@@ -7939,7 +7946,7 @@ async fn assets_generate_reserves_replaces_and_retains_pending_timeline_slots() 
     assert!(deleted.ok, "{:?}", deleted.error);
     let stale_finished = wait_job(&state, &stale_job, 30).await;
     assert_eq!(stale_finished.state, crate::jobs::JobState::Done);
-    // Generated but not placed: never a plain "done" (row 201b sibling).
+    // Generated but not placed: never a plain "done".
     assert_eq!(
         stale_finished.completion,
         Some(crate::jobs::JobCompletion::DoneWithWarnings)

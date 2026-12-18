@@ -197,7 +197,7 @@ fn the_capture_id_of_a_recording_file_is_its_folder_name() {
     );
 }
 
-/// Row 182: frames ScreenCaptureKit wrote after an early Stop are not a take.
+/// Frames ScreenCaptureKit wrote after an early Stop are not a take.
 #[test]
 fn an_early_stop_leftover_is_never_offered() {
     let id = capture_id();

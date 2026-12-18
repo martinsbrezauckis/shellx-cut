@@ -23,7 +23,7 @@ export const commonGreyRules: readonly GreyRule[] = [
   { id: 'operation.running', state: 'busy', sentence: 'Wait for the current operation to finish.' },
   { id: 'render.none-yet', state: 'not-now', sentence: 'Render a video first.' },
   { id: 'captions.not-installed', state: 'not-now', sentence: 'Install captions first.', next: { label: 'Install captions' } },
-  { id: 'tools.video-missing', state: 'not-now', sentence: 'Install video tools first.', next: { label: 'Install video tools' } },
+  { id: 'tools.video-missing', state: 'not-now', sentence: 'Install video tools first.', next: { label: 'Open Settings' } },
   { id: 'tools.video-checking', state: 'busy', sentence: 'Wait for the video tools check to finish.' },
   { id: 'tools.video-unverified', state: 'not-now', sentence: 'Check the video tools in Settings first.', next: { label: 'Open video setup' } },
   { id: 'assistant.needs-setup', state: 'not-now', sentence: 'Set up this assistant in Settings first.', next: { label: 'Open Services & integrations', surface: 'settings-services-integrations' } },

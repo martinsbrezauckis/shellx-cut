@@ -4,9 +4,6 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-#[cfg(unix)]
-use cut_core::error_codes;
-use cut_core::CutError;
 use record_capture::PrivateSceneProjection;
 use record_core::{RecordError, RecordingProject};
 use record_recovery::{is_plain_regular_file, CaptureRoot};
@@ -29,50 +26,6 @@ struct PrivateScreenSceneReceipt {
     source_sha256: String,
     project_sha256: String,
     scene: PrivateSceneProjection,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn new_control(
-    duration_ms: Option<u64>,
-    audio: bool,
-    system_audio: bool,
-    passive_input_capture_active: bool,
-    project_dir: &Path,
-    capture_id: &str,
-) -> Result<CaptureSessionControl, CutError> {
-    #[cfg(unix)]
-    {
-        CaptureSessionControl::new_live(
-            duration_ms,
-            audio,
-            system_audio,
-            passive_input_capture_active,
-            project_dir,
-            capture_id,
-        )
-        .map_err(|_| {
-            CutError::new(
-                error_codes::IO,
-                "could not prepare the screen recording",
-                "The recording folder could not be accessed.",
-            )
-            .with_suggested_action("Check access and free space in the project folder, then start the recording again.")
-        })
-    }
-
-    #[cfg(not(unix))]
-    {
-        // The existing journal deliberately refuses platforms that cannot sync
-        // its parent directory. Do not make the ordinary recorder claim this
-        // private scene subset, or fail an otherwise-supported native capture.
-        let _ = (project_dir, capture_id);
-        Ok(CaptureSessionControl::new(
-            duration_ms,
-            audio,
-            system_audio,
-            passive_input_capture_active,
-        ))
-    }
 }
 
 /// Bind the terminal private scene state to the rooted capture-owned screen

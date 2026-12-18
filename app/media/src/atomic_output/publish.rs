@@ -76,7 +76,10 @@ pub(crate) fn verify_staged_file(
     let meta = file.metadata()?;
     if let Some(expected) = reserved {
         let symlink_meta = fs::symlink_metadata(staged_path)?;
-        if !expected.still_ours(&symlink_meta) || !is_plain_regular_file(&symlink_meta) {
+        if !expected.still_ours(&meta)
+            || !expected.still_ours(&symlink_meta)
+            || !is_plain_regular_file(&symlink_meta)
+        {
             return Err(CutError::new(
                 error_codes::FFMPEG,
                 "The export file changed before it could be saved",

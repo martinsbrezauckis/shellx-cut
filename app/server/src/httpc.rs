@@ -25,7 +25,7 @@ pub const SERVER_ADDR: &str = "127.0.0.1:6161";
 /// Path of the engine-address discovery file. `cutd serve` writes its bound
 /// addr here on start so `cutd mcp` / `cutd verb` reach it even on a FALLBACK
 /// port (when :6161 was held by another process and the Tauri shell picked an
-/// OS-assigned port). An explicit `SHELLX_CUT_HOME` keeps Runner launches in
+/// OS-assigned port). An explicit `SHELLX_CUT_HOME` keeps test launches in
 /// their attempt state; ordinary launches use the app-data root so a separate
 /// MCP process can find the same server. The OS temp dir is the last fallback.
 #[cfg(test)]

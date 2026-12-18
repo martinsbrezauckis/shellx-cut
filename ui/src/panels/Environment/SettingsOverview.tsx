@@ -73,7 +73,7 @@ export default function SettingsOverview({ report, scanFailed = false, onRescan,
     {
       id: 'agent',
       label: 'Local agent control',
-      detail: apiReady ? 'Debug API running · MCP available' : 'Waiting for the local engine',
+      detail: apiReady ? 'Debug API running' : 'Waiting for the local engine',
       tone: apiReady ? 'ok' : 'unknown',
       action: 'View agent control',
       run: () => onNavigate('agent-control'),

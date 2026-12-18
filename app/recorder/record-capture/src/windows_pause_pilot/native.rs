@@ -92,6 +92,7 @@ impl WgcControlFactory<WcMonitor> for WindowsPausePilotWgcFactory {
             fps: self.fps,
             path: destination.display().to_string(),
             crop: None,
+            stage: None,
             readiness: None,
             source_lifecycle: None,
             // This private monitor-only pilot has no outer one-shot wait loop
@@ -144,6 +145,9 @@ pub(super) fn start_private(
     profile: WindowsPausePilotProfile,
     checkpoint: CheckpointConfig,
 ) -> std::result::Result<WindowsPausePilotThread, WindowsPausePilotStartError> {
+    if crate::admit_windows_screen_capture().is_err() {
+        return Err(WindowsPausePilotStartError::NativeStartFailed);
+    }
     crate::windows_runtime::pin_process_mta()
         .map_err(|_| WindowsPausePilotStartError::NativeStartFailed)?;
     if checkpoint.interval_ms == 0 {

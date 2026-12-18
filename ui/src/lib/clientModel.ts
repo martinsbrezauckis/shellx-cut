@@ -47,11 +47,11 @@ export interface Asset {
   path: string
   hash: string
   probe?: unknown
+  portable_overlay?: boolean // Verified by project.open/state for a packaged title or shape.
   transcript?: string
   perception?: string
   proxy?: string
-  /** Relative path to the timeline thumbnail strip (filmstrip/<id>.jpg), served
-   *  at /filmstrip/<id>.jpg. The timeline clip slices it by source range. */
+  /** Relative path to the timeline thumbnail strip (filmstrip/<id>.jpg), sliced by source range. */
   filmstrip?: string
 }
 

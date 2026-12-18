@@ -18,6 +18,8 @@ const GRANT_BYTES: usize = 64;
 pub struct ChatGrantChannel {
     locator: String,
     task: tokio::task::JoinHandle<()>,
+    #[cfg(unix)]
+    _socket_dir: Option<tempfile::TempDir>,
 }
 
 impl ChatGrantChannel {
@@ -41,7 +43,23 @@ impl ChatGrantChannel {
             if !metadata.file_type().is_dir() || metadata.permissions().mode() & 0o077 != 0 {
                 return Err("the private Chat workspace is accessible to another user".into());
             }
-            let path = workspace.join("grant.sock");
+            let mut path = workspace.join("grant.sock");
+            // Darwin has 104 bytes including the terminator. Keep the provider's
+            // workspace where requested and shorten only the socket address.
+            let socket_dir =
+                if path.as_os_str().as_encoded_bytes().len() >= 104 || path.to_str().is_none() {
+                    let dir = tempfile::Builder::new()
+                        .prefix("cut-chat-")
+                        .permissions(std::fs::Permissions::from_mode(0o700))
+                        .tempdir_in("/tmp")
+                        .map_err(|error| {
+                            format!("could not create private Chat socket folder: {error}")
+                        })?;
+                    path = dir.path().join("grant.sock");
+                    Some(dir)
+                } else {
+                    None
+                };
             let listener = tokio::net::UnixListener::bind(&path)
                 .map_err(|error| format!("could not open the private Chat channel: {error}"))?;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
@@ -57,6 +75,7 @@ impl ChatGrantChannel {
             });
             Ok(Self {
                 locator: path.to_string_lossy().into_owned(),
+                _socket_dir: socket_dir,
                 task,
             })
         }
@@ -122,4 +141,41 @@ pub async fn receive() -> Result<String, String> {
         return Err("Agent Chat's private grant is malformed".into());
     }
     String::from_utf8(bytes.to_vec()).map_err(|_| "Agent Chat's private grant is malformed".into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn long_chat_workspace_uses_a_private_short_lived_socket() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("ā".repeat(60));
+        std::fs::create_dir(&workspace).unwrap();
+        let mode = |value| std::fs::Permissions::from_mode(value);
+        let fake = "a".repeat(GRANT_BYTES);
+        std::fs::set_permissions(&workspace, mode(0o755)).unwrap();
+        assert!(ChatGrantChannel::bind(&workspace, &fake).await.is_err());
+        std::fs::set_permissions(&workspace, mode(0o700)).unwrap();
+        let channel = ChatGrantChannel::bind(&workspace, &fake).await.unwrap();
+        let socket = Path::new(channel.locator()).to_owned();
+        assert!(channel.locator().len() < 104);
+        let parent = socket.parent().unwrap();
+        assert_eq!(
+            std::fs::metadata(parent).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let mut client = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        let mut data = Vec::new();
+        client.read_to_end(&mut data).await.unwrap();
+        assert_eq!(data, fake.as_bytes());
+        drop(channel);
+        assert!(!parent.exists());
+        assert!(workspace.is_dir());
+    }
 }

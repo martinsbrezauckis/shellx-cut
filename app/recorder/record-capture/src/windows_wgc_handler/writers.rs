@@ -51,6 +51,9 @@ impl Handler {
         {
             return Err(Box::new((cap_err("resume recording", "The selected screen or window is no longer available. Restore it, or stop to save the recording."), next)));
         }
+        let Some(_guard) = crate::windows_wgc_encoder::writer_swap_guard() else {
+            return Err(Box::new((crate::wgc_reaper_active_error(), next)));
+        };
         self.encoder = Some(next.encoder);
         self.timing = Some(next.timing);
         Ok(())
@@ -77,6 +80,12 @@ impl Handler {
                 next,
             ));
         }
+        let Some(_guard) = crate::windows_wgc_encoder::writer_swap_guard() else {
+            return Ok(crate::windows_writer_rotation::WriterRotation::Refused(
+                crate::wgc_reaper_active_error(),
+                next,
+            ));
+        };
         let encoder = self
             .encoder
             .replace(next.encoder)

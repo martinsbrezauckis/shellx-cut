@@ -130,7 +130,6 @@ function ChapterRow({ chapter, index, asset, availability, project, open, onTogg
       {row.kind === 'direct' && (
         <TemporalPoint
           atMs={row.occurrence.atMs}
-          className="tx__chapter-seek"
           ariaLabel={`Seek ${title} at project time ${formatTemporalTime(row.occurrence.atMs)}`}
           tooltip="Exact current project occurrence"
           availability={seek}
@@ -162,7 +161,6 @@ function ChapterRow({ chapter, index, asset, availability, project, open, onTogg
                 <TemporalPoint
                   key={`${occurrence.trackId}:${occurrence.clipId}:${occurrence.atMs}`}
                   atMs={occurrence.atMs}
-                  className="tx__chapter-occurrence"
                   ariaLabel={`Seek ${title}, project use ${occurrenceIndex + 1}, at project time ${formatTemporalTime(occurrence.atMs)}`}
                   tooltip={`Project use ${occurrenceIndex + 1}`}
                   availability={seek}

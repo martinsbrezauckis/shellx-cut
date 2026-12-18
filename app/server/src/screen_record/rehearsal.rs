@@ -60,6 +60,7 @@ pub(crate) async fn start(args: Value) -> Result<VerbResult, CutError> {
     let duration_ms = bounded_duration(args.duration_ms)?;
     let fps = args.fps.unwrap_or(30.0);
     super::validate_capture_settings(Some(duration_ms), fps)?;
+    super::refuse_windows_screen_capture_if_reaper_active()?;
     let recorder_doctor = doctor();
     start_readiness::ensure_start_ready(&recorder_doctor.cards, false)?;
     let target = monitor_start_admission::admit(

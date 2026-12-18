@@ -19,12 +19,17 @@ export function useSettingsCardArrival<T extends HTMLElement>(cardId: string, ti
         detail: { selector, label: title, description: role, duration_ms: 4500, scroll: true },
       }))
     }
-    arrive()
+    // Let the drawer finish setting initial focus, including Strict Mode's mount replay.
+    let mounted = true
+    queueMicrotask(() => { if (mounted) arrive() })
     const onTarget = (event: Event) => {
       if ((event as CustomEvent<{ cardId?: string }>).detail?.cardId === cardId) arrive()
     }
     document.addEventListener(SETTINGS_CARD_TARGET_EVENT, onTarget)
-    return () => document.removeEventListener(SETTINGS_CARD_TARGET_EVENT, onTarget)
+    return () => {
+      mounted = false
+      document.removeEventListener(SETTINGS_CARD_TARGET_EVENT, onTarget)
+    }
   }, [cardId, title, role, selector])
   return rowRef
 }

@@ -1,4 +1,4 @@
-//! Round 4: the public recovery status heeds a failed journal check.
+//! The public recovery status heeds a failed journal check.
 
 use super::status_page;
 use crate::screen_record::pending_recordings::journal_tests::{id, received};
@@ -21,7 +21,7 @@ fn the_public_recovery_status_agrees_with_the_checking_route() {
     assert_eq!(item["recoverable"], false, "{item}");
 }
 
-/// Round 6: a plain finished file is offered even when a later part failed its
+/// A plain finished file is offered even when a later part failed its
 /// check; the status carries only the checked parts' length in `journal_problem`.
 #[test]
 fn a_finished_file_is_recoverable_under_a_changed_second_part() {

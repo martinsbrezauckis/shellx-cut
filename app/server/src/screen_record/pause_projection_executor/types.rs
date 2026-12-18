@@ -68,9 +68,8 @@ pub(crate) trait PauseProjectionArtifactVerifier {
     fn verify(&self, path: &Path) -> Result<ProjectionMediaFacts, CutError>;
 }
 
-/// The production verifier used by a future private executor owner. It wraps
-/// record-recovery's bounded probe-and-decode path without exposing tool paths
-/// through any public recording command.
+/// Native capture uses record-recovery's bounded probe and decode without
+/// exposing tool paths through public recording commands.
 pub(crate) struct FfmpegPauseProjectionArtifactVerifier {
     ffmpeg: String,
     ffprobe: String,
@@ -104,24 +103,6 @@ impl PauseProjectionArtifactVerifier for FfmpegPauseProjectionArtifactVerifier {
             r_frame_rate: facts.r_frame_rate,
         })
     }
-}
-
-/// Source assembly is deliberately private and injected: no current server path
-/// may synthesize a pause-aware source until a native owner supplies this seam.
-pub(crate) trait PauseProjectionSourceStager {
-    fn stage(
-        &mut self,
-        sources: &[VerifiedPauseProjectionSource],
-        plan: &RunAwareStitchPlan,
-        output: &Path,
-    ) -> Result<StagedPauseProjectionSource, CutError>;
-}
-
-/// A stager can report only the compact duration it actually assembled; the
-/// executor independently requires it to match the sealed run-aware plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StagedPauseProjectionSource {
-    pub duration_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

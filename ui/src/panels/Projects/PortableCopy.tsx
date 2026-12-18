@@ -343,7 +343,16 @@ function CopyDialog({ projectName, format, b5Receipt, scopeKey, onClose, onOpenC
         {phase === 'complete' && (
           <Notice tone="success" title="Portable copy is ready." data-cut-portable-success>
             <p>{plan?.name}{packageExtension} was saved in the selected folder. The original project and media were not changed.</p>
-            {!finishedPath && <p>Cut could not confirm the copy's folder here. Use Open project folder in Projects to choose it.</p>}
+            {format === 'folder' && (
+              <p>
+                {finishedPath
+                  ? <>Choose <strong>Open the copy</strong> now. To open it later, choose </>
+                  : <>Cut could not confirm the copy's location. Choose </>}
+                <strong>Projects → Open project folder…</strong> and select the .cutproj folder.
+                {' '}Opening the copy adds it to Projects so you can search for it by name.
+              </p>
+            )}
+            {format === 'file' && !finishedPath && <p>Cut could not confirm the package's location. Choose Projects → Open project package… and select the saved .cutpackage file.</p>}
             {plan && plan.recordings_not_carried.length > 0 && <p>{plan.recordings_not_carried.length} recording{plan.recordings_not_carried.length === 1 ? '' : 's'} kept rendered clips without recording edit controls.</p>}
           </Notice>
         )}

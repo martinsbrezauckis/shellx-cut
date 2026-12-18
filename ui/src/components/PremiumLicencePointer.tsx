@@ -1,4 +1,5 @@
 import { useState, type MouseEvent } from 'react'
+import { PremiumDownloadLicences } from './DownloadLicenceNotes'
 import { Notice } from '../ds/feedback'
 import { isTauri, openAboutLink } from '../lib/tauri'
 
@@ -36,6 +37,7 @@ export function PremiumLicencePointer({ className }: { className?: string }) {
         </a>{' '}
         (non-commercial use).
       </div>
+      <PremiumDownloadLicences className={className} />
       {linkError && (
         <Notice tone="error" form="inline" live="assertive" data-cut-premium-licence-error>
           {linkError}

@@ -23,7 +23,7 @@ Model choice (server/translate.rs documents the tradeoff):
 - NLLB-200 is intentionally NOT supported (CC-BY-NC, non-commercial).
 
 An ordinary installation downloads and caches a model on first use. A supplied
-Runner context instead accepts only a verified prepared directory and loads it
+runtime context instead accepts only a verified prepared directory and loads it
 with Transformers' local-files-only policy: no cache discovery, download, or
 second candidate is available in that mode.
 

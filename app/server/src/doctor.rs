@@ -57,6 +57,8 @@ mod ffmpeg_version_advice;
 mod ffmpeg_version_tests;
 mod judge_admission;
 pub(crate) mod perception_card;
+#[cfg(target_os = "linux")]
+pub(crate) mod playback;
 mod premium_matte;
 mod service_cards;
 pub(crate) mod setup_disk;
@@ -155,9 +157,8 @@ pub struct DoctorReport {
 }
 
 impl DoctorReport {
-    /// Two reports are "the same" for change-detection purposes when their card
-    /// statuses+sources+versions match (ignoring the scanned_at timestamp).
-    /// Used to decide whether to emit `doctor_updated`.
+    /// Compare capability changes for `doctor_updated`, ignoring the scan timestamp.
+    /// A partial codec repair matters even when playback remains degraded.
     pub fn same_capabilities(&self, other: &DoctorReport) -> bool {
         if self.availability != other.availability || self.cards.len() != other.cards.len() {
             return false;
@@ -168,13 +169,12 @@ impl DoctorReport {
                 && a.source == b.source
                 && a.version == b.version
                 && a.details.get("installation") == b.details.get("installation")
+                && a.details.get("missing_decoders") == b.details.get("missing_decoders")
         })
     }
 }
 
-// ---------------------------------------------------------------------------
 // Version probing — bounded, never hangs the scan
-// ---------------------------------------------------------------------------
 
 /// Outcome of a bounded probe exec, distinguishing a CONFIRMED absence from an
 /// UNVERIFIED miss — the structural core of tri-state readiness. `version_line` (the
@@ -270,7 +270,7 @@ fn version_line(prog: &std::ffi::OsStr, args: &[&str], timeout: Duration) -> Opt
     }
 }
 
-/// Create one disposable provider-child directory beneath Runner's isolated
+/// Create one disposable provider-child directory beneath the isolated
 /// attempt temporary root.  A selected provider receives this directory for all
 /// three platform temp locators; the application itself remains isolated.
 fn admitted_provider_temporary_directory() -> Result<tempfile::TempDir, String> {
@@ -279,7 +279,7 @@ fn admitted_provider_temporary_directory() -> Result<tempfile::TempDir, String> 
         .filter_map(|name| std::env::var_os(name).map(PathBuf::from))
         .find(|path| path.is_absolute() && path.is_dir())
         .ok_or_else(|| {
-            "admitted Doctor provider requires an absolute Runner temporary directory".to_string()
+            "admitted Doctor provider requires an absolute temporary directory".to_string()
         })?;
     tempfile::Builder::new()
         .prefix("cutd-doctor-provider-")
@@ -519,23 +519,23 @@ fn ffmpeg_source(stem: &str, resolved: &str, runnable: bool) -> CardSource {
     CardSource::Path
 }
 
-/// Build the ffmpeg + ffprobe cards from the toolpath resolver + a bounded
-/// `-version` probe. ESSENTIAL: a missing ffmpeg is what surfaces the wizard.
+/// Independent media checks. Only missing essential tools surface the wizard.
 fn ffmpeg_cards_with_pool(pool: &fast_scan::FfmpegScanPool) -> Vec<Card> {
     std::thread::scope(|scope| {
         let ffmpeg = scope.spawn(|| ffmpeg_card_with_selection_pool(pool));
         let ffprobe = scope.spawn(|| media_tool_card("ffprobe", cut_media::toolpath::ffprobe()));
+        #[cfg(target_os = "linux")]
+        let playback = scope.spawn(playback::card);
         vec![
             ffmpeg.join().expect("doctor ffmpeg card panicked"),
             ffprobe.join().expect("doctor ffprobe card panicked"),
+            #[cfg(target_os = "linux")]
+            playback.join().expect("doctor playback card panicked"),
         ]
     })
 }
 
-/// One essential media tool's card for the program `prog` resolves to.
-/// The ffmpeg card plus WHY this ffmpeg is the one in use
-/// (`details.selection`: reason, automatic, found, text). Built from the same
-/// choice as `toolpath::ffmpeg()`, so the reason always names the build used.
+/// The ffmpeg card and selection reason use the same choice as `toolpath::ffmpeg()`.
 fn ffmpeg_card_with_selection_pool(pool: &fast_scan::FfmpegScanPool) -> Card {
     if let Some(chosen) = chosen_ffmpeg::missing_chosen_path() {
         return chosen_ffmpeg::missing_chosen_card(&chosen, pool.candidates().len());
@@ -846,7 +846,7 @@ pub(super) fn missing_perception_card(
         "stt_language": stt_language,
         "unlocks": {
             "instruments-capable": "silence/scene/loudness instruments (ffmpeg-based)",
-            "full-stt": "word-level transcription, filler/silence-by-words, captions"
+            "full": "Full captions and transcription"
         }
     });
     if let Some(python_configured) = python_configured {
@@ -872,8 +872,8 @@ pub(super) fn missing_perception_card(
 /// - instruments-capable: python runs, but the STT stack is not
 ///   importable (silence/scene/loudness instruments that need only ffmpeg +
 ///   light deps can still work; word-level transcription cannot).
-/// - full-stt: onnx-asr or whisperX imports — the full AI tier (transcription,
-///   filler/silence-by-words, captions) is available.
+/// - full: Full captions and transcription. The selected speech runtime and
+///   required model files are ready.
 fn perception_card_with_pool(py_pool: &fast_scan::PythonScanPool) -> Card {
     perception_card::perception_card_with_pool(py_pool)
 }
@@ -1120,7 +1120,7 @@ fn chat_auth_state(
 
 /// Read a provider's non-interactive status through its admitted command.  A
 /// failed admitted probe stays unknown; Doctor must not inspect the app's HOME
-/// as a substitute for the provider environment selected by the Runner.
+/// as a substitute for the provider environment in the prepared context.
 fn admitted_chat_auth_state(
     agent: &str,
     provider: &crate::gen::ProviderChildCommand,

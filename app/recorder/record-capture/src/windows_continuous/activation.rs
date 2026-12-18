@@ -1,8 +1,33 @@
 //! Settle native Resume only through the take-wide activation protocol.
 
-use super::refresh::RefreshOutcome;
+use super::refresh::{RefreshCleanup, RefreshOutcome};
 use super::*;
 use crate::capture_clock::RESUME_SAVE_REFUSAL;
+
+/// Keep the unused native owner with the exact picture awaiting admission.
+/// Closing it can block for several frame periods. Run that close on the
+/// capture thread only after the shared verdict and outside the callback lock.
+pub(super) struct PendingResume {
+    pub(super) edge: (u64, u64, Instant),
+    pub(super) cleanup: Option<RefreshCleanup>,
+}
+
+impl PendingResume {
+    pub(super) fn finish(mut self, notes: &mut Vec<String>) {
+        if let Some(warning) = self.cleanup.take().and_then(|close| close()) {
+            notes.push(warning);
+        }
+    }
+}
+
+impl Drop for PendingResume {
+    fn drop(&mut self) {
+        // A terminal capture error can exit the service loop between polls.
+        if let Some(close) = self.cleanup.take() {
+            let _ = close();
+        }
+    }
+}
 
 pub(super) fn resume_refusal(cause: &str) -> String {
     if cause == RESUME_SAVE_REFUSAL {
@@ -20,17 +45,26 @@ pub(super) fn revoke_readiness(
     generation: u64,
     selected_window: bool,
 ) -> Result<()> {
+    let cause = if selected_window {
+        "The selected window closed while Resume was waiting for the other streams."
+    } else {
+        "The selected screen capture ended while Resume was waiting for the other streams."
+    };
+    refuse_readiness(cfg, stop, generation, cause)
+}
+
+pub(super) fn refuse_readiness(
+    cfg: &CaptureConfig,
+    stop: &Arc<AtomicBool>,
+    generation: u64,
+    cause: &str,
+) -> Result<()> {
     let clock = cfg
         .clock
         .as_ref()
         .ok_or_else(|| error("The screen Resume clock is missing."))?
         .clone()
         .with_resume_activation_stream(crate::RecordingStream::ScreenVideo);
-    let cause = if selected_window {
-        "The selected window closed while Resume was waiting for the other streams."
-    } else {
-        "The selected screen capture ended while Resume was waiting for the other streams."
-    };
     clock
         .report_resume_activation_failure(generation, Instant::now(), resume_refusal(cause))
         .or_else(|cause| {

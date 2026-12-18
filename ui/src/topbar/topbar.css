@@ -71,18 +71,19 @@
   cursor: text;
 }
 .tb-proj--btn:hover { background: var(--surface-2); border-color: var(--hairline-2); color: var(--ink); }
-.tb-proj--editing { display: inline-flex; align-items: center; }
-.tb-proj-input {
-  font: var(--fw-regular) var(--fs-sm) var(--mono);
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--cut);
-  border-radius: var(--radius-sm);
-  padding: 1px 5px;
-  margin: 0 1px;
-  width: 12ch;
+.tb-proj--editing {
+  display: inline-flex;
+  align-items: center;
+  width: 32ch;
+  gap: var(--space-1);
+  padding: var(--focus-width);
 }
-.tb-proj-input:focus { outline: none; border-color: var(--cut); } /* the cut border is the visible focus */
+/* The editable name and its suffix need more space than the truncated title. */
+@media (max-width: 1800px) {
+  .tb-brand:has(.tb-proj--editing) { min-width: 150px; }
+  .tb-wordmark:has(+ .tb-proj--editing) { display: none; }
+  .tb-proj--editing { margin-left: 0; }
+}
 
 /* Sequence context sits beside project identity. The trigger is the shared Button and stays compact; the
    list opens in the shared Popover, which places itself inside the window. Only layout is set here. */
@@ -159,7 +160,6 @@
 .tb-modes,
 .tb-sequences,
 .tb-nav,
-.tb-jobs,
 .tb-tools,
 .tb-render,
 .tb-export { flex: none; }
@@ -178,116 +178,18 @@
 /* The export-checks warning is the shared Dialog; only the risk list and the details below are set here. */
 .tb-pregate { width: min(560px, calc(100vw - var(--space-5))); }
 .tb-pregate-body { display: flex; flex-direction: column; gap: var(--space-2); }
-.tb-pregate-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-3); }
-.tb-pregate-risks {
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 7px;
-  list-style: none;
-}
-.tb-pregate-risks li {
-  display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
-  gap: var(--space-2);
-  align-items: start;
-  color: var(--ink-2);
-  font: var(--fw-medium) var(--fs-md) var(--sans);
-  line-height: 1.35;
-}
-.tb-pregate-risks b {
-  color: var(--ink);
-  font-weight: var(--fw-bold);
-}
-.tb-pregate-risks small {
-  display: block;
-  margin-top: var(--space-0_5);
-  color: var(--ink-2);
-  line-height: 1.35;
-}
-.tb-pregate-sev {
-  justify-self: start;
-  padding: 3px 6px;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-sm);
-  color: var(--ink-3);
-  background: var(--surface-2);
-  font: var(--fw-bold) var(--fs-xs) / var(--lh-none) var(--sans);
-}
-.tb-pregate-risks [data-severity="high"] .tb-pregate-sev {
-  color: var(--err);
-  border-color: color-mix(in srgb, var(--err) 45%, var(--hairline-2));
-  background: color-mix(in srgb, var(--err) 9%, transparent);
-}
-.tb-pregate-risks [data-severity="med"] .tb-pregate-sev {
-  color: var(--amber);
-  border-color: color-mix(in srgb, var(--amber) 45%, var(--hairline-2));
-  background: color-mix(in srgb, var(--amber) 10%, transparent);
-}
-.tb-pregate-details {
-  border-top: 1px solid var(--hairline);
-  padding-top: var(--space-2);
-  color: var(--ink-3);
-  font: var(--fs-micro) var(--mono);
-}
-.tb-pregate-details summary {
-  cursor: pointer;
-  color: var(--ink-2);
-  font: var(--fw-bold) var(--fs-xs) / var(--lh-none) var(--sans);
-}
-.tb-pregate-details dl {
-  margin: 8px 0 0;
-  display: grid;
-  gap: var(--space-1);
-}
-.tb-pregate-details div {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-}
-.tb-pregate-details dt,
-.tb-pregate-details dd {
-  margin: 0;
-}
-.tb-pregate-detail-list {
-  margin: 0;
-  padding-left: var(--space-4);
-}
-.tb-pregate-detail-list li + li {
-  margin-top: var(--space-1);
-}
+.tb-pregate-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-3); }
+.tb-pregate-title { white-space: normal; overflow-wrap: anywhere; font: var(--type-control-strong); }
+.tb-pregate-guidance { overflow-wrap: anywhere; color: var(--ink-2); font: var(--type-caption); }
 
-/* --- jobs chip --------------------------------------------------------------- */
+/* Only constrain the slot. The badge truncates long download messages and keeps the full progress in its hint. */
 .tb-jobs {
   display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 3px 10px;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-pill);
-  font: var(--fs-micro) var(--mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-4);
-  /* The chip may be narrower than its words (a download adds the tool's own progress line): it gives way after the
-     video-tools note and ends its words with an ellipsis, so it never paints over a neighbour. The words are the tooltip. */
   flex: 0 1 auto;
   min-width: 0;
   max-width: calc(var(--space-7) * 6);
 }
-.tb-jobs-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tb-jobs--active { color: var(--ink-2); }
-.tb-jobs-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-round);
-  background: var(--ink-4);
-  flex: none;
-}
-.tb-jobs--active .tb-jobs-dot {
-  background: var(--orange); /* family semantics: orange = running */
-  animation: tb-pulse var(--pulse-duration) ease-in-out infinite;
-}
-@keyframes tb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } } /* ds-allow: opacity a pulse animation of the running-jobs dot, not a dimmed state */
+
 /* count badge inside a topbar button (open review comments) */
 .tb-badge {
   font-family: var(--mono);
@@ -309,16 +211,6 @@
 
 /* --- render zone: primary button + an attached ▾ options popover ------------- */
 .tb-render { position: relative; display: flex; align-items: center; }
-.tb-render-menu {
-  width: min(360px, calc(100vw - 24px));
-  min-width: 212px;
-  max-width: calc(100vw - 24px);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: 10px;
-  white-space: normal;
-}
 .tb-render-field {
   display: flex;
   align-items: center;
@@ -383,11 +275,8 @@
 }
 
 /* Shared-component places: the popovers hold the options and the export list; the buttons keep the shared look. */
-.tb-render-menu-body, .tb-export-body { display: flex; flex-direction: column; gap: var(--space-2); white-space: normal; }
-.tb-menu .ds-pop__body, .tb-render-menu .ds-pop__body { max-height: calc(100vh - var(--space-7)); overflow-y: auto; overscroll-behavior: contain; }
+.tb-render-menu-body, .tb-export-body { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-1); white-space: normal; overscroll-behavior: contain; }
 .tb-export-option { justify-content: flex-start; text-align: left; min-width: 0; width: 100%; }
-.tb-menu { width: min(440px, calc(100vw - var(--space-5))); }
-.tb-render-menu { width: min(400px, calc(100vw - var(--space-5))); }
 .tb-comments { position: relative; display: inline-flex; }
 .tb-comments .tb-badge { position: absolute; top: calc(var(--space-0_5) * -1); right: calc(var(--space-0_5) * -1); }
 .tb-render-go { border-top-right-radius: 0; border-bottom-right-radius: 0; }
@@ -397,18 +286,18 @@
 [data-cut-setup-dot="degraded"] { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
 [data-cut-setup-dot="missing"] { background: var(--err); box-shadow: 0 0 6px var(--err); }
 
-/* Video-tools note: ONE line that never lies over a neighbour. The slot is the note's room: it asks for 400 px
-   (space-7 x 8 + space-4), gives way to the brand and the tools when the bar is tight, and never goes under 120 px
+/* Video-tools note: ONE line that never lies over a neighbour. The slot is the note's room: it asks for 432 px
+   (space-7 x 9), gives way to the brand and the tools when the bar is tight, and never goes under 120 px
    (icon, words cut with an ellipsis, the More menu). The note then shows what fits in the room it really got
    (container width of the slot), not the window width:
-     under 300 px  the words and the More menu (Install, Guide, Re-check)
-     300 to 399    the words, Install, the More menu
-     400 or more   the words, Install, Guide, Re-check
-   Widths: icon 20 + padding 28 + gaps 8 each; the words 120; Install 56; More 28; Guide 50; Re-check 70. A browser
+     under 300 px  the words and the More menu (Settings, Guide, Check again)
+     300 to 431    the words, Settings, the More menu
+     432 or more   the words, Settings, Guide, Check again
+   Widths: icon 20 + padding 28 + gaps 8 each; the words 100; Settings 80; More 28; Guide 50; Check again 100. A browser
    without container queries keeps the first, the narrowest form. At 1279 px and below the bar has two rows and the
    words are never cut: the narrowest form is kept there too. */
 .tb-ffmpeg-slot {
-  flex: 0 1 calc(var(--space-7) * 8 + var(--space-4));
+  flex: 0 1 calc(var(--space-7) * 9);
   min-width: calc(var(--space-7) * 2 + var(--space-5));
   display: flex;
   container: tb-ffmpeg / inline-size;
@@ -420,7 +309,7 @@
 @container tb-ffmpeg (min-width: 300px) {
   .tb-ffmpeg-install { display: inline-flex; }
 }
-@container tb-ffmpeg (min-width: 400px) {
+@container tb-ffmpeg (min-width: 432px) {
   .tb-ffmpeg-inline { display: inline-flex; }
   .tb-ffmpeg-overflow { display: none; }
 }
@@ -470,6 +359,7 @@
   }
   .tb-spacer { flex-basis: 100%; height: 0; }
   .tb-brand { flex: 0 1 180px; min-width: 150px; max-width: 220px; }
+  .tb-brand:has(.tb-proj--editing) { flex-basis: 220px; }
 }
 
 /* Recording Studio keeps the shared Edit | Record switch and global utilities;

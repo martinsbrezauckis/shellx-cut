@@ -44,7 +44,7 @@ export function SwapBox({ replacement, children, className, ref, style, ...rest 
       ref={merged}
       className={cx('ds-swap', className)}
       data-ds-swap={replaced ? 'replaced' : 'content'}
-      // data-driven geometry: the height the controls had (ds-allow: inline size, measured at run time)
+      // Keep the measured height of the controls while showing the replacement.
       style={replaced && kept.current > 0 ? { ...style, minHeight: kept.current } : style}
     >
       {replaced ? replacement : children}

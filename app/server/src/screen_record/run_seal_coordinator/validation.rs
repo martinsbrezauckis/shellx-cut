@@ -108,7 +108,7 @@ impl<J: RecordingSessionJournalSink> RunSealCoordinator<J> {
                 "legacy projection contains input events although InputEvents was not selected",
             ));
         }
-        // ARCH-TIME-01: Settings.fps is the legacy f32 renderer timebase.
+        // Settings.fps is the legacy f32 renderer timebase.
         // It cannot validate a fractional immutable request; optional
         // CaptureCadence@1 remains journal metadata and this private future
         // seam still does not create an executable pause/resume path.

@@ -1,6 +1,6 @@
 import type { AvailabilityRule } from './types'
 
-// Owned by the Record/Settings lane. These are build facts, NOT device readiness.
+// Record and Settings use build capabilities here. Device readiness is checked separately.
 export const recordSettingsRules: readonly AvailabilityRule[] = [
   { id: 'record.pause', family: 'system', sentence: 'Pause and resume are not available on this system.', absent: f => f.pause === false },
   { id: 'record.camera', family: 'system', sentence: 'Camera recording is not available on this system.', absent: f => f.camera === false },

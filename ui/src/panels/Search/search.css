@@ -78,9 +78,6 @@
 .mi-coverage__list dt { color: var(--ink-2); }
 .mi-coverage__list dd { margin: 0; font-variant-numeric: tabular-nums; }
 
-.mi-message { margin: 0; color: var(--ink-2); font: var(--type-caption); }
-.mi-message--error { color: var(--err); }
-
 .mi-results { display: flex; flex-direction: column; gap: var(--space-2); }
 .mi-results__header {
   display: flex;
@@ -120,9 +117,7 @@
 .mi-hit__body { min-width: 0; }
 .mi-hit__identity { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
 .mi-hit__identity strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--type-ui-strong); }
-.mi-hit__time { flex: none; padding: 0; border: 0; background: transparent; color: var(--ink-3); font: var(--type-mono-micro); font-variant-numeric: tabular-nums; cursor: pointer; }
-.mi-hit__time:hover:not(:disabled), .mi-hit__time:focus-visible { color: var(--ink); text-decoration: underline; }
-.mi-hit__time:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
+.mi-hit__time { flex: none; }
 .mi-hit__body p {
   display: -webkit-box;
   margin: var(--space-1) 0 var(--space-1);

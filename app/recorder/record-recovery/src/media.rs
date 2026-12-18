@@ -12,6 +12,8 @@ use serde::Deserialize;
 use crate::color::stream_color;
 use crate::{ManifestError, MediaFacts};
 
+pub(crate) mod macos;
+
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_PROBE_BYTES: u64 = 1024 * 1024;
 
@@ -40,7 +42,7 @@ struct ProbeStream {
 /// decoded frames in that same pass. (Counting with `ffprobe -count_frames`
 /// was a second, single-threaded full decode: 3.6 s of the 5.3 s that a 15 s
 /// 1080p Windows checkpoint took to verify, while the recording waited.)
-/// Every helper uses CUT-JOB-02's owned tree and concurrently capped drains, so
+/// Every helper owns its process tree and drains capped output concurrently, so
 /// verbose output cannot hold pipes open or outlive this recovery operation.
 pub fn verify_media(ffmpeg: &str, ffprobe: &str, path: &Path) -> Result<MediaFacts, ManifestError> {
     verify_checkpoint_media(ffmpeg, ffprobe, path)?.ok_or_else(|| {

@@ -118,6 +118,7 @@ pub(crate) struct EncFlags {
     pub(crate) fps: u32,
     pub(crate) path: String,
     pub(crate) crop: Option<NativePixelCrop>,
+    pub(crate) stage: Option<record_recovery::SharedPrivateStaging>,
     pub(crate) readiness: Option<CaptureReadiness>,
     pub(crate) source_lifecycle: Option<CaptureSourceLifecycle>,
     pub(crate) stop: Arc<AtomicBool>,
@@ -176,6 +177,7 @@ impl GraphicsCaptureApiHandler for Handler {
             flags.fps,
             std::path::Path::new(&flags.path),
             flags.timed_clock,
+            flags.stage,
         )?;
         Ok(Self {
             pause_gate: flags.pause_gate,
@@ -218,9 +220,18 @@ impl GraphicsCaptureApiHandler for Handler {
             return Ok(());
         }
         if let Some(encoder) = self.encoder.as_mut() {
-            // FX-01: until the owner admits this Resume, the first picture is
+            // Until the owner admits this Resume, the first picture is
             // held in memory and the encoder receives nothing.
-            encoder.set_holding(self.resume_activation_pending.load(Ordering::Acquire));
+            let pending = self.resume_activation_pending.load(Ordering::Acquire);
+            encoder.set_holding(pending);
+            let resume_origin = if pending {
+                let Some(origin) = encoder.timed_origin() else {
+                    return Ok(());
+                };
+                Some(origin)
+            } else {
+                None
+            };
             let sample = if self.timing.is_some() || self.first_frame.is_some() {
                 Some(
                     frame
@@ -244,6 +255,7 @@ impl GraphicsCaptureApiHandler for Handler {
                 self.pause_gate.as_ref(),
                 self.first_frame.is_some(),
                 native,
+                resume_origin,
                 || -> std::result::Result<bool, Self::Error> {
                     if self.window_capture || self.fit_to_recording {
                         window_fit = encoder.send_fitted_frame(frame, self.crop)?;

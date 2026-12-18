@@ -247,7 +247,10 @@ export function planTimelineAssetDrop(opts: {
   alt?: boolean
 }): PlacementPlan | null {
   const kind = opts.kind === 'audio' ? 'audio' : opts.kind === 'image' ? 'image' : 'video'
-  if (opts.target?.locked) return null
+  const target = opts.target
+  // Only empty space may use the default lane. An explicit, incompatible
+  // destination must never turn into an overwrite on another track.
+  if (target && (target.locked || target.kind !== (kind === 'audio' ? 'audio' : 'video'))) return null
   const base: PlacementPlan = {
     asset: opts.asset,
     kind,
@@ -257,38 +260,17 @@ export function planTimelineAssetDrop(opts: {
     rationale: `drop ${opts.asset} into the base timeline at ${fmtS(opts.at_ms)}s`,
   }
   if (kind === 'image' && opts.duration_ms) base.duration_ms = opts.duration_ms
-
-  const target = opts.target
-  if (target) {
-    if (kind !== 'audio' && target.kind === 'video') {
-      if (target.kindIndex === 0) return { ...base, videoTrack: target.id }
-      const plan: PlacementPlan = {
-        asset: opts.asset,
-        kind,
-        at_ms: opts.at_ms,
-        ripple: base.ripple,
-        ...(base.placement ? { placement: base.placement } : {}),
-        videoTrack: target.id,
-        ...(target.kindIndex > 0 ? { newAudioTrack: kind === 'video' && opts.hasAudio } : {}),
-        rationale: `place ${opts.asset} on overlay track ${target.id} at ${fmtS(opts.at_ms)}s`,
-      }
-      if (kind === 'image' && opts.duration_ms) plan.duration_ms = opts.duration_ms
-      return plan
-    }
-    if (kind === 'audio' && target.kind === 'audio') {
-      return {
-        asset: opts.asset,
-        kind,
-        at_ms: opts.at_ms,
-        ripple: base.ripple,
-        ...(base.placement ? { placement: base.placement } : {}),
-        audioTrack: target.id,
-        rationale: `place ${opts.asset} on audio track ${target.id} at ${fmtS(opts.at_ms)}s`,
-      }
-    }
+  if (!target) return base
+  if (target.kind === 'audio') {
+    return { ...base, audioTrack: target.id, rationale: `place ${opts.asset} on audio track ${target.id} at ${fmtS(opts.at_ms)}s` }
   }
-
-  return base
+  if (target.kindIndex === 0) return { ...base, videoTrack: target.id }
+  return {
+    ...base,
+    videoTrack: target.id,
+    newAudioTrack: kind === 'video' && opts.hasAudio,
+    rationale: `place ${opts.asset} on overlay track ${target.id} at ${fmtS(opts.at_ms)}s`,
+  }
 }
 
 /**

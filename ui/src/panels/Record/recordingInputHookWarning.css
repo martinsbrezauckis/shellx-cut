@@ -5,5 +5,3 @@
 }
 /* Light theme: the fixed light ink takes the theme's text token. */
 [data-theme="light"] .rec-input-warning { color: var(--amber); }
-/* The recording status band above the editor is dark in both themes: there the warning keeps its light ink. */
-[data-theme="light"] .app__recording-session .rec-input-warning { color: var(--amber); }

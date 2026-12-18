@@ -263,7 +263,7 @@ fn frames_spec(
     spec
 }
 
-/// Round 3/4 (B): the 100,000-frame cap (`MAX_OVERLAY_FRAMES` in render.rs) and
+/// The 100,000-frame cap (`MAX_OVERLAY_FRAMES` in render.rs) and
 /// the shaping budget refuse before any frame is drawn or temporary file is opened,
 /// while the raw-frame byte budget is removed.
 #[test]
@@ -317,7 +317,7 @@ fn title_encode_enforces_frame_count_and_shaping_budget_without_raw_byte_cap() {
     assert!(PreparedTitle::new_with_limits(&ordinary, &TitleLimits::LEGACY_REMAKE).is_ok());
 }
 
-/// Round 4 (A, B, C): raw-frame byte budget is removed while shaping and layer
+/// Raw-frame byte budget is removed while shaping and layer
 /// limits still admit realistic long titles and kinetic captions.
 #[test]
 fn round4_long_titles_and_kinetic_captions_prepare_without_raw_byte_refusal() {

@@ -15,7 +15,7 @@ pub(crate) struct AdapterRuntime {
     pub(crate) native_context: bool,
 }
 
-/// Resolve an adapter under the supplied Runner context when one is present.
+/// Resolve an adapter under a prepared context when one is present.
 ///
 /// `ordinary_adapter` is deliberately lazy: an admitted context must not even
 /// inspect adapter overrides, the current directory, or their ancestor probes.
@@ -110,7 +110,7 @@ fn ordinary_configured_adapter_python() -> Option<PathBuf> {
     adapter_python_for_platform(
         explicit,
         managed,
-        find_python_on_path(),
+        find_python_on_path,
         cfg!(target_os = "macos"),
     )
 }
@@ -118,7 +118,7 @@ fn ordinary_configured_adapter_python() -> Option<PathBuf> {
 pub(super) fn adapter_python_for_platform(
     explicit: Option<PathBuf>,
     managed: Option<PathBuf>,
-    path_python: Option<PathBuf>,
+    probe_path: impl FnOnce() -> Option<PathBuf>,
     is_macos: bool,
 ) -> Option<PathBuf> {
     if explicit.is_some() {
@@ -130,7 +130,7 @@ pub(super) fn adapter_python_for_platform(
     if is_macos {
         return None;
     }
-    path_python
+    probe_path()
 }
 
 pub(super) fn find_python_on_path() -> Option<PathBuf> {

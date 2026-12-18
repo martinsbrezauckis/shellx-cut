@@ -29,7 +29,7 @@ pub(super) fn publish(
     let pause_command = control
         .command()
         .filter(|command| command.kind == StreamBoundaryKind::Pause);
-    publish_part(request, owner, control, cursor, pause_command).map_err(|error| {
+    publish_part(request, owner, Some(control), cursor, pause_command).map_err(|error| {
         if pause_command.is_some() {
             cap_err(
                 "save paused screen",
@@ -41,23 +41,33 @@ pub(super) fn publish(
     })
 }
 
+pub(super) fn publish_rolling(
+    request: Sealed<'_>,
+    owner: &mut Checkpoints,
+    cursor: &mut Option<PipewireCursorCapture>,
+) -> Result<u64> {
+    publish_part(request, owner, None, cursor, None)
+}
+
 fn publish_part(
     request: Sealed<'_>,
     owner: &mut Checkpoints,
-    control: &WaylandPause,
+    control: Option<&WaylandPause>,
     cursor: &mut Option<PipewireCursorCapture>,
     pause_command: Option<super::pause::Command>,
 ) -> Result<u64> {
     let mut captured = request
         .result
         .map_err(|error| cap_err("capture screen", error))?;
-    let ended_ms = control.sealed_end_ms(
-        request.origin,
-        captured.capture_end_ms,
-        request
-            .limit_ms
-            .saturating_add(owner.pause_spans().total_paused_ms()),
-    );
+    let ended_ms = control.map_or(captured.capture_end_ms, |control| {
+        control.sealed_end_ms(
+            request.origin,
+            captured.capture_end_ms,
+            request
+                .limit_ms
+                .saturating_add(owner.pause_spans().total_paused_ms()),
+        )
+    });
     captured.capture_end_ms = ended_ms;
     if let Some(last) = captured.segments.last_mut() {
         last.end_ms = ended_ms;
@@ -109,7 +119,7 @@ fn publish_part(
         }
     }
 
-    if let Some(command) = pause_command {
+    if let (Some(control), Some(command)) = (control, pause_command) {
         control.seal_pause(command.generation);
     }
     Ok(ended_ms)

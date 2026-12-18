@@ -110,7 +110,7 @@ import { useTimelineAssetDrop } from './useTimelineAssetDrop'
 import { useTimelineZoomCommand } from './useTimelineZoomCommand'
 import { resolveClipPointerDownIntent } from './TimelineSurfaceMenuModel'
 import { sourceTrimAtTimelinePosition } from './rippleTrim'
-import { mediaBasename } from '../../lib/mediaPath'
+import { isGenerationPlaceholder, mediaBasename } from '../../lib/mediaPath'
 import { createTimelineChatTarget } from '../../lib/chatTimelineTarget'
 import { baseVideoTrackId } from '../../lib/layerStack'
 import { SENTENCES, clipPhraseById, couldNotBe, ruleSentence } from './timelineSentences'
@@ -275,15 +275,15 @@ export default function Timeline(props: TimelineProps) {
   const filmstrips = useMemo(() => {
     const m = new Map<string, { url: string; assetDurMs: number }>()
     for (const [id, a] of Object.entries(project?.assets ?? {})) {
-      // Any asset with a strip: video (sliced by duration) OR image (a single
-      // thumbnail tiled; assetDurMs unused → 0). durMs guards only video slicing.
-      const stripUrl = a.filmstrip ? scopeMediaUrl(`/${a.filmstrip}`) : ''
+      // Video strips are sliced by duration. Still images tile a single thumbnail.
+      if (!a.filmstrip || isGenerationPlaceholder(a.path)) continue
+      const stripUrl = scopeMediaUrl(`/${a.filmstrip}`)
       if (stripUrl) m.set(id, { url: stripUrl, assetDurMs: (a.probe as { duration_ms?: number } | undefined)?.duration_ms ?? 0 })
     }
     return m
   }, [project])
   const assetLabels = useMemo(() => new Map(
-    Object.entries(project?.assets ?? {}).map(([id, asset]) => [id, mediaBasename(asset.path)]),
+    Object.entries(project?.assets ?? {}).map(([id, asset]) => [id, isGenerationPlaceholder(asset.path) ? 'Pending media' : mediaBasename(asset.path)]),
   ), [project])
   const laidTracks = useMemo(() => {
     const offsets = new Map<string, NonNullable<LaidItem['syncOffsets']>>()
@@ -430,7 +430,7 @@ export default function Timeline(props: TimelineProps) {
     const c = cfg.current
     return resolveSnap(atMs, durationMs, snapCandidates(c.allItems, c.markers, c.playheadMs, new Set()), c.zoom, shift || !c.snapEnabled).ms
   }, [])
-  useTimelineAssetDrop({ project, scrollRef, clientXToMs, clientYToRow, snapAsset, setAssetDnd })
+  useTimelineAssetDrop({ project, scrollRef, clientXToMs, clientYToRow, snapAsset, setAssetDnd, setHud })
 
   // --- zoom with anchor identity (timeline behavior contract) ----------------------------
   const pendingAnchor = useRef<{ anchorMs: number; viewportOffset: number } | null>(null)
@@ -1127,8 +1127,7 @@ export default function Timeline(props: TimelineProps) {
   // Marker triangle mousedown: start a marker-drag gesture so the
   // user can reposition it on the ruler → edit.move_marker (id preserved).
   // stopPropagation keeps the ruler scrub from also firing. A pure click (no
-  // drag past 5px) is a no-op here — selecting/relabeling markers is a future
-  // affordance; the engine has no select verb, only move/add/remove.
+  // drag past 5px) is a no-op. Right-click or keyboard opens the menu.
   const onMarkerDown = useCallback((e: React.MouseEvent, m: Marker) => {
     e.stopPropagation()
     e.preventDefault()
@@ -1608,6 +1607,7 @@ export default function Timeline(props: TimelineProps) {
             comments={project?.comments ?? []}
             project={project}
             markerGhost={markerGhost}
+            markerMenuId={markerMenu?.id}
             onRulerRangeDown={onRulerRangeDown}
             onMarkerDown={onMarkerDown}
             onMarkerContextMenu={onMarkerContextMenu}

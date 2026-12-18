@@ -2,7 +2,7 @@
 // step a key or a drag makes, and what Enter or blur does with the text. No React,
 // no DOM (ds-inputs-number-model.test.ts runs it in Node).
 //
-// Decisions (HANDOFF.md):
+// Input behavior:
 // - A decimal comma is read as a point (a Latvian keyboard types "0,5").
 // - Text that is not a finished number ("", "-", ".", "1e") is not an edit: on Enter or
 //   blur the field goes back to the last committed value and nothing is committed

@@ -1,6 +1,7 @@
 use super::*;
 use crate::video_encoder::WriterCodec;
 use crate::windows_wgc_encoder_profile::{input_descriptor, output_profile};
+use std::time::Duration;
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_TEXTURE2D_DESC};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
@@ -225,7 +226,7 @@ fn recorded_part_is_hevc_or_h264_and_decodes_at_common_sizes() -> Result<(), Err
         }
         encoder.finish_after_control_stop(Instant::now())?;
         let media = record_recovery::verify_media(&ffmpeg, &ffprobe, &path)?;
-        println!("{width}x{height}@{fps}: {media:?}");
+        eprintln!("{width}x{height}@{fps}: {media:?}");
         assert_eq!(media.codec_name.as_deref(), Some(expected.as_str()));
         assert_eq!((media.width, media.height), (Some(width), Some(height)));
         // Sleeps overshoot on a loaded PC, so only the lower bound is tight.
@@ -321,7 +322,7 @@ fn a_recorded_part_read_by_its_own_tags_keeps_its_colors() -> Result<(), Error> 
             let got = &decoded.stdout[..3];
             let line =
                 format!("{codec:?} {width}x{height} {matrix}: wrote {color:?}, read {got:?}");
-            println!("{line}");
+            eprintln!("{line}");
             if got.iter().zip(color).any(|(g, w)| g.abs_diff(w) > 8) {
                 wrong.push(line);
             }
@@ -331,7 +332,7 @@ fn a_recorded_part_read_by_its_own_tags_keeps_its_colors() -> Result<(), Error> 
     Ok(())
 }
 
-// FX-01: the first picture of a Resume is held in memory. The encoder, and so
+// The first picture of a Resume is held in memory. The encoder, and so
 // the private output, receives nothing until the owner releases it.
 #[test]
 #[ignore = "requires Windows D3D/MF; run in native gate"]
@@ -389,7 +390,7 @@ fn a_released_first_picture_is_kept_in_the_private_output() -> Result<(), Error>
     Ok(())
 }
 
-// FX-01 (Windows): a WGC callback that arrives after Stop won the Resume, while
+// A WGC callback that arrives after Stop won the Resume, while
 // the take-back is still stalled. The activation closure has already cleared the
 // pending flag, so the callback runs with `holding == false`. Nothing may reach
 // the encoder or be held for it.
@@ -413,3 +414,74 @@ fn a_callback_after_the_stop_verdict_offers_nothing_to_the_encoder() -> Result<(
     assert_eq!(encoder.finish_after_control_stop(Instant::now())?, None);
     Ok(())
 }
+
+fn encoder_with_fake_worker_and_stage(
+    worker: std::thread::JoinHandle<windows::core::Result<()>>,
+    offered_samples: u64,
+    stage: Option<record_recovery::SharedPrivateStaging>,
+    reaper_observer: Option<std::sync::mpsc::Sender<close::ReaperOutcome>>,
+) -> Result<(WgcVideoEncoder, Arc<crate::video_encoder::SourceFeed>), Error> {
+    crate::windows_runtime::pin_process_mta()?;
+    let (sender, _receiver) = crate::windows_wgc_sample_queue::sample_queue::<Sample>(640, 480)?;
+    let descriptor = input_descriptor(640, 480, 30)?;
+    let media_source = windows::Media::Core::MediaStreamSource::CreateFromDescriptor(&descriptor)?;
+    let feed = Arc::new(crate::video_encoder::SourceFeed::default());
+    feed.arm();
+    let encoder = WgcVideoEncoder {
+        sender: Some(sender),
+        worker: Some(close::Worker {
+            handle: worker,
+            reaper: close::Reaper::start()?,
+        }),
+        source: Some(crate::windows_wgc_encoder_setup::SampleSource {
+            source: media_source,
+            handlers: None,
+            feed: feed.clone(),
+        }),
+        scheduling_failure: Arc::new(Mutex::new(None)),
+        stage,
+        reaper_observer,
+        clock: crate::windows_wgc_sample_clock::WgcSampleClock::default(),
+        timed_origin: None,
+        last_accepted: None,
+        terminal_sample_duration: 10_000_000 / 30,
+        width: 640,
+        height: 480,
+        window_fitter: None,
+        offered_samples,
+        codec: WriterCodec::H264,
+        holding: false,
+        held: None,
+        refused: false,
+    };
+    Ok((encoder, feed))
+}
+
+fn reaper_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    super::reaper_registry::test_lock()
+}
+
+fn run_wgc_reaper_test_in_child(test_name: &str) -> bool {
+    const CHILD: &str = "SHELLX_CUT_WGC_REAPER_TEST_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(test_name) {
+        return false;
+    }
+    let output = std::process::Command::new(
+        std::env::current_exe().expect("resolve record-capture test executable"),
+    )
+    .args(["--exact", test_name, "--nocapture"])
+    .env(CHILD, test_name)
+    .output()
+    .expect("start isolated WGC reaper test");
+    assert!(
+        output.status.success(),
+        "isolated {test_name} failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
+// Keep the exact tests:: names used to launch isolated reaper cases.
+include!("windows_wgc_encoder/worker_tests.rs");
+include!("windows_wgc_encoder/recovery_tests.rs");

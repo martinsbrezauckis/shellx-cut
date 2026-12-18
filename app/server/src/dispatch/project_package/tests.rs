@@ -2477,11 +2477,11 @@ mod tests {
         .await;
         assert!(plan_reply.ok, "{:?}", plan_reply.error);
         let plan = plan_reply.result.unwrap();
-
+        // Allow real staging I/O to finish before the held project lock trips the watchdog.
         let (watchdog_hook, stall_tx) = transition_gate::PackageWatchdogTestHook::with_timeouts(
             "cancel-lock-wait",
-            Duration::from_secs(1),
-            Duration::from_secs(10),
+            PACKAGE_INACTIVITY_TIMEOUT,
+            PACKAGE_MAX_TIMEOUT,
         )
         .with_stall();
         let stalled_started = watchdog_hook.stalled_started.clone();
@@ -2603,11 +2603,11 @@ mod tests {
         .await;
         assert!(plan_reply.ok, "{:?}", plan_reply.error);
         let plan = plan_reply.result.unwrap();
-
+        // Allow real staging I/O to finish before the held project lock trips the watchdog.
         let (watchdog_hook, stall_tx) = transition_gate::PackageWatchdogTestHook::with_timeouts(
             "cancel-file-lock-wait",
-            Duration::from_secs(1),
-            Duration::from_secs(10),
+            PACKAGE_INACTIVITY_TIMEOUT,
+            PACKAGE_MAX_TIMEOUT,
         )
         .with_stall();
         let stalled_started = watchdog_hook.stalled_started.clone();
@@ -2671,7 +2671,7 @@ mod tests {
 mod sendable_package_tests {
     use super::*;
     use crate::dispatch::dispatch;
-
+    include!("overlay_tests.rs");
     #[tokio::test]
     async fn coordinator_rule_project_media_requires_a_local_choice() {
         let root = tempfile::tempdir().unwrap();

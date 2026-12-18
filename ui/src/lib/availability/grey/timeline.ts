@@ -1,26 +1,20 @@
 import type { GreyRule } from '../types'
 
-// Greying rules of WP12 Timeline. Owned by that package lane; ids start with
-// 'timeline.'. A condition another package also has belongs in common.ts.
-// Read the greying contract (GREYING.md) before adding one: most conditions
-// need no rule (the control simply works, the place offers its starting
-// action, or a group sentence covers it).
-//
-// Three lanes (wp12a, wp12b, wp12c) write into this one file: each lane keeps
-// its rules under its own heading so the merge is a plain append. Ids and
-// sentences are unique across the lanes.
+// Rules for Timeline use the `timeline.` prefix.
+// Rules shared with other screens live in common.ts.
+// Keep IDs and sentences unique across all timeline controls.
 export const timelineGreyRules: readonly GreyRule[] = [
-  // wp12a: toolbar, track headers, voiceover
+  // Toolbar, track headers, voiceover
   { id: 'timeline.zoom-out-limit', state: 'not-now', sentence: 'The whole timeline is already in view.' },
   { id: 'timeline.zoom-in-limit', state: 'not-now', sentence: 'The timeline is already fully zoomed in.' },
-  { id: 'timeline.no-video', state: 'not-now', sentence: 'Import a video first.', next: { label: 'Import media', verb: 'media.import' } },
+  { id: 'timeline.no-video', state: 'not-now', sentence: 'Add a video clip to the timeline.', next: { label: 'Open Assets', surface: 'assets' } },
   { id: 'timeline.voiceover-locked', state: 'not-now', sentence: 'Unlock this audio track to record voiceover.', next: { label: 'Unlock track', verb: 'edit.track_lock' } },
   { id: 'timeline.voiceover-mic-missing', state: 'not-now', sentence: 'Choose an available microphone first.' },
   { id: 'timeline.voiceover-mic-blocked', state: 'not-now', sentence: 'Fix the microphone problem first.' },
   { id: 'timeline.voiceover-checking', state: 'busy', sentence: 'Wait for the microphone check to finish.' },
   { id: 'timeline.voiceover-active', state: 'busy', sentence: 'Stop or cancel the current voiceover first.' },
   { id: 'timeline.voiceover-finishing', state: 'busy', sentence: 'Wait for the voiceover to finish.' },
-  // wp12c: context menus, popovers, dialogs of the timeline.
+  // Context menus, popovers, dialogs of the timeline.
   { id: 'timeline.click-outside-clip', state: 'not-now', sentence: 'Right-click inside the clip to choose the point.' },
   { id: 'timeline.clipboard-empty', state: 'not-now', sentence: 'Copy or cut a clip first.' },
   { id: 'timeline.copy-needs-video-track', state: 'not-now', sentence: 'A video clip needs a video track.' },

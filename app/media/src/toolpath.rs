@@ -39,14 +39,12 @@
 //!   project. When no rung finds it, resolution returns the absolute place the
 //!   download would install it (program_path::not_installed); starting that
 //!   fails as "not found" and the engine's existing "not installed" refusal
-//!   follows. `doctor()` lets callers report the resolved path
-//!   (or "not found") up-front — the desktop bootstrap state and the
-//!   `tools.doctor` verb use it so a cold notebook is told EXACTLY what is
-//!   missing and how to fix it, never a silent failure.
+//!   follows. The server's `system.doctor` uses these resolved paths to
+//!   probe the tools and report any missing prerequisites for first run.
 //!
 //! Dependencies: std only. Callers: ffmpeg.rs (ffmpeg_bin/ffprobe_bin delegate
 //! here), cut-perception sidecar (python + ffmpeg-dir env injection), cutd
-//! `tools.doctor` verb, the desktop shell (sets the env overrides on the
+//! `system.doctor` verb, the desktop shell (sets the env overrides on the
 //! spawned engine).
 
 use std::ffi::OsString;
@@ -307,18 +305,25 @@ fn resolve_tool(stem: &str, explicit_env: &str) -> OsString {
 /// Auto never disturbs a software-only machine (it only switches UP to a hardware
 /// build) and neither auto nor a manual choice overrides the env.
 pub fn ffmpeg() -> OsString {
-    choose_ffmpeg().0
+    choose_ffmpeg_using(|| {
+        // Only the path is needed here. A selection report still probes the
+        // build so its hardware claim is backed by an actual encode.
+        selection::selection_candidates()
+            .sole_ladder
+            .clone()
+            .map(|path| (path, selection::Step::SearchOrder))
+            .or_else(selection::auto_best_ffmpeg)
+    })
+    .0
 }
 
-/// The one choice behind [`ffmpeg`] and [`ffmpeg_selection`], with the step
-/// that decided it, so the doctor's "why" can never disagree with the build
-/// actually used.
+/// Full selection, including the hardware verdict for [`ffmpeg_selection`].
 fn choose_ffmpeg() -> (OsString, selection::Step) {
-    choose_ffmpeg_using(auto_best_ffmpeg)
+    choose_ffmpeg_using(selection::auto_best_ffmpeg)
 }
 
 pub(in crate::toolpath) fn choose_ffmpeg_using(
-    auto_pick: impl FnOnce() -> Option<OsString>,
+    auto_pick: impl FnOnce() -> Option<(OsString, selection::Step)>,
 ) -> (OsString, selection::Step) {
     use selection::Step;
     let has_env = std::env::var_os(ENV_FFMPEG).is_some_and(|p| !p.is_empty());
@@ -332,7 +337,7 @@ pub(in crate::toolpath) fn choose_ffmpeg_using(
     // 3. auto best-hardware.
     if auto_enabled() {
         if let Some(best) = auto_pick() {
-            return (best, Step::AutomaticHardware);
+            return best;
         }
     }
     (resolve_tool("ffmpeg", ENV_FFMPEG), Step::SearchOrder)
@@ -341,23 +346,6 @@ pub(in crate::toolpath) fn choose_ffmpeg_using(
 /// True when the automatic pick is on for this engine ([`automatic_pick`]).
 fn auto_enabled() -> bool {
     automatic_pick().is_on()
-}
-
-/// The best HARDWARE-capable installed ffmpeg, or None when no installed ffmpeg
-/// has hardware acceleration (then we stay on the deterministic ladder — software
-/// renders are unchanged). Probed ONCE and cached for the process lifetime.
-///
-/// Recursion-safe: `ffmpeg_candidates()` resolves via the LADDER (not this
-/// auto-aware path) and `probe_ffmpeg_caps` runs each binary by EXPLICIT path
-/// (never `ffmpeg()`), so initialising this cache cannot re-enter `ffmpeg()`.
-fn auto_best_ffmpeg() -> Option<OsString> {
-    static BEST: ToolCache<Option<OsString>> = ToolCache::new();
-    BEST.get_or_init(|| {
-        let best = crate::hwencode::best_ffmpeg(all_candidate_caps())?;
-        // Only auto-switch to a HARDWARE-capable build; software-only stays on the
-        // ladder default so deterministic software renders never silently change.
-        best.hw.any().then(|| OsString::from(best.path.clone()))
-    })
 }
 
 /// A render-feature an ffmpeg binary may or may not provide. Caption burn-in needs
@@ -384,31 +372,31 @@ pub enum FfmpegFeature {
     SvtAv110Bit,
 }
 
-/// Every discoverable ffmpeg's capabilities, PROBED ONCE per tools generation
-/// (the probe runs test encodes — expensive). Shared by auto-best-HW and the
-/// feature-aware selector so each binary is probed at most once per generation.
-/// The list is leaked per generation; the generation only moves when the
-/// installed tools change, so this is a handful of small lists per process.
-fn all_candidate_caps() -> &'static [crate::hwencode::FfmpegCaps] {
-    static CAPS: ToolCache<&'static [crate::hwencode::FfmpegCaps]> = ToolCache::new();
-    CAPS.get_or_init(|| {
-        let candidates = ffmpeg_candidates();
-        let caps: Vec<_> = if candidates.len() <= 1 {
-            candidates
-                .iter()
-                .map(|p| crate::hwencode::probe_ffmpeg_caps(p))
-                .collect()
-        } else {
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = candidates
+/// Rank all builds once per generation. A path-only request can still use
+/// the sole ladder build while a full probe is running.
+fn all_candidate_caps() -> std::sync::Arc<[crate::hwencode::FfmpegCaps]> {
+    let found = selection::selection_candidates();
+    found
+        .ranked
+        .get_or_init(|| {
+            let candidates = &found.paths;
+            let caps: Vec<_> = if candidates.len() <= 1 {
+                candidates
                     .iter()
-                    .map(|p| scope.spawn(|| crate::hwencode::probe_ffmpeg_caps(p)))
-                    .collect();
-                handles.into_iter().filter_map(|h| h.join().ok()).collect()
-            })
-        };
-        Box::leak(caps.into_boxed_slice())
-    })
+                    .map(|p| crate::hwencode::probe_ffmpeg_caps(p))
+                    .collect()
+            } else {
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = candidates
+                        .iter()
+                        .map(|p| scope.spawn(|| crate::hwencode::probe_ffmpeg_caps(p)))
+                        .collect();
+                    handles.into_iter().filter_map(|h| h.join().ok()).collect()
+                })
+            };
+            caps.into()
+        })
+        .clone()
 }
 
 /// True when `caps` provides render-feature `f`.
@@ -454,7 +442,7 @@ pub fn ffmpeg_for(features: &[FfmpegFeature]) -> OsString {
     select_render_candidate(
         pin,
         chosen,
-        all_candidate_caps,
+        selection::render_candidate_caps,
         |path| build_has(path, features),
         |caps| features.iter().all(|f| caps_has(caps, *f)),
     )
@@ -473,13 +461,19 @@ pub fn ffmpeg_for_av1(features: &[FfmpegFeature]) -> Option<OsString> {
         .filter(|value| !value.is_empty())
         .map(|_| resolve_tool("ffmpeg", ENV_FFMPEG));
     let chosen = pin.is_none().then(ffmpeg_override).flatten();
-    select_av1_candidate(pin, chosen, all_candidate_caps, supports, features)
+    select_av1_candidate(
+        pin,
+        chosen,
+        selection::render_candidate_caps,
+        supports,
+        features,
+    )
 }
 
-fn select_av1_candidate<'a>(
+fn select_av1_candidate<C: AsRef<[crate::hwencode::FfmpegCaps]>>(
     pin: Option<OsString>,
     chosen: Option<OsString>,
-    candidates: impl FnOnce() -> &'a [crate::hwencode::FfmpegCaps],
+    candidates: impl FnOnce() -> C,
     chosen_has_features: impl Fn(&std::ffi::OsStr) -> bool,
     features: &[FfmpegFeature],
 ) -> Option<OsString> {
@@ -491,10 +485,10 @@ fn select_av1_candidate<'a>(
     })
 }
 
-fn select_render_candidate<'a>(
+fn select_render_candidate<C: AsRef<[crate::hwencode::FfmpegCaps]>>(
     pin: Option<OsString>,
     chosen: Option<OsString>,
-    candidates: impl FnOnce() -> &'a [crate::hwencode::FfmpegCaps],
+    candidates: impl FnOnce() -> C,
     chosen_has_features: impl Fn(&std::ffi::OsStr) -> bool,
     candidate_has_features: impl Fn(&crate::hwencode::FfmpegCaps) -> bool,
 ) -> Option<OsString> {
@@ -506,7 +500,7 @@ fn select_render_candidate<'a>(
             return Some(chosen);
         }
     }
-    best_candidate(candidates(), candidate_has_features).map(|c| OsString::from(&c.path))
+    best_candidate(candidates().as_ref(), candidate_has_features).map(|c| OsString::from(&c.path))
 }
 
 fn best_candidate(
@@ -669,12 +663,12 @@ pub fn resolved_startup_ffmpeg_dir() -> Option<PathBuf> {
     }
 }
 
-#[cfg(feature = "test-toolpath")]
+#[cfg(any(test, feature = "test-toolpath"))]
 static TEST_FFMPEG_CANDIDATES: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
 
 /// Restrict candidate discovery in an isolated test process to its fake tools.
 /// Absent from normal builds; call before any tool resolution/cache access.
-#[cfg(feature = "test-toolpath")]
+#[cfg(any(test, feature = "test-toolpath"))]
 pub fn set_test_ffmpeg_candidates(candidates: Vec<PathBuf>) {
     assert!(candidates
         .iter()
@@ -693,7 +687,7 @@ pub fn set_test_ffmpeg_candidates(candidates: Vec<PathBuf>) {
 /// none is accelerated. Order is significant: the resolved (default) binary is
 /// first so the caller can tell "best" apart from "what we use today".
 pub fn ffmpeg_candidates() -> Vec<PathBuf> {
-    #[cfg(feature = "test-toolpath")]
+    #[cfg(any(test, feature = "test-toolpath"))]
     if let Some(candidates) = TEST_FFMPEG_CANDIDATES.get() {
         return candidates.clone();
     }
@@ -742,49 +736,6 @@ pub fn ffmpeg_candidates() -> Vec<PathBuf> {
         }
     }
     out
-}
-
-/// One tool's doctor status — what resolved and whether it is actually runnable.
-#[derive(Debug, Clone)]
-pub struct ToolStatus {
-    /// Tool stem, e.g. "ffmpeg".
-    pub name: String,
-    /// The resolved program (full path or bare name).
-    pub resolved: String,
-    /// True when `resolved` is an existing file (rungs 1–3). False means it is a
-    /// bare name relying on PATH — `on_path` then says whether PATH has it.
-    pub bundled: bool,
-    /// True when the tool can actually be spawned (`-version` exits 0). This is
-    /// the honest "is it usable" bit the bootstrap state keys on.
-    pub runnable: bool,
-}
-
-/// Probe one ffmpeg-family tool: resolve it, then try `<tool> -version` to prove
-/// it is genuinely runnable (not just present). Best-effort; never panics.
-fn doctor_ffmpeg_tool(stem: &str, prog: OsString) -> ToolStatus {
-    let resolved = prog.to_string_lossy().into_owned();
-    let bundled = Path::new(&prog).is_file();
-    let mut command = std::process::Command::new(&prog);
-    command.arg("-version");
-    let runnable = crate::ffmpeg::run_bounded_command(&mut command, "probe media tool")
-        .map(|output| output.status.success())
-        .unwrap_or(false);
-    ToolStatus {
-        name: stem.to_string(),
-        resolved,
-        bundled,
-        runnable,
-    }
-}
-
-/// Resolve + runnability-probe ffmpeg and ffprobe. Cheap (two `-version`
-/// spawns). Powers the `tools.doctor` verb and the desktop first-run bootstrap
-/// state so a cold install is told exactly which media tool is missing.
-pub fn doctor_media() -> Vec<ToolStatus> {
-    vec![
-        doctor_ffmpeg_tool("ffmpeg", ffmpeg()),
-        doctor_ffmpeg_tool("ffprobe", ffprobe()),
-    ]
 }
 
 #[cfg(test)]

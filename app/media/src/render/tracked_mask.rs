@@ -288,7 +288,17 @@ pub(super) fn mask_block_tracked_cmd(
     // released feather (a fraction of frame height) and invert.
     let feather_px = mask.feather * h as f64;
     let feather = if feather_px > 0.1 {
-        format!(",gblur=sigma={}", fnum(feather_px))
+        let blur = format!("gblur=sigma={}", fnum(feather_px));
+        if mask.has_opaque_feather_core() {
+            // As in the PNG bake, keep the solid union and its soft exterior.
+            format!(
+                ",split[mhard{uniq}][msoft{uniq}];\n\
+                 [msoft{uniq}]{blur}[mblur{uniq}];\n\
+                 [mhard{uniq}][mblur{uniq}]blend=all_mode=lighten:shortest=1"
+            )
+        } else {
+            format!(",{blur}")
+        }
     } else {
         String::new()
     };

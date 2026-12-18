@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[path = "captions_download_space_tests.rs"]
+mod download_space;
+
 async fn wait_for_marker(ready: impl Fn() -> bool) -> Duration {
     let started = Instant::now();
     while !ready() && started.elapsed() < Duration::from_secs(60) {
@@ -643,6 +646,8 @@ async fn per_model_offline_readiness_for_parakeet_canary_and_whisper() {
     assert_eq!(p.status, CardStatus::Ok, "{p:?}");
     assert_eq!(p.details["stt_ready"], true);
 
+    assert_eq!(p.details["tier"], "full");
+
     // 2. Switch to Canary -> missing Canary ONNX & MMS_FA -> Degraded.
     let set_canary = crate::dispatch::dispatch(
         &state,
@@ -1023,42 +1028,15 @@ async fn changed_selection_to_online_whisper_needs_no_download() {
 }
 
 #[tokio::test]
+async fn caption_download_refuses_low_stage_or_cache_before_creating_a_job() {
+    if run_in_clean_subprocess("doctor::captions_installation_tests::model_readiness::caption_download_refuses_low_stage_or_cache_before_creating_a_job", "SHELLX_CUT_TEST_CAPTION_STAGE_DISK") { return; }
+    download_space::caption_download_refuses_low_stage_or_cache_before_creating_a_job().await;
+}
+
+#[tokio::test]
 async fn model_only_retry_checks_missing_manifest_bytes_not_full_install_floor() {
     if run_in_clean_subprocess("doctor::captions_installation_tests::model_readiness::model_only_retry_checks_missing_manifest_bytes_not_full_install_floor", "SHELLX_CUT_TEST_MODEL_ONLY_DISK") { return; }
-    let tmp = tempfile::tempdir().unwrap();
-    let env = FakePerceptionEnv::setup(tmp.path());
-    let bin = env.sidecar_data_dir.join(".venv/bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::copy(tmp.path().join("managed-python"), bin.join("python")).unwrap();
-    fs::set_permissions(bin.join("python"), fs::Permissions::from_mode(0o755)).unwrap();
-    env.write_parakeet_files("nemo-parakeet-tdt-0.6b-v3");
-    let model = env
-        .sidecar_data_dir
-        .join("models")
-        .join(sha256_hex("nemo-parakeet-tdt-0.6b-v3"));
-    fs::remove_file(model.join("vocab.txt")).unwrap();
-    fs::write(&env.forbid_uv_flag, b"1").unwrap();
-    let low: crate::doctor::setup_disk::TestFreeProbe =
-        std::sync::Arc::new(|_| Some(200 * 1024 * 1024));
-    crate::doctor::setup_disk::TEST_FREE_PROBE.with(|slot| *slot.borrow_mut() = Some(low));
-    let state = AppState::new();
-    let refused = crate::dispatch::dispatch(
-        &state,
-        "system.setup_perception",
-        json!({"warm_model":true}),
-        test_actor(),
-    )
-    .await;
-    assert_eq!(
-        refused.error.unwrap().code,
-        cut_core::error_codes::NOT_ENOUGH_SPACE
-    );
-    let probe: crate::doctor::setup_disk::TestFreeProbe =
-        std::sync::Arc::new(|_| Some(300 * 1024 * 1024));
-    crate::doctor::setup_disk::TEST_FREE_PROBE.with(|slot| *slot.borrow_mut() = Some(probe));
-    let job = run_setup_job(&state).await;
-    assert_eq!(job["state"], "done", "{job}");
-    assert_eq!(job["result"]["model_warmed"], true, "{job}");
+    download_space::model_only_retry_checks_missing_manifest_bytes_not_full_install_floor().await;
 }
 
 #[tokio::test]

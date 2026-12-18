@@ -208,13 +208,13 @@ mod tests {
         let outside = sentinel_outside(root.path());
         let p = root.path().join("p.cutproj");
         std::fs::create_dir_all(&p).unwrap();
-        let status = std::process::Command::new("cmd")
+        let output = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(p.join(".cache"))
             .arg(&outside)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success(), "mklink /J failed: {status}");
+        assert!(output.status.success(), "mklink /J failed: {output:?}");
         use_and_clear(&p);
         assert!(outside.join("monitor").join("sentinel.txt").exists());
     }

@@ -430,6 +430,52 @@ pub fn blob_path(file: &str) -> Option<PathBuf> {
     userdata::library_blobs_dir().map(|d| d.join(file))
 }
 
+/// Compare with the recorded location without resolving a replacement
+/// link inside the store. Imports record the canonical state root.
+pub(crate) fn is_project_blob_path(path: &Path) -> bool {
+    let Some(parent) = path.parent().filter(|dir| dir.ends_with("library/blobs")) else {
+        return false;
+    };
+    userdata::shellx_cut_home().is_some_and(|home| {
+        parent == home.join("library/blobs")
+            || home
+                .canonicalize()
+                .is_ok_and(|root| parent == root.join("library/blobs"))
+    })
+}
+
+/// Only an active managed copy may be used as project media inside Cut's
+/// private state. A project-supplied path, a linked item or an orphaned file
+/// is insufficient. The caller still verifies the actual bytes against both
+/// the project's import key and this complete digest.
+pub(crate) fn project_blob_digest(path: &Path, recorded_hash: &str) -> Option<String> {
+    let home = userdata::shellx_cut_home()?.canonicalize().ok()?;
+    let dir =
+        crate::output_paths::existing_plain_project_relative_dir(&home, Path::new("library/blobs"))
+            .ok()?;
+    let name = path.file_name()?.to_str()?;
+    let digest = path.file_stem()?.to_str()?;
+    let full_hash = format!("sha256:{digest}");
+    if path != dir.join(name)
+        || blob_filename(&full_hash, &ext_of(path)).ok()? != name
+        || !is_usable_asset_hash(recorded_hash)
+        || (is_exact_sha256(recorded_hash) && recorded_hash != full_hash)
+        || cut_core::store::plain_file_state(path) != cut_core::store::PlainFileState::Plain
+        || cut_core::store::plain_file_state(&userdata::library_manifest_path()?)
+            != cut_core::store::PlainFileState::Plain
+    {
+        return None;
+    }
+    let id = id_from_hash(&full_hash);
+    with_manifest(|manifest| {
+        manifest.items.iter().any(|item| {
+            item.id == id && item.src_path.is_none() && item.blob.as_deref() == Some(name)
+        })
+    })
+    .ok()?
+    .then(|| digest.to_owned())
+}
+
 /// Library blobs are content-addressed filenames, never caller-controlled paths.
 /// Keep this check independent of the HTTP route because manifests can be
 /// restored from an untrusted project or an older local state file.

@@ -11,6 +11,76 @@ mod fixtures;
 use fixtures::*;
 
 #[test]
+fn raw_stop_system_audio_warns_for_quiet_samples_without_losing_the_stream() {
+    let _output_fixture = crate::output_paths::test_fixture::SessionOutputDirFixture::new();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let temp = tempfile::tempdir().unwrap();
+            let project = temp.path().canonicalize().unwrap().join("sound.cutproj");
+            let state = AppState::new();
+            let created = dispatch(
+                &state,
+                "project.create",
+                json!({"name":"sound", "dir":project}),
+                test_actor(),
+            )
+            .await;
+            assert!(created.ok, "{:?}", created.error);
+            for (id, quiet) in [("cap-tone", false), ("cap-quiet", true)] {
+                let capture = crate::screen_record::screen_record_cache_dir(&project)
+                    .unwrap()
+                    .join(id);
+                std::fs::create_dir_all(&capture).unwrap();
+                let source = capture.join("source.mp4");
+                let system = capture.join("system.wav");
+                synth_video(&source, 1);
+                if quiet {
+                    run_ffmpeg(
+                        &[
+                            "-f",
+                            "lavfi",
+                            "-i",
+                            "anullsrc=r=48000:cl=stereo:d=1",
+                            "-c:a",
+                            "pcm_s16le",
+                        ],
+                        &system,
+                    );
+                } else {
+                    synth_tone(&system, 880, 1);
+                }
+                std::fs::write(
+                    capture.join("project.json"),
+                    serde_json::to_vec(&recording_project(&source, None, 1_000)).unwrap(),
+                )
+                .unwrap();
+                let stopped = dispatch(
+                    &state,
+                    "screen_record.stop",
+                    json!({"capture_id":id, "mux_raw":true}),
+                    test_actor(),
+                )
+                .await;
+                assert!(stopped.ok, "{:?}", stopped.error);
+                let result = stopped.result.unwrap();
+                assert_eq!(result["raw_has_system"], true);
+                assert!(Path::new(result["raw_path"].as_str().unwrap()).is_file());
+                let notes = result["notes"].as_array().unwrap();
+                assert_eq!(notes.len(), usize::from(quiet));
+                if quiet {
+                    let note = notes[0].as_str().unwrap();
+                    assert!(note.contains("silent or very quiet"));
+                    assert!(!note.contains("denied"));
+                    assert_eq!(stopped.warnings.unwrap()[0].message, note);
+                }
+            }
+        });
+}
+
+#[test]
 fn polished_stop_saves_collision_safe_raw_mp4_and_editable_plan() {
     let _output_fixture = crate::output_paths::test_fixture::SessionOutputDirFixture::new();
     let runtime = tokio::runtime::Builder::new_current_thread()

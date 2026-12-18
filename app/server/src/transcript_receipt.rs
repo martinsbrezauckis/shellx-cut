@@ -28,7 +28,7 @@ pub(crate) fn read(
         "transcript receipt",
         "re-run media.transcribe for this asset",
     )?;
-    crate::vissearch::read_bounded_file(&path, MAX_TRANSCRIPT_BYTES).map_err(|error| {
+    cut_core::store::read_bounded_file(&path, MAX_TRANSCRIPT_BYTES).map_err(|error| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "transcript receipt cannot be read safely",

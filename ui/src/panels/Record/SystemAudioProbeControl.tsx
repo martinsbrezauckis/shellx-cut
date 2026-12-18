@@ -57,10 +57,10 @@ export function SystemAudioProbeControl({ disabled = false, lock, otherTestRunni
   }
 
   const status = state.kind === 'running'
-    ? 'Listening for system audio for 2.5 seconds…'
+    ? 'Listening for computer sound for 2.5 seconds…'
     : state.kind === 'done'
       ? state.result.live && state.result.signal_detected
-        ? '✓ System audio is ready.'
+        ? '✓ Computer sound is ready.'
         : state.result.detail
       : state.kind === 'error'
         ? state.detail
@@ -85,9 +85,9 @@ export function SystemAudioProbeControl({ disabled = false, lock, otherTestRunni
         availability={probe}
         onClick={() => void run()}
       >
-        {state.kind === 'running' ? 'Testing…' : 'Test system audio'}
+        {state.kind === 'running' ? 'Testing…' : 'Test computer sound'}
       </Button>
-      <span className="rec__audio-probe-status" aria-live="polite">{recordingNotice(status, 'No system sound was heard. Play a sound, check your sound settings and test again.')}</span>
+      <span className="rec__audio-probe-status" aria-live="polite">{recordingNotice(status, 'No computer sound was heard. Play a sound, check your sound settings and test again.')}</span>
     </div>
   )
 }

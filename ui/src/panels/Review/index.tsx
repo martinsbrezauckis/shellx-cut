@@ -16,6 +16,7 @@ import { runUserVerb } from '../../lib/userActionFeedback'
 import { AvailabilityGroup, availabilitySentence } from '../../lib/availability'
 import { announceReason } from '../../lib/availability/controlRegistry'
 import { Button, IconButton, Tabs } from '../../ds/controls'
+import { Disclosure } from '../../ds/containers'
 import { Notice } from '../../ds/feedback'
 import DiffView from './DiffView'
 import OpsFeed from './OpsFeed'
@@ -223,6 +224,7 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
           }
           break
         case 'Enter':
+          if (e.target instanceof Element && e.target.closest('button')) return
           if (cursor >= 0 && ops[cursor]) {
             const ms = opSeekMs(ops[cursor])
             if (ms !== null) seek(ms)
@@ -385,12 +387,11 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
           <div className="rr__undo-guidance-lead">
             {undoGuidance.mode === 'rebase' ? 'Later edits use this change, so undo those first.' : 'Only the latest edit can be undone this way.'}
           </div>
-          <details className="rr__undo-guidance-details">
-            <summary data-cut-action="undo-guidance-details">Details</summary>
+          <Disclosure variant="details" title="Details" data-cut-action="undo-guidance-details" data-cut-undo-guidance-details="">
             <div className="rr__undo-guidance-msg">{undoGuidance.message}</div>
             {undoGuidance.cause && <div className="rr__undo-guidance-cause">{undoGuidance.cause}</div>}
             {undoGuidance.suggested_action && <div className="rr__undo-guidance-action">{undoGuidance.suggested_action}</div>}
-          </details>
+          </Disclosure>
         </Notice>
       )}
       <div className="panel__body rr__body">

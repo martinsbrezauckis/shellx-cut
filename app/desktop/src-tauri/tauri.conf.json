@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ShellX Cut",
-  "version": "0.6.206",
+  "version": "0.6.207",
   "identifier": "lv.shellx.cut",
   "build": {
     "frontendDist": "../fallback"
@@ -52,6 +52,7 @@
       "../../perception/py/silence_enhancement.py": "perception/silence_enhancement.py",
       "../../perception/py/native_runtime_models.py": "perception/native_runtime_models.py",
       "../../perception/py/ordinary_speech_models.py": "perception/ordinary_speech_models.py",
+      "../../perception/py/ordinary_speech_paths.py": "perception/ordinary_speech_paths.py",
       "../../perception/py/caption_model_manifest.json": "perception/caption_model_manifest.json",
       "../../perception/py/translation_models.py": "perception/translation_models.py",
       "../../perception/py/blaze_face_short_range.tflite": "perception/blaze_face_short_range.tflite",
@@ -65,6 +66,7 @@
       "../../perception/py/dub_runner.py": "perception/dub_runner.py",
       "../../perception/py/diarize_runner.py": "perception/diarize_runner.py",
       "../../perception/py/generate_prompt_adapter.py": "perception/generate_prompt_adapter.py",
+      "../../perception/py/generate_reply.py": "perception/generate_reply.py",
       "../../perception/py/generate_storyboard_adapter.py": "perception/generate_storyboard_adapter.py",
       "../../perception/py/provider_child_launch.py": "perception/provider_child_launch.py",
       "../../perception/py/judge/judge.py": "perception/judge/judge.py",

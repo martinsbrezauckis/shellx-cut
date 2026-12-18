@@ -1,6 +1,6 @@
 import { Button } from '../../ds/controls'
 import { EmptyState, Loading } from '../../ds/feedback'
-import { ToolLicencePointer } from '../../components/ToolLicencePointer'
+import { CaptionDownloadLicences } from '../../components/DownloadLicenceNotes'
 
 interface TranscriptSetupCardProps {
   hint: string | null
@@ -46,7 +46,7 @@ export default function TranscriptSetupCard({
           </Button>
         )}
       />
-      {!busy && !needsRuntime && <ToolLicencePointer kind="mms_fa" className="tx__setup-body" />}
+      {!busy && !needsRuntime && <CaptionDownloadLicences className="tx__setup-body" />}
       {error && <p className="tx__setup-err" role="status" data-cut-perception-setup-err>{error}</p>}
       {runtimeMissing && !busy && (
         <p className="tx__setup-body" data-cut-perception-setup-needs="vc-runtime">{RUNTIME_TEXT}</p>

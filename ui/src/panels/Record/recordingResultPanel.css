@@ -1,24 +1,5 @@
 .rec-result { display: grid; gap: var(--space-3); min-width: 0; color: var(--ink-2); }
-.rec-result__hero {
-  display: grid; justify-items: center; align-content: center; gap: var(--space-3);
-  min-width: 0; min-height: 200px; padding: var(--space-5); text-align: center;
-  border: 1px solid var(--hairline-2); border-radius: var(--radius-lg);
-  background: var(--bg-deep);
-}
-.rec-result__icon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: var(--radius-pill); background: var(--green-bg); color: var(--green); font: var(--fw-bold) var(--fs-2xl)/var(--lh-none) var(--sans); }
-.rec-result__hero--recovery .rec-result__icon,
-.rec-result__hero--partial .rec-result__icon { background: var(--amber-bg); color: var(--amber); }
-.rec-result h2 { margin: 0; color: var(--ink); font: var(--fw-bold) var(--fs-xl)/var(--lh-tight) var(--sans); }
-.rec-result p { margin: 0; max-width: 100%; overflow-wrap: anywhere; font: var(--fw-regular) var(--fs-md)/var(--lh-ui) var(--sans); }
-.rec-result__facts { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-3); border: 1px solid var(--hairline-2); border-radius: var(--radius-md); font: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans); }
-.rec-result__export { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--hairline-2); border-radius: var(--radius-lg); background: var(--surface-2); }
+.rec-result p { margin: 0; overflow-wrap: anywhere; }
+.rec-result__export { display: grid; gap: var(--space-3); }
 .rec-result__actions, .rec-result__next { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.rec-result__actions .rec__seg { display: inline-flex; width: auto; }
-.rec-result__details { padding: var(--space-3) var(--space-4); border: 1px solid var(--hairline-2); border-radius: var(--radius-md); }
-.rec-result__details-body { display: grid; gap: var(--space-1_5); padding: var(--space-3) 0 0; }
-.rec-result__details .ds-disclosure { border-bottom: 0; }
 .rec-result__next { justify-content: flex-end; }
-/* Light theme: fixed light inks take the theme's text tokens. */
-[data-theme="light"] .rec-result__icon { color: var(--green); }
-[data-theme="light"] .rec-result__hero--recovery .rec-result__icon,
-[data-theme="light"] .rec-result__hero--partial .rec-result__icon { color: var(--amber); }

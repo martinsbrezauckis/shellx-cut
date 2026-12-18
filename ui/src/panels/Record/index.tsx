@@ -94,8 +94,7 @@ import {
 } from './recordingScenes'
 import { useRecordingScenes } from './useRecordingScenes'
 import { useRecordingAudioMeters } from './useRecordingAudioMeters'
-import type { ScreenCheck } from './recordDoctorRead'
-import { recordDoctorRead } from './recordDoctorRead'
+import { polledMicrophoneBlock, recordDoctorRead, usesNativeDevicePoll, type ScreenCheck } from './recordDoctorRead'
 import './record.css'
 export interface RecordProps {
   project: Project | null
@@ -201,6 +200,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   const [systemAudio, setSystemAudio] = useState(draftView?.systemAudio ?? false)
   const [audioProbeRunning, setAudioProbeRunning] = useState(false)
   const [micTestRunning, setMicTestRunning] = useState(false)
+  const [polledBlock, setPolledBlock] = useState<ReturnType<typeof polledMicrophoneBlock>>()
   const [microphoneRefreshSequence, setMicrophoneRefreshSequence] = useState(0)
   const inputUnavailable = recordingInputUnavailable(cards)
   const [keys, setKeys] = useState(draftView?.keys ?? false)
@@ -712,6 +712,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     }
     if (res) {
       setDoctorReadError(false)
+      setPolledBlock(polledMicrophoneBlock(res))
       setCards(res.cards)
       setVideoEncoder(res.video_encoder)
       setScreenCheck(res.screen_check ?? null)
@@ -777,6 +778,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     setQualityCapability(undefined)
     setDoctorSceneCapability(undefined)
     resetPauseDoctorCapability()
+    setPolledBlock(undefined)
     setReady(null)
     setScreenCheck(null)
     setStartAllowed(null)
@@ -785,7 +787,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   }, [probe, projectKey, resetPauseDoctorCapability])
 
   useEffect(() => {
-    if (!navigator.mediaDevices?.addEventListener) return
+    if (usesNativeDevicePoll() || !navigator.mediaDevices?.addEventListener) return
     const refreshSources = () => {
       if (phase === 'idle') void probe()
     }
@@ -934,7 +936,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
 
 
   const busy = countdown.active || countdown.starting || phase === 'recording' || phase === 'finalizing'
-  // The one lock the settings are under (wp16b reads it as `lock`; the sentences come from the shared rules).
+  // All recording settings use this lock and the shared availability messages.
   const lockFacts = { countdownActive: countdown.active, countdownStarting: countdown.starting, phase,
     pauseState: recordingPause.state, pausedSettingsAvailable: Boolean(pausedSettings) }
   const settingsLock = recordLockOf(lockFacts)
@@ -985,12 +987,9 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     return () => window.removeEventListener('keydown', onKey)
   }, [addRecordingMarker, cameraAvailability.state, cameraCapability, phase, rawCapture, sceneControlsDisabled, setStudioCameraEnabled, setStudioCameraPosition, studio.camera.enabled, studio.camera.position])
 
-  // Staleness guard: the user's open windows change while the Record tab sits open
-  // (they alt-tab, open Chrome, close an app), but the picker only probed on mount —
-  // so it showed a stale list with only an old entry while Chrome and a terminal
-  // were open). Re-probe every 3s while idle (NOT recording) so the window/monitor list
-  // tracks the live desktop. Cheap enough (the same doctor call) and it stops during a
-  // capture. The select's onMouseDown also re-probes for an instant refresh on click.
+  // The idle status poll tracks open windows and monitors. On WebKitGTK it
+  // also refreshes camera and default microphone availability without opening
+  // a browser media monitor. Stop the poll during capture and sound tests.
   useEffect(() => {
     if (busy || micTestRunning || audioProbeRunning) return
     const id = setInterval(() => { void probe() }, 3000)
@@ -1327,6 +1326,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
               )}
               {sourceKind === 'region' && <RecordingRegionControl region={region} lock={sourceLock} paused={Boolean(pausedSettings)} />}
               <MicInputControl
+                polledBlock={polledBlock}
                 refreshSequence={microphoneRefreshSequence}
                 audio={audio}
                 lock={pausedSetupLock}
@@ -1351,8 +1351,8 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
                   className="rec__toggle rec__toggle--system"
                   data-cut-action="record-system-audio"
                   data-cut-rec-system-audio-toggle-input
-                  label="Capture system / desktop audio (game sound)"
-                  tooltip="Capture the desktop/app sound (e.g. a game) onto its OWN audio track, separate from the mic"
+                  label="Computer sound"
+                  tooltip="Record sound from games and other apps on a separate track from the microphone."
                   checked={systemAudio}
                   availability={systemAudioAnswer}
                   onChange={(e) => {

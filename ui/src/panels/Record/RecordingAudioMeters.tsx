@@ -15,7 +15,7 @@ function AudioMeterRow({ meter }: { meter: RecordingAudioMeterPresentation }) {
     return (
       <div
         className="rec-audio-meter rec-audio-meter--compact"
-        data-cut-rec-audio-meter={meter.label.toLowerCase()}
+        data-cut-rec-audio-meter={meter.selector}
         data-cut-rec-audio-meter-state={meter.state}
       >
         <div className="rec-audio-meter__heading">
@@ -27,7 +27,7 @@ function AudioMeterRow({ meter }: { meter: RecordingAudioMeterPresentation }) {
     )
   }
   return (
-    <div className="rec-audio-meter" data-cut-rec-audio-meter={meter.label.toLowerCase()} data-cut-rec-audio-meter-state={meter.state}>
+    <div className="rec-audio-meter" data-cut-rec-audio-meter={meter.selector} data-cut-rec-audio-meter-state={meter.state}>
       <div className="rec-audio-meter__heading">
         <strong>{meter.label}</strong>
         <span data-cut-rec-audio-meter-state>{meter.levelText ?? meter.state.replaceAll('_', ' ')}</span>
@@ -62,8 +62,8 @@ export function RecordingAudioMeters({ meters, statusError = null }: RecordingAu
         </Notice>
       )}
       {meters && <>
-        <AudioMeterRow meter={recordingAudioMeterPresentation('Microphone', meters.microphone)} />
-        <AudioMeterRow meter={recordingAudioMeterPresentation('System audio', meters.system_audio)} />
+        <AudioMeterRow meter={recordingAudioMeterPresentation('microphone', meters.microphone)} />
+        <AudioMeterRow meter={recordingAudioMeterPresentation('system_audio', meters.system_audio)} />
       </>}
     </section>
   )

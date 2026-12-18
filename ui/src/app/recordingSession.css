@@ -12,10 +12,6 @@
 .app__recording-session[data-cut-recording-session="done"] { background: color-mix(in srgb, var(--green) 28%, var(--surface)); }
 .app__recording-session[data-cut-recording-session="error"],
 .app__recording-session[data-cut-recording-session="recovery"] { background: color-mix(in srgb, var(--amber) 30%, var(--surface)); }
-.app__recording-session[data-cut-recording-session="error"][data-cut-recording-no-project="true"] {
-  color: var(--ink-2);
-  background: var(--surface-2);
-}
 .app__recording-session span:first-child {
   flex: 1 1 0%;
   min-width: 0;

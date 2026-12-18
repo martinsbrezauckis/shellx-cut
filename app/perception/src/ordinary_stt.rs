@@ -8,6 +8,9 @@ use crate::{caption_model_manifest, sidecar::appdata_sidecar_dir};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+mod download_plan;
+pub use download_plan::{caption_download_plan, missing_download_bytes, CaptionDownloadPlan};
+
 pub const DEFAULT_STT_MODEL: &str = "nemo-parakeet-tdt-0.6b-v3";
 pub const CANARY_DEFAULT_MODEL: &str = "nemo-canary-1b-v2";
 /// Known download size of `torchaudio.pipelines.MMS_FA` (`model.pt`, 1.18 GB).
@@ -296,88 +299,21 @@ pub fn inspect_ordinary_stt_in(
     }
 }
 
-/// Bytes the preparer must download for this selection. Existing exact-size
-/// files are kept; wrong-size files need their full manifest size in staging.
-pub fn missing_download_bytes(selected: Option<&str>, language: Option<&str>) -> Option<u64> {
-    missing_download_bytes_in(
-        selected,
-        language,
-        default_model_root().as_deref(),
-        default_torch_hub_dir().as_deref(),
-        default_hf_hub_cache_dir().as_deref(),
-    )
-}
-
-fn missing_download_bytes_in(
-    selected: Option<&str>,
-    language: Option<&str>,
-    model_root: Option<&Path>,
-    torch_hub_dir: Option<&Path>,
-    hf_hub_cache: Option<&Path>,
-) -> Option<u64> {
-    let root = model_root?;
-    let selected = ordinary_model_for_selection(selected, language);
-    let status = inspect_ordinary_stt_in(Some(selected), Some(root), torch_hub_dir, hf_hub_cache);
-    let manifest = caption_model_manifest::manifest();
-    let missing = |dir: &Path, files: &[caption_model_manifest::CaptionFile]| -> u64 {
-        files
-            .iter()
-            .filter(|file| {
-                !std::fs::metadata(dir.join(&file.path))
-                    .is_ok_and(|meta| meta.is_file() && meta.len() == file.size)
-            })
-            .fold(0u64, |total, file| total.saturating_add(file.size))
-    };
-    let mut bytes = 0u64;
-    match status.family {
-        OrdinarySttFamily::Parakeet { model_id } | OrdinarySttFamily::CustomOnnx { model_id } => {
-            if let Some(model) = manifest.onnx.get(&model_id) {
-                bytes = missing(&root.join(model_key_sha256(&model_id)), &model.files);
-            }
-        }
-        OrdinarySttFamily::Canary { model_id } => {
-            if let Some(model) = manifest.onnx.get(&model_id) {
-                bytes = missing(&root.join(model_key_sha256(&model_id)), &model.files);
-            }
-            if !status.aligner_ready {
-                bytes = bytes.saturating_add(missing(&root.join("mms-fa"), &manifest.mms_fa.files));
-            }
-        }
-        OrdinarySttFamily::Whisper { model_name } => {
-            let model = caption_model_manifest::whisper_model(&model_name)?;
-            if !status.ready {
-                bytes = missing(
-                    &root.join(model_key_sha256(&format!("whisper:{model_name}"))),
-                    &model.files,
-                );
-            }
-            if let Some(language) = crate::whisper_aligner::selected_language(&model_name, language)
-            {
-                if !crate::whisper_aligner::is_ready(Some(root), &language) {
-                    let dir = root
-                        .join("whisper-aligners")
-                        .join(model_key_sha256(&language));
-                    let files = manifest
-                        .torch_aligner
-                        .get(&language)
-                        .map(|entry| &entry.files)
-                        .or_else(|| {
-                            manifest
-                                .whisper_aligner
-                                .get(&language)
-                                .map(|entry| &entry.files)
-                        })?;
-                    bytes = bytes.saturating_add(missing(&dir, files));
-                }
-            }
-        }
-    }
-    Some(bytes)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::download_plan::caption_download_plan_in;
     use super::*;
+
+    fn missing_download_bytes_in(
+        selected: Option<&str>,
+        language: Option<&str>,
+        root: Option<&Path>,
+        torch_hub: Option<&Path>,
+        hf_hub: Option<&Path>,
+    ) -> Option<u64> {
+        caption_download_plan_in(selected, language, root, torch_hub, hf_hub)
+            .map(|plan| plan.missing_bytes)
+    }
 
     #[test]
     fn missing_bytes_match_only_files_the_preparer_will_download() {
@@ -419,6 +355,19 @@ mod tests {
             missing_download_bytes_in(None, Some("lv"), Some(&root), Some(&hub), Some(&hf)),
             Some(expected)
         );
+        let plan =
+            caption_download_plan_in(None, Some("lv"), Some(&root), Some(&hub), Some(&hf)).unwrap();
+        let stage = root.join(format!(
+            ".{}.staging",
+            model_key_sha256(CANARY_DEFAULT_MODEL)
+        ));
+        assert!(plan
+            .targets
+            .contains(&(stage.join(".cache/huggingface/download"), canary_bytes)));
+        assert!(plan
+            .targets
+            .contains(&(root.join(".mms-fa.staging"), manifest.mms_fa.files[0].size)));
+        assert!(plan.targets.contains(&(root.clone(), expected)));
         let checkpoints = hub.join("checkpoints");
         std::fs::create_dir_all(&checkpoints).unwrap();
         let mms = &manifest.mms_fa.files[0];
@@ -468,16 +417,23 @@ mod tests {
                 .set_len(file.size)
                 .unwrap();
         }
-        assert_eq!(
-            missing_download_bytes_in(
-                Some("whisperx-large-v3"),
-                Some("en"),
-                Some(&root),
-                Some(&hub),
-                Some(&hf)
-            ),
-            Some(aligner_bytes)
-        );
+        let plan = caption_download_plan_in(
+            Some("whisperx-large-v3"),
+            Some("en"),
+            Some(&root),
+            Some(&hub),
+            Some(&hf),
+        )
+        .unwrap();
+        assert_eq!(plan.missing_bytes, aligner_bytes);
+        let stage = root
+            .join("whisper-aligners")
+            .join(format!(".{}.staging", model_key_sha256("en")));
+        assert!(plan.targets.contains(&(stage, aligner_bytes)));
+        assert!(plan
+            .targets
+            .iter()
+            .all(|(path, _)| !path.starts_with(&hf) && !path.ends_with("download")));
     }
 
     fn write_files(dir: &Path, names: &[&str]) {

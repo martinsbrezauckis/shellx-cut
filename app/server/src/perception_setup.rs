@@ -342,7 +342,7 @@ fn setup_perception_inner(
             }
         }
     }
-    // A Runner-provided runtime is an immutable, externally managed receipt.
+    // A prepared runtime is an immutable, externally managed receipt.
     // It is never replaced by the ordinary installer.
     if cut_perception::native_runtime_context()?.is_some() {
         return Err(CutError::new(

@@ -1,10 +1,9 @@
 """Typed provider-child launch handoff from the Cut Rust process.
 
-This is intentionally not a Runner admission parser. Rust validates the
-immutable Runner context and sends this small, already-selected mapping only to
+Rust validates the prepared provider context and sends this small, already-selected mapping only to
 the Cut-owned Python adapter. The adapter uses it only when it creates the
 actual provider subprocess; it never installs the mapping into its own process
-environment or resolves a provider through its ambient PATH. Runner's
+environment or resolves a provider through its ambient PATH. The
 host-managed context selects paths and a child environment, not immutable Node
 or JavaScript bytes; native qualification must check the installed launch.
 """
@@ -115,7 +114,7 @@ def _windows_shim_command(launch):
             or not contained
             or physical_entrypoint == physical_directory):
         raise ValueError('Windows npm provider entrypoint escapes shim directory')
-    # Use only Runner's selected child PATH. Its directories are admitted
+    # Use only the selected child PATH. Its directories are admitted
     # locators; in host-managed mode they do not pin Node's current bytes.
     adjacent = ntpath.join(directory, 'node.exe')
     if os.path.isfile(adjacent):
@@ -197,19 +196,19 @@ def command(launch, arguments):
 
 
 def environment(launch):
-    """The admitted child environment plus Runner's owned temporary locator.
+    """The admitted child environment plus the job's temporary locator.
 
     Python's ``env=`` replaces the provider child's inherited environment. Keep
     that boundary, while carrying the one job-owned temporary directory that
-    Runner deliberately gave this adapter. Do not use a host default: a
-    missing Runner locator is an invalid selected-provider route.
+    the adapter received. Reject a missing locator instead of using a host
+    default.
     """
     temporary = next(
         (os.environ.get(key) for key in _TEMPORARY_KEYS if os.environ.get(key)),
         None,
     )
     if not temporary or not os.path.isabs(temporary):
-        raise ValueError("Runner-owned provider temporary locator is missing or non-absolute")
+        raise ValueError("Provider temporary locator is missing or non-absolute")
     child = dict(launch["environment"])
     child.update({key: temporary for key in _TEMPORARY_KEYS})
     return child

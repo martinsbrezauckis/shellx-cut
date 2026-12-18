@@ -48,6 +48,7 @@ import time
 from contextlib import suppress
 
 import provider_child_launch
+from generate_reply import extract_json
 from judge.adapters import grok_tool_policy
 
 SCHEMA = "shellx-cut/generate-storyboard-result/1"
@@ -258,40 +259,6 @@ def build_prompt(req, errors=None):
     if context:
         lines += ["", "Caller context (JSON):", json.dumps(context, ensure_ascii=False)]
     return "\n".join(lines)
-
-
-def extract_json(text):
-    """First balanced {...} object in `text` (fences and prose tolerated)."""
-    if not isinstance(text, str):
-        return None
-    start = text.find("{")
-    while start != -1:
-        depth = 0
-        in_str = False
-        esc = False
-        for i in range(start, len(text)):
-            c = text[i]
-            if in_str:
-                if esc:
-                    esc = False
-                elif c == "\\":
-                    esc = True
-                elif c == '"':
-                    in_str = False
-                continue
-            if c == '"':
-                in_str = True
-            elif c == "{":
-                depth += 1
-            elif c == "}":
-                depth -= 1
-                if depth == 0:
-                    try:
-                        return json.loads(text[start : i + 1])
-                    except Exception:  # noqa: BLE001
-                        break
-        start = text.find("{", start + 1)
-    return None
 
 
 def sanitize_grok_reason(reason):

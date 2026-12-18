@@ -72,10 +72,9 @@ pub(super) fn selected_streams(microphone: bool, system_audio: bool) -> Selected
 
 /// Refuse every profile that would need Linux pause/resume media ownership.
 ///
-/// A future implementation may replace this with an admitted owner only after
-/// all selected streams can return independently sealed evidence. It must
-/// preserve the exact `selected_streams` value instead of narrowing an audio
-/// request to screen-only, and must leave portal consent user-owned.
+/// Admission requires independently sealed evidence for all selected streams.
+/// Preserve the exact `selected_streams` value, including any requested audio,
+/// and leave portal consent to the user.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn admit(
     microphone: bool,

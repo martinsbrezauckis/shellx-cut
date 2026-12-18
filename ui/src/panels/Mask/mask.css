@@ -3,9 +3,8 @@
      1. the DOCKED drawer body (a few layout bits) — the shared Drawer with
         modal=false: no scrim, so the preview underneath stays interactive for
         drawing.
-     2. the on-canvas OVERLAY (.mk-capture / .mk-svg / .mk-shape / .mk-body /
-        .mk-handle) rendered INSIDE the preview stage by Preview/MaskOverlay —
-        kept here (not in preview.css) so the mask feature owns all its styling.
+     2. the on-canvas OVERLAY (.mk-capture / .mk-svg / .mk-shape / .mk-body) rendered INSIDE the preview stage by Preview/MaskOverlay —
+        the editable grips live in the shared inputs family.
    Tokens only (theme.css); editor-blue accent matches the transform handles. */
 
 /* ── 1. docked drawer (the shared Drawer, modal=false: no scrim, the preview stays usable) ── */
@@ -104,20 +103,3 @@
   touch-action: none;
   background: transparent;
 }
-/* corner / vertex grips — the editor-blue square handle from TransformHandles. */
-.mk-handle {
-  position: absolute;
-  width: 12px;
-  height: 12px;
-  margin: calc(var(--space-1_5) * -1);                /* centre the grip on its point */
-  background: var(--cut);
-  border: 1.5px solid var(--media-focus);
-  border-radius: var(--radius-xs);
-  box-shadow: 0 1px 3px var(--guide-shadow);
-  z-index: calc(var(--z-playhead) + 3);
-  pointer-events: auto;
-  touch-action: none;
-}
-.mk-handle:hover { background: var(--cut-ink); }
-.mk-handle--vertex { border-radius: var(--radius-round); cursor: grab; }
-.mk-handle--vertex:active { cursor: grabbing; }

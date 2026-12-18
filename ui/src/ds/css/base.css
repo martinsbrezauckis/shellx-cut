@@ -57,6 +57,7 @@
   box-shadow: var(--shadow-pop); font: var(--type-caption); text-align: start; overflow-wrap: anywhere;
 }
 .ds-tip--reason { padding: var(--space-1_5) var(--space-2); }
+.ds-tip[data-ds-tip="label"] { pointer-events: none; }
 .ds-tip__name { display: inline-flex; align-items: center; gap: var(--space-2); }
 .ds-tip--reason .ds-tip__name { color: var(--ink-2); }
 .ds-tip__key {

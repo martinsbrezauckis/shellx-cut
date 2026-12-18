@@ -20,6 +20,7 @@ pub(super) struct Probe {
     pub(super) frames: u64,
     pub(super) duration_ms: u64,
     pub(super) outpoint_us: u64,
+    pub(super) timebase: (u64, u64),
     pub(super) nominal_fps: (u32, u32),
 }
 
@@ -247,8 +248,56 @@ pub(super) fn probe(path: &Path) -> Result<Probe, CutError> {
         frames,
         duration_ms,
         outpoint_us,
+        timebase,
         nominal_fps,
     })
+}
+
+/// Concat places each run in the input time base, before the output MP4 clock
+/// applies. On a 600 Hz clock a requested 1838 ms cut becomes 1838.333 ms.
+/// If any cut falls between ticks, remux all staged runs on the same finer
+/// clock. Keep source origins for the original edit-list outpoints.
+pub(super) fn align_cut_clock(
+    private: &super::recovery::private_output::RunDir,
+    (num, den): (u64, u64),
+    durations: &[u64],
+) -> Result<(), CutError> {
+    // All runs share a checked time base. The last duration sets no next cut.
+    if durations
+        .windows(2)
+        .all(|pair| (pair[0] * den).is_multiple_of(1000 * num))
+    {
+        return Ok(());
+    }
+    for index in 0..durations.len() {
+        let output = private.file(&format!("run-{index:06}.mp4"));
+        let source = private.file("native-clock.mp4");
+        std::fs::rename(&output, &source)
+            .map_err(|_| refused("The camera run could not be staged for clock alignment."))?;
+        let mut cmd = Command::new(cut_media::toolpath::ffmpeg());
+        cmd.args(["-v", "error", "-nostdin", "-n", "-copyts"]);
+        cut_media::ffmpeg::push_ffmpeg_literal_input(&mut cmd, &source)
+            .map_err(|_| refused("The camera input could not be prepared."))?;
+        cmd.args([
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "copy",
+            "-map_metadata",
+            "-1",
+            "-video_track_timescale",
+            "1000000",
+            "-movie_timescale",
+            "1000000",
+            "-avoid_negative_ts",
+            "disabled",
+        ])
+        .arg(super::strip_verbatim_prefix(&output));
+        execute(&mut cmd, "align camera run clock")?;
+        std::fs::remove_file(source)
+            .map_err(|_| refused("The temporary camera copy could not be removed."))?;
+    }
+    Ok(())
 }
 
 /// A replacement device may report a different native picture size or rate.

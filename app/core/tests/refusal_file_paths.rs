@@ -31,7 +31,7 @@ fn import_read_names_the_media_file() {
 }
 
 #[test]
-fn a_file_operation_error_keeps_the_os_words_out_of_its_message() {
+fn a_file_operation_names_the_file_but_keeps_native_details_off_the_wire() {
     let path = std::path::Path::new("/some/dir/project.json");
     let error = cut_core::CutError::file_operation(
         "save the project file",
@@ -40,12 +40,18 @@ fn a_file_operation_error_keeps_the_os_words_out_of_its_message() {
     );
     assert_eq!(
         error.message,
-        "Could not save the project file '/some/dir/project.json'"
+        "Could not save the project file '/some/dir/project.json'. The file or folder was not found"
     );
-    assert!(!error.message.contains("os error"), "{}", error.message);
-    assert!(error.cause.contains("os error"), "{}", error.cause);
+    let diagnostic = error.io_diagnostic.as_ref().unwrap();
+    assert_eq!(diagnostic.kind, std::io::ErrorKind::NotFound);
+    assert_eq!(diagnostic.native_code, Some(2));
+    let wire = serde_json::to_string(&error).unwrap();
+    assert!(
+        !wire.contains("os error") && !wire.contains("native_code"),
+        "{wire}"
+    );
     assert!(matches!(
         error.marker,
-        Some(cut_core::ErrorMarker::PathInTextOutsideCause(_))
+        Some(cut_core::ErrorMarker::PathInText(_))
     ));
 }

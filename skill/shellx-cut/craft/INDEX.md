@@ -19,8 +19,8 @@ contracts.
 | [platform-deliverables.md](platform-deliverables.md) | exporting — YouTube/Shorts/LinkedIn/podcast specs, NLE handoff, multi-platform masters |
 | [review-discipline.md](review-discipline.md) | ALWAYS — the self-review doctrine: diff before render, render ladder, receipt reading order, when to escalate |
 | [fix-failed-checks.md](fix-failed-checks.md) | any verify.checks failure — per-check evidence reading + concrete remediation verbs + the 2-round escalation cap |
-| [generate-director-questioning.md](generate-director-questioning.md) | guiding Generate storyboard intake in Agent Chat — one focused question per turn, stated/inferred/missing fields |
-| [generate-storyboard-planning.md](generate-storyboard-planning.md) | planning multi-scene storyboards with `generate.storyboard` — real template IDs, explicit missing assets, evidence before preview/insert claims |
+| [generate-director-questioning.md](generate-director-questioning.md) | clarifying a storyboard brief one question at a time — Agent Chat hands the brief back to the user for planning in Generate or through authorized direct MCP |
+| [generate-storyboard-planning.md](generate-storyboard-planning.md) | planning scenes in Generate or through authorized direct MCP with `generate.storyboard` — real template IDs, missing assets, evidence for preview or insertion |
 
 ## Reading order for a first job
 

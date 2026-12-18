@@ -1,6 +1,6 @@
 //! Product-owned admission for the prepared standard RVM matte runtime.
 //!
-//! The Runner verifies the generic interpreter/import inventory. This module
+//! Cut verifies the interpreter and imported modules. This module
 //! selects Cut's one semantic RVM asset and the bundled runner beside the
 //! already-admitted `instruments.py`; it deliberately does not select any
 //! mutable matte setting, environment override, app-data file, or HTTP route.

@@ -1,6 +1,3 @@
-/* Settings is the shared Drawer; the rail needs more room than its lg width, so only the width is Settings' own. */
-.ds-drawer.settings-drawer { width: min(1040px, 100%); }
-.settings-drawer .ds-drawer__body { padding: 0; gap: 0; overflow: hidden; }
 .settings-search-wrap {
   flex: none;
   min-width: 0;
@@ -9,40 +6,6 @@
   background: var(--surface);
 }
 
-.settings-layout {
-  min-height: 0;
-  flex: 1 1 auto;
-  display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
-}
-.settings-category-select-wrap { display: none; }
-.settings-nav {
-  min-height: 0;
-  padding: var(--space-3) var(--space-2);
-  overflow-y: auto;
-  border-right: 1px solid var(--hairline);
-  background: var(--surface-2);
-}
-.settings-body {
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  padding: clamp(18px, 3vw, 34px);
-  scroll-padding-block: var(--space-5);
-  background: var(--surface);
-}
-
 .settings-search-results { max-width: 720px; margin: 0 auto; }
 .settings-search-results h3 { margin: 0; color: var(--ink); font-size: var(--fs-2xl); }
 .settings-search-results > p { margin: var(--space-1_5) 0 var(--space-4); color: var(--ink-3); font-size: var(--fs-md); }
-@media (max-width: 1120px) {
-  .settings-layout { display: flex; flex-direction: column; overflow: hidden; }
-  .settings-category-select-wrap {
-    display: block;
-    padding: var(--space-2) var(--space-3);
-    border-bottom: 1px solid var(--hairline);
-    background: var(--surface-2);
-  }
-  .settings-nav { display: none; }
-  .settings-body { flex: 1 1 auto; padding: var(--space-4); }
-}

@@ -222,22 +222,27 @@ const EDGES_APPLY: &str =
     "a content type for quality checks is chosen for this export (profile), e.g. by autopilot.run";
 
 /// Scope the delivery standards to what was asked (see the module note).
-/// A check asked for by name (a loudness target, an explicit profile) is
-/// never silently waived: even on a timeline without sound it runs on the
-/// rendered output (or reads "not measured" when it could not be). Checks a
-/// profile waived stay waived; that waiver is recorded in the row.
+/// An explicit loudness target still requests a measurement, even when
+/// the profile's default loudness check would not apply. Checks a profile
+/// waived stay waived, with that waiver recorded in the row.
 pub fn apply_request(
     checks: &mut [CheckResult],
     facts: &crate::checks::RenderFacts,
     req: Requested,
 ) {
+    // Sound is not applicable only when the edit has no audio clips and
+    // the finished file was probed and has no audio stream. A failed probe
+    // or a missing expected stream must still trigger the profile check.
+    let picture_only = checks
+        .iter()
+        .any(|c| c.name == "silent_output" && cut_core::is_not_applicable(c));
     for check in checks.iter_mut() {
         if check.details.get("waived_by_profile").is_some() {
             continue;
         }
         if cut_core::is_not_applicable(check) {
             match check.name.as_str() {
-                cn::LUFS if req.loudness_target.is_some() || req.editorial => {
+                cn::LUFS if req.loudness_target.is_some() || (req.editorial && !picture_only) => {
                     *check = crate::checks::lufs(facts, req.loudness_target.unwrap_or(-16.0), 2.0)
                 }
                 cn::SILENCE_AT_EDGES if req.editorial => {
@@ -467,6 +472,71 @@ mod tests {
         let r = rows_with(&forged, &checks, &MeasuredSources::new());
         assert!(r.iter().all(|c| c.details.get("status").is_none()), "{r:?}");
         assert!(!r[2].pass);
+    }
+
+    #[test]
+    fn profile_loudness_skips_only_a_confirmed_picture_only_export() {
+        let mut p = project(json!({"has_audio": false}), None);
+        let mut facts = crate::RenderFacts {
+            duration_ms: 2_000,
+            loudness: None,
+            output_report: None,
+            streams: vec![cut_media::probe::StreamExtent {
+                kind: "video".into(),
+                index: 0,
+                duration_ms: Some(2_000),
+                frames: Some(60),
+            }],
+        };
+        let levels = |p: &Project, facts: &crate::RenderFacts, target| {
+            crate::run_all_for_export(
+                p,
+                &edl_from_project(p),
+                &[],
+                facts,
+                &[],
+                Some(crate::FootageProfile::TalkingHead),
+                target,
+                &measured(false, false),
+            )
+            .into_iter()
+            .find(|c| c.name == cn::LUFS)
+            .unwrap()
+        };
+        let skipped = levels(&p, &facts, None);
+        assert!(cut_core::is_not_applicable(&skipped), "{skipped:?}");
+        assert_eq!(skipped.evidence, json!({}));
+        assert!(!levels(&p, &facts, Some(-23.0)).pass);
+
+        // A placed audio clip makes a missing stream a problem.
+        let clip = serde_json::from_value(
+            json!({"id": "ac1", "asset": "a1", "src_in_ms": 0, "src_out_ms": 2_000}),
+        )
+        .unwrap();
+        p.track_mut("a1t").unwrap().clips.push(clip);
+        assert!(!levels(&p, &facts, None).pass);
+        p.track_mut("a1t").unwrap().clips.clear();
+
+        // Unknown streams, an unmeasurable audio stream, and quiet audio
+        // must not be mistaken for a picture-only file.
+        let video = facts.streams.pop().unwrap();
+        assert!(!levels(&p, &facts, None).pass);
+        facts.streams.push(video);
+        facts.streams.push(cut_media::probe::StreamExtent {
+            kind: "audio".into(),
+            index: 1,
+            duration_ms: Some(2_000),
+            frames: None,
+        });
+        assert!(!levels(&p, &facts, None).pass);
+        facts.loudness = Some(crate::types::Loudness {
+            integrated_lufs: -24.4,
+            true_peak_dbtp: -9.5,
+            windows: vec![],
+        });
+        let quiet = levels(&p, &facts, None);
+        assert!(!quiet.pass);
+        assert_eq!(quiet.evidence["integrated_lufs"], -24.4);
     }
 
     /// A check asked for by name is never silently waived: a loudness target on

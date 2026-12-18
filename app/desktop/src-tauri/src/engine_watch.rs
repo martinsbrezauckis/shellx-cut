@@ -23,7 +23,7 @@ pub(crate) fn mark_ending() {
     ENDING.store(true, Ordering::SeqCst);
 }
 
-fn ending() -> bool {
+pub(crate) fn ending() -> bool {
     ENDING.load(Ordering::SeqCst)
 }
 

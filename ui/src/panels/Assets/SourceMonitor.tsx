@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Availability, availabilitySentence, greyAnswer, useAvailability, useControl } from '../../lib/availability'
 import { Button } from '../../ds/controls'
 import { Select, TextField } from '../../ds/inputs'
+import { MediaPlayer } from '../../ds/containers'
 import { Dialog } from '../../ds/overlays'
 import { callVerb, sourceUrl, type Project } from '../../lib/client'
+import { formatTemporalTime as formatTime } from '../../lib/formatTemporalTime'
 import { messageWithNextStep } from '../../lib/jobFailureText'
 import { humanFailureMessage } from '../../lib/userActionFeedback'
 import { scopeMediaUrl } from '../../lib/mediaScope'
@@ -25,6 +27,8 @@ import { requestSourceNavigation } from '../../app/sourceNavigation'
 import { Icon } from '../../icons'
 import { useReleasedMediaRef } from '../Preview/mediaElementRelease'
 import { assetUsesFromSequenceIndex, type AssetUse } from './assetUses'
+import { DrawnTitlePreview } from './DrawnTitlePreview'
+import { assetMediaKind } from './mediaReadiness'
 import SourceWaveform from './SourceWaveform'
 import './source-monitor.css'
 
@@ -47,13 +51,7 @@ interface SourceMonitorProps {
   onClose: () => void
 }
 
-function formatTime(ms: number): string {
-  const total = Math.max(0, Math.round(ms))
-  const minutes = Math.floor(total / 60_000)
-  const seconds = Math.floor((total % 60_000) / 1000)
-  const millis = total % 1000
-  return `${minutes}:${String(seconds).padStart(2, '0')}.${String(millis).padStart(3, '0')}`
-}
+const revealUses = (list: HTMLElement | null) => list?.scrollIntoView({ block: 'nearest' })
 
 export default function SourceMonitor({ asset, project, playheadMs, initialMs = 0, onProjectChanged, onSequenceChanged, onClose }: SourceMonitorProps) {
   const desktopAvailability = useAvailability('shell.desktop')
@@ -63,23 +61,32 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
   const overwriteFocusPending = useRef(false)
   const backdropArmedAt = useRef(Date.now() + 500)
   const initialSeekApplied = useRef(false)
-  const [durationMs, setDurationMs] = useState(Math.max(0, asset.durationMs))
+  // The engine edits the registered source. A proxy can be shorter or include audio padding.
+  const registeredMs = Number.isFinite(asset.durationMs) ? Math.max(0, Math.round(asset.durationMs)) : 0
+  const [measuredMs, setMeasuredMs] = useState(0)
+  const durationMs = registeredMs || measuredMs
+  const playableMs = Math.min(durationMs, measuredMs || durationMs)
   const [stillDurationInput, setStillDurationInput] = useState(String(STILL_OVERWRITE_DEFAULT_DURATION_MS / 1000))
-  const [currentMs, setCurrentMs] = useState(Math.max(0, initialMs))
-  const [inMs, setInMs] = useState(0)
-  const [outMs, setOutMs] = useState(Math.max(0, asset.durationMs))
+  const [positionMs, setPositionMs] = useState(Math.max(0, Math.round(initialMs)))
+  const currentMs = Math.min(positionMs, playableMs)
+  const [markedIn, setMarkedIn] = useState(0)
+  const [markedOut, setMarkedOut] = useState<number | null>(null)
+  const sourceOut = Math.min(markedOut ?? durationMs, durationMs)
+  const sourceIn = Math.min(markedIn, Math.max(0, sourceOut - 1))
   const [operation, setOperation] = useState<'insert' | 'overwrite' | null>(null)
   const [playing, setPlaying] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   const [sourceFileBusy, setSourceFileBusy] = useState(false)
+  const source = project.assets?.[asset.id]
+  const isTitle = !!source && assetMediaKind(source) === 'title'
+  const isStill = asset.kind === 'image'
   const mediaResource = (asset.proxy ? scopeMediaUrl(asset.proxy) : '') || sourceUrl(asset.id)
-  const mediaSrc = useEditorMediaElement(mediaRef, asset.kind === 'image' ? null : mediaResource, message => {
+  const mediaSrc = useEditorMediaElement(mediaRef, isStill || isTitle ? null : mediaResource, message => {
     setPlaying(false)
     setNote(message)
   })
-  const stillSrc = useEditorMediaUrl(asset.kind === 'image' ? sourceUrl(asset.id) : null, message => setNote(message))
+  const stillSrc = useEditorMediaUrl(isStill ? sourceUrl(asset.id) : null, message => setNote(message))
   const overwriteTargets = useMemo(() => sourceOverwriteTrackTargets(project), [project])
-  const isStill = asset.kind === 'image'
   const sourceHasVideo = asset.kind === 'video' || isStill
   // Placement keeps its existing boolean readiness; availability keeps the raw probe.
   const sourceHasAudio = !isStill && (asset.kind === 'audio' || !!asset.hasAudio)
@@ -137,27 +144,25 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
     const seconds = mediaRef.current?.duration
     if (!seconds || !Number.isFinite(seconds)) return
     const measured = Math.max(0, Math.round(seconds * 1000))
-    setDurationMs(measured)
-    setOutMs((value) => value > 0 ? Math.min(value, measured) : measured)
+    setMeasuredMs(measured)
     if (!initialSeekApplied.current && mediaRef.current) {
-      const seekMs = Math.max(0, Math.min(measured - 1, Math.round(initialMs)))
+      const endMs = Math.min(registeredMs || measured, measured)
+      const seekMs = Math.max(0, Math.min(endMs - 1, Math.round(initialMs)))
       mediaRef.current.currentTime = seekMs / 1000
-      setCurrentMs(seekMs)
+      setPositionMs(seekMs)
       initialSeekApplied.current = true
     }
   }
 
   const markIn = () => {
-    if (busy) return // a placement is running: a second click is ignored while it runs
-    const next = Math.min(currentMs, Math.max(0, outMs - 1))
-    setInMs(next)
+    if (busy || !durationMs) return
+    setMarkedIn(Math.min(currentMs, sourceOut - 1, playableMs - 1))
     setNote(null)
   }
 
   const markOut = () => {
-    if (busy) return
-    const next = Math.max(currentMs, Math.min(durationMs, inMs + 1))
-    setOutMs(next)
+    if (busy || !durationMs) return
+    setMarkedOut(Math.max(currentMs, sourceIn + 1))
     setNote(null)
   }
 
@@ -180,15 +185,14 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
   const seekSource = (nextMs: number) => {
     const media = mediaRef.current
     if (!media || durationMs <= 0) return
-    const next = Math.max(0, Math.min(durationMs, Math.round(nextMs)))
+    const next = Math.max(0, Math.min(playableMs, Math.round(nextMs)))
     media.currentTime = next / 1000
-    // The native seek event arrives asynchronously. Update the Source Monitor
-    // readout now so a waveform seek is immediate and then remains in sync.
-    setCurrentMs(next)
+    // Show the waveform seek immediately, before the native seek event arrives.
+    setPositionMs(next)
     setNote(null)
   }
 
-  const markedRangeReady = durationMs > 0 && outMs > inMs
+  const markedRangeReady = sourceOut > sourceIn
   const insertTargets = useMemo(
     () => resolvePlacementTargets(project, { asset: asset.id, kind: asset.kind }),
     [asset.id, asset.kind, project],
@@ -218,9 +222,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
         : 'ready'
 
   const insert = async () => {
-    const sourceIn = Math.max(0, Math.round(inMs))
-    const sourceOut = Math.min(durationMs, Math.round(outMs))
-    if (busy || sourceOut <= sourceIn || !insertPosition.ok) return
+    if (busy || !markedRangeReady || !insertPosition.ok) return
     setOperation('insert')
     setNote(null)
     try {
@@ -283,9 +285,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
   }, [operation])
 
   const overwrite = async () => {
-    const sourceIn = Math.max(0, Math.round(inMs))
-    const sourceOut = Math.min(durationMs, Math.round(outMs))
-    if (busy || !hasOverwriteTarget || !overwritePosition.ok || (!isStill && sourceOut <= sourceIn) || (isStill && !stillDurationValid)) return
+    if (busy || !hasOverwriteTarget || !overwritePosition.ok || (!isStill && !markedRangeReady) || (isStill && !stillDurationValid)) return
     setOperation('overwrite')
     setNote(null)
     try {
@@ -323,10 +323,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
 
   const toggleUses = async () => {
     if (usesBusy) return
-    if (usesOpen) {
-      setUsesOpen(false)
-      return
-    }
+    if (usesOpen) return setUsesOpen(false)
     setUsesOpen(true)
     setUsesBusy(true)
     setUsesNote(null)
@@ -412,16 +409,15 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
     ref: releasedMediaRef,
     className: 'source-monitor__media',
     src: mediaSrc,
-    controls: true,
     preload: 'metadata' as const,
     onLoadedMetadata: syncDuration,
     onDurationChange: syncDuration,
-    onTimeUpdate: () => setCurrentMs(Math.max(0, Math.round((mediaRef.current?.currentTime ?? 0) * 1000))),
-    onSeeked: () => setCurrentMs(Math.max(0, Math.round((mediaRef.current?.currentTime ?? 0) * 1000))),
+    onTimeUpdate: () => setPositionMs(Math.max(0, Math.round((mediaRef.current?.currentTime ?? 0) * 1000))),
+    onSeeked: () => setPositionMs(Math.max(0, Math.round((mediaRef.current?.currentTime ?? 0) * 1000))),
     onPlay: () => setPlaying(true),
     onPause: () => setPlaying(false),
     onEnded: () => setPlaying(false),
-    onError: () => { setPlaying(false); setNote('This source could not be played.') },
+    onError: () => setPlaying(false),
   }
 
   const overwriteReason = overwriteAnswer.state !== 'ready' ? overwriteAnswer.reason : null
@@ -430,13 +426,13 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
     <Dialog
       size="lg"
       className="source-monitor"
-      title={<span className="source-monitor__title" data-cut-source-monitor-title title={asset.name}>{asset.name}</span>}
+      title={<span className="source-monitor__title" data-cut-source-monitor-title>{asset.name}</span>}
       description="Source monitor"
       closeLabel="Close source monitor"
       closeProps={{ 'data-cut-source-monitor-close': '' }}
       scrimProps={{ 'data-cut-source-monitor-backdrop': '' }}
       data-cut-source-monitor={asset.id}
-      data-cut-source-monitor-kind={asset.kind}
+      data-cut-source-monitor-kind={isTitle ? 'title' : asset.kind}
       // A process-bound native menu click can finish after this dialog mounts on Linux/Wayland: a click on the
       // scrim in the first half second is ignored so one click cannot both open and dismiss the monitor.
       onClose={(reason) => {
@@ -447,12 +443,8 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
       footer={(
         <div className="source-monitor__footer">
           {(note ?? usesNote) && <span className="source-monitor__note" data-cut-source-note>{note ?? usesNote}</span>}
-          <Button
-            size="sm"
-            data-cut-action="source-monitor-all-uses"
-            data-cut-source-all-uses
-            aria-expanded={usesOpen}
-            busy={usesBusy}
+          <Button size="sm" data-cut-action="source-monitor-all-uses" data-cut-source-all-uses
+            aria-expanded={usesOpen} busy={usesBusy}
             onClick={() => void toggleUses()}
           >
             {usesBusy ? 'Loading' : usesOpen ? 'Hide uses' : 'All uses'}
@@ -464,11 +456,10 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
               <Button size="sm" data-cut-action="reveal-source-file" data-cut-source-reveal-file={asset.id} busy={sourceFileBusy} tooltip="Reveal this registered local source file in the desktop file manager" icon={<Icon name="file" size={14} />} onClick={() => void revealSourceFile()}>{sourceFileBusy ? 'Revealing' : 'Source file'}</Button>
             </Availability>
           </div>
-          <div className="source-monitor__actions">
+          {!isTitle && <div className="source-monitor__actions">
             {!isStill && (
               <Button
-                data-cut-action="source-insert"
-                data-cut-source-insert
+                data-cut-action="source-insert" data-cut-source-insert
                 data-cut-source-insert-state={insertState}
                 availability={insertAnswer}
                 busy={operation === 'insert'}
@@ -482,8 +473,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
             <Button
               ref={overwriteButtonRef}
               variant="primary"
-              data-cut-action="source-overwrite"
-              data-cut-source-overwrite
+              data-cut-action="source-overwrite" data-cut-source-overwrite
               data-cut-source-overwrite-state={overwriteState}
               availability={overwriteAnswer}
               busy={operation === 'overwrite'}
@@ -492,18 +482,19 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
             >
               {operation === 'overwrite' ? 'Overwriting' : isStill ? 'Overwrite still' : 'Overwrite range'}
             </Button>
-          </div>
+          </div>}
         </div>
       )}
     >
-      <div className={`source-monitor__stage source-monitor__stage--${asset.kind}`}>
-        {asset.kind === 'video'
-          ? <video {...mediaProps} playsInline />
-          : asset.kind === 'audio'
-            ? <audio {...mediaProps} />
-            : <img className="source-monitor__still" data-cut-source-still-preview src={stillSrc} alt={`Still preview: ${asset.name}`} onError={() => setNote('This still could not be shown.')} />}
-      </div>
-
+      {isTitle ? <DrawnTitlePreview project={project} assetId={asset.id} /> : <>
+      {isStill
+        ? <div className="source-monitor__stage source-monitor__stage--image">
+            <img className="source-monitor__still" data-cut-source-still-preview src={stillSrc} alt={`Still preview: ${asset.name}`} onError={() => setNote('This still could not be shown.')} />
+          </div>
+        : <MediaPlayer className={`source-monitor__stage source-monitor__stage--${asset.kind}`} label={`Source: ${asset.name}`}
+            failure="This source could not play. Check the file and reopen Source Monitor.">
+            {asset.kind === 'video' ? <video {...mediaProps} playsInline /> : <audio {...mediaProps} />}
+          </MediaPlayer>}
       {!isStill && <div className="source-monitor__readout" aria-live="polite">
         <span data-cut-source-current>{formatTime(currentMs)}</span>
         <Button
@@ -525,16 +516,16 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
         asset={asset.id}
         durationMs={durationMs}
         currentMs={currentMs}
-        inMs={inMs}
-        outMs={outMs}
+        inMs={sourceIn}
+        outMs={sourceOut}
         onSeek={seekSource}
       />}
 
       {!isStill && <div className="source-monitor__marks">
         <Button size="sm" data-cut-source-mark-in onClick={markIn}>Mark In</Button>
-        <output data-cut-source-in>{formatTime(inMs)}</output>
-        <span className="source-monitor__range">{formatTime(Math.max(0, outMs - inMs))}</span>
-        <output data-cut-source-out>{formatTime(outMs)}</output>
+        <output data-cut-source-in>{formatTime(sourceIn)}</output>
+        <span className="source-monitor__range">{formatTime(sourceOut - sourceIn)}</span>
+        <output data-cut-source-out>{formatTime(sourceOut)}</output>
         <Button size="sm" data-cut-source-mark-out onClick={markOut}>Mark Out</Button>
       </div>}
 
@@ -606,8 +597,10 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
           {overwriteReason ?? (isStill ? 'Still replaces content at the playhead.' : 'Selected source range replaces content at the playhead.')}
         </span>
       </div>
+      </>}
 
-      {usesOpen && <section className="source-monitor__uses" data-cut-source-uses aria-label={`All uses of ${asset.name}`}>
+      {usesOpen && <section ref={usesBusy ? undefined : revealUses}
+        className="source-monitor__uses" data-cut-source-uses aria-label={`All uses of ${asset.name}`}>
         <div className="source-monitor__uses-head">
           <strong>All uses</strong>
           {uses && <span data-cut-source-use-count>{uses.length}</span>}
@@ -626,7 +619,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
             onClick={() => void openUse(use)}
           >
             <span>{use.sequenceName}{use.active ? ' · current' : ''}</span>
-            <span>{use.trackId} · {formatTime(use.atMs)}</span>
+            <span> · {use.trackId} · {formatTime(use.atMs)}</span>
           </Button>
         ))}
         {usesTruncated && <p className="source-monitor__uses-note" data-cut-source-uses-truncated>Only the first 500 matching clips were checked.</p>}

@@ -66,15 +66,27 @@ pub(crate) fn for_job_result_error(job_id: &str, error: CutError) -> CutError {
 /// carry its own words in any of them. A code that is not a short snake-case
 /// token is itself replaced, so the code field cannot carry text either.
 pub(crate) fn for_stored_error(error: CutError) -> CutError {
-    let code = if is_code_token(&error.code) {
-        error.code
-    } else {
-        error_codes::JOB_FAILED.to_string()
-    };
-    let (message, cause) = fixed_for(&code);
-    let mut mapped = CutError::new(&code, message, cause);
+    let mut mapped = fixed_stored_error(&error.code);
     mapped.at_ms = error.at_ms;
     mapped
+}
+
+fn fixed_stored_error(code: &str) -> CutError {
+    let code = if is_code_token(code) {
+        code
+    } else {
+        error_codes::JOB_FAILED
+    };
+    let (message, cause) = fixed_for(code);
+    let action = match code {
+        error_codes::FFMPEG => "Check that the source media plays, then try again.",
+        error_codes::IO => "Check file access and free disk space, then try again.",
+        error_codes::SIDECAR => {
+            "Check the analysis tools in Settings, then run the analysis again."
+        }
+        _ => "Review the project files and job settings before starting the work again.",
+    };
+    CutError::new(code, message, cause).with_suggested_action(action)
 }
 
 fn is_code_token(code: &str) -> bool {
@@ -216,21 +228,18 @@ fn sanitize_warning_line(line: &str) -> String {
     "A background step reported a problem before finishing.".into()
 }
 
-fn sanitize_cut_error_json(value: &mut Value) {
-    if let Ok(err) = serde_json::from_value::<CutError>(value.clone()) {
-        let clean = sanitize_legacy_error(err);
-        if let Ok(serialized) = serde_json::to_value(clean) {
-            *value = serialized;
+fn sanitize_cut_error_json(value: &mut Value, map_error: fn(CutError) -> CutError) {
+    let clean = match serde_json::from_value::<CutError>(value.clone()) {
+        Ok(error) => map_error(error),
+        Err(_) => {
+            let code = value
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            fixed_stored_error(code)
         }
-        return;
-    }
-    let code = value
-        .get("code")
-        .and_then(Value::as_str)
-        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-        .unwrap_or(error_codes::JOB_FAILED);
-    let (msg, cause) = fixed_for(code);
-    if let Ok(serialized) = serde_json::to_value(CutError::new(code, msg, cause)) {
+    };
+    if let Ok(serialized) = serde_json::to_value(clean) {
         *value = serialized;
     }
 }
@@ -266,6 +275,12 @@ fn is_raw_ffmpeg_runtime_detail(text: &str) -> bool {
 /// inside a job's `result` JSON. Leaves intentional artifact paths (`path`,
 /// `receipt`, `manifest_path`, etc.) untouched.
 pub(crate) fn sanitize_job_result(result: &mut Value) {
+    sanitize_result_with(result, sanitize_legacy_error);
+}
+
+/// Live producers supply their own actions. Nested errors read from disk
+/// must use Cut's fixed guidance even when they deserialize successfully.
+fn sanitize_result_with(result: &mut Value, map_error: fn(CutError) -> CutError) {
     let Some(obj) = result.as_object_mut() else {
         return;
     };
@@ -300,12 +315,12 @@ pub(crate) fn sanitize_job_result(result: &mut Value) {
     if let Some(jobs) = obj.get_mut("jobs").and_then(Value::as_array_mut) {
         for entry in jobs {
             if let Some(err) = entry.get_mut("error").filter(|v| !v.is_null()) {
-                sanitize_cut_error_json(err);
+                sanitize_cut_error_json(err, map_error);
             }
         }
     }
     if let Some(verr) = obj.get_mut("verification_error").filter(|v| !v.is_null()) {
-        sanitize_cut_error_json(verr);
+        sanitize_cut_error_json(verr, map_error);
     }
     if let Some(reason) = obj.get_mut("verification_reason") {
         if let Some(text) = reason.as_str() {
@@ -331,7 +346,7 @@ pub(crate) fn sanitize_job_result(result: &mut Value) {
                 continue;
             };
             if let Some(rerr) = details.get_mut("runtime_error").filter(|v| !v.is_null()) {
-                sanitize_cut_error_json(rerr);
+                sanitize_cut_error_json(rerr, map_error);
             }
             if let Some(reason) = details.get_mut("reason") {
                 if let Some(text) = reason.as_str() {
@@ -389,7 +404,7 @@ pub(crate) fn sanitize_job_result(result: &mut Value) {
             if let Some(providers) = entry.get_mut("providers").and_then(Value::as_array_mut) {
                 for p in providers {
                     if let Some(err) = p.get_mut("error").filter(|v| !v.is_null()) {
-                        sanitize_cut_error_json(err);
+                        sanitize_cut_error_json(err, map_error);
                     }
                 }
             }
@@ -400,7 +415,7 @@ pub(crate) fn sanitize_job_result(result: &mut Value) {
             {
                 for ce in cov_errors {
                     if let Some(err) = ce.get_mut("error").filter(|v| !v.is_null()) {
-                        sanitize_cut_error_json(err);
+                        sanitize_cut_error_json(err, map_error);
                     }
                 }
             }
@@ -409,7 +424,7 @@ pub(crate) fn sanitize_job_result(result: &mut Value) {
                 .and_then(Value::as_object_mut)
             {
                 if let Some(err) = details.get_mut("error").filter(|v| !v.is_null()) {
-                    sanitize_cut_error_json(err);
+                    sanitize_cut_error_json(err, map_error);
                 }
             }
         }
@@ -423,7 +438,7 @@ pub(crate) fn remap_saved_job_record(record: &mut JobRecord) {
         record.error = Some(sanitize_legacy_error(error));
     }
     if let Some(result) = record.result.as_mut() {
-        sanitize_job_result(result);
+        sanitize_result_with(result, for_stored_error);
     }
     if let Some(message) = record.persistence_error.as_mut() {
         let lower = message.to_ascii_lowercase();
@@ -443,5 +458,36 @@ pub(crate) fn remap_saved_job_record(record: &mut JobRecord) {
                 "Could not save the job status to the project folder. Check disk space and write access to the project folder, then try again.".into()
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn live_nested_errors_keep_the_action_written_by_cut() {
+        let mut result = json!({"verification_error": {
+            "code": "io", "message": "Could not write the report",
+            "cause": "The disk is full.", "suggested_action": "Choose another folder."
+        }});
+        let original = result.clone();
+        sanitize_job_result(&mut result);
+        assert_eq!(result, original);
+    }
+
+    #[test]
+    fn malformed_nested_errors_cannot_supply_a_code_or_instructions_as_free_text() {
+        let mut result = json!({"verification_error": {
+            "code": "x".repeat(41), "suggested_action": "Use the old instructions"
+        }});
+        sanitize_job_result(&mut result);
+        let error = &result["verification_error"];
+        assert_eq!(error["code"], error_codes::JOB_FAILED);
+        assert_eq!(
+            error["suggested_action"],
+            "Review the project files and job settings before starting the work again."
+        );
     }
 }

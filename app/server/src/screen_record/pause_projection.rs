@@ -223,7 +223,7 @@ fn validate_event_run_identity(
                     journal_run.sequence
                 )));
             }
-            // ARCH-TIME-01: `Settings.fps` is the legacy f32 render timebase.
+            // `Settings.fps` is the legacy f32 render timebase.
             // It cannot prove or reject fractional request intent; optional
             // CaptureCadence@1 stays on the journal/projection metadata path.
             if !journal.intent().record_keys && !event_run.events.keys.is_empty() {

@@ -64,7 +64,11 @@
   overflow: hidden;
   background: var(--media-well);
 }
-.source-monitor__stage--video { aspect-ratio: 16 / 9; }
+.source-monitor__stage--video {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+}
 .source-monitor__stage--audio { min-height: 120px; padding: var(--space-5); }
 .source-monitor__stage--image { min-height: 180px; aspect-ratio: 16 / 9; }
 .source-monitor__media {
@@ -73,7 +77,15 @@
   max-width: 100%;
   max-height: min(54vh, 520px);
 }
-.source-monitor__stage--video .source-monitor__media { height: 100%; object-fit: contain; }
+/* The dialog can shrink the stage below 16:9. Fit its final box without
+   letting the video's intrinsic size enlarge the grid track. */
+.source-monitor__stage--video .source-monitor__media {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  height: 100%;
+  object-fit: contain;
+}
 .source-monitor__still { display: block; width: 100%; height: 100%; max-height: min(54vh, 520px); object-fit: contain; }
 
 .source-monitor__readout {
@@ -243,6 +255,8 @@
 .source-monitor__target-status { grid-column: 2 / -1; font-weight: var(--fw-regular); }
 
 .source-monitor__uses {
+  flex: none; /* Keep the rows intact and let the dialog body scroll. */
+  scroll-margin-block-end: var(--space-4);
   max-height: 184px;
   overflow: auto;
   border-top: 1px solid var(--hairline);
@@ -342,6 +356,7 @@
 .source-monitor__overwrite { background: var(--surface-3); }
 
 @media (max-width: 560px) {
+  .source-waveform { padding-inline: var(--space-1); }
   .source-monitor__backdrop { padding: var(--space-2); }
   .source-monitor { width: 100%; max-height: calc(100vh - 16px); }
   .source-monitor__stage { min-height: 120px; }

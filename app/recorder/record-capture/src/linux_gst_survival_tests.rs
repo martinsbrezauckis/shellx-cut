@@ -14,7 +14,22 @@ use super::{capture_continuous, GstContinuousCapture, GstSource};
 use crate::checkpoint::Checkpoints;
 use crate::linux_gst_native::{sxc_linux_gst_test_post_error, sxc_linux_gst_test_resize};
 use crate::linux_gst_publisher::{BackgroundGstPublisher, ClosedFragment, PUBLISH_QUEUE_LIMIT};
-use crate::CheckpointConfig;
+use crate::{CaptureReadiness, CheckpointConfig};
+
+fn wait_for_first_picture(
+    readiness: &CaptureReadiness,
+    stop: &AtomicBool,
+) -> Result<(), &'static str> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !readiness.status().ready && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !readiness.status().ready {
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        return Err("synthetic capture never delivered its first picture");
+    }
+    Ok(())
+}
 
 fn fragment(fragment_id: u32) -> ClosedFragment {
     ClosedFragment {
@@ -170,6 +185,7 @@ fn synthetic(
     dir: &Path,
     interval_ms: u64,
     stop: Arc<AtomicBool>,
+    readiness: Option<CaptureReadiness>,
 ) -> Result<super::CaptureOutcome, record_core::RecordError> {
     ManifestOwner::begin(dir, CaptureStart::new("cap-survive", interval_ms)).unwrap();
     let checkpoints = Checkpoints::open(Some(&CheckpointConfig {
@@ -189,7 +205,7 @@ fn synthetic(
         start: Instant::now(),
         stop,
         checkpoints,
-        readiness: None,
+        readiness,
         active_preview: None,
         region: None,
         region_validity: None,
@@ -202,16 +218,24 @@ fn synthetic(
 fn a_pipeline_error_mid_take_still_closes_and_keeps_the_open_fragment() {
     let dir = tempfile::tempdir().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
-    let failing = std::thread::spawn(|| {
+    let readiness = CaptureReadiness::default();
+    let timer_ready = readiness.clone();
+    let timer_stop = stop.clone();
+    let failing = std::thread::spawn(move || {
+        wait_for_first_picture(&timer_ready, &timer_stop)?;
         std::thread::sleep(Duration::from_millis(1_500));
-        unsafe { sxc_linux_gst_test_post_error(c"the encoder broke".as_ptr()) }
+        Ok::<_, &'static str>(unsafe {
+            sxc_linux_gst_test_post_error(c"the encoder broke".as_ptr())
+        })
     });
     // A 15 s interval: at 1.5 s nothing has closed yet, so the open fragment is
     // the whole take so far.
-    let error = synthetic(dir.path(), 15_000, stop)
-        .err()
-        .expect("the pipeline error ends the take");
-    assert_eq!(failing.join().unwrap(), 1);
+    let result = synthetic(dir.path(), 15_000, stop, Some(readiness));
+    assert_eq!(
+        failing.join().unwrap().expect("first picture must arrive"),
+        1
+    );
+    let error = result.err().expect("the pipeline error ends the take");
     assert!(error.cause.contains("the encoder broke"), "{}", error.cause);
     let manifest = read_manifest(dir.path()).unwrap();
     assert_eq!(
@@ -232,7 +256,7 @@ fn a_size_change_mid_take_ends_the_take_cleanly_with_a_sentence() {
         std::thread::sleep(Duration::from_millis(2_500));
         unsafe { sxc_linux_gst_test_resize(640, 360) }
     });
-    let outcome = synthetic(dir.path(), 15_000, Arc::new(AtomicBool::new(false)))
+    let outcome = synthetic(dir.path(), 15_000, Arc::new(AtomicBool::new(false)), None)
         .expect("a size change ends the take, it does not fail it");
     assert_eq!(resizing.join().unwrap(), 1);
     assert_eq!(outcome.notes.len(), 1, "{:?}", outcome.notes);
@@ -262,9 +286,13 @@ fn a_take_without_a_manifest_folder_is_one_whole_file() {
     let dir = tempfile::tempdir().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let stopper = stop.clone();
-    std::thread::spawn(move || {
+    let readiness = CaptureReadiness::default();
+    let timer_ready = readiness.clone();
+    let timer = std::thread::spawn(move || {
+        wait_for_first_picture(&timer_ready, &stopper)?;
         std::thread::sleep(Duration::from_millis(1_500));
         stopper.store(true, std::sync::atomic::Ordering::Release);
+        Ok::<_, &'static str>(())
     });
     let raw = dir.path().join("raw.mp4");
     let outcome = capture_continuous(GstContinuousCapture {
@@ -279,13 +307,14 @@ fn a_take_without_a_manifest_folder_is_one_whole_file() {
         start: Instant::now(),
         stop,
         checkpoints: None,
-        readiness: None,
+        readiness: Some(readiness),
         active_preview: None,
         region: None,
         region_validity: None,
         deadlines: Default::default(),
-    })
-    .expect("a take without checkpoints still records");
+    });
+    timer.join().unwrap().expect("first picture must arrive");
+    let outcome = outcome.expect("a take without checkpoints still records");
     assert!(outcome.checkpoints.is_none());
     assert!(
         outcome.ended_ms >= 1_000,
@@ -350,7 +379,8 @@ fn no_picture_enters_the_take_after_its_gate_is_closed() {
             .unwrap()
             .decoded_video_frames;
     }
-    println!("frames in the take: {frames}");
+    // Keep libtest's named result on one stdout line under --nocapture.
+    eprintln!("frames in the take: {frames}");
     // 1.5 s at 30 fps is 45 pictures; the 2 s after the close would add 60.
     assert!((20..=55).contains(&frames), "{frames} pictures in the take");
 }

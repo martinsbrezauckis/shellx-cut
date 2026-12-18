@@ -28,15 +28,30 @@ impl GateFrameClock {
 
     /// Reject a delayed callback stamped inside Pause even after Resume opens.
     /// Invalid or pre-sample native timestamps fail closed before pixel access.
-    pub(crate) fn accepts(&self, gate: &PauseGate, native_hns: i64) -> bool {
+    pub(crate) fn accepts(
+        &self,
+        gate: &PauseGate,
+        native_hns: i64,
+        resume_origin: Option<(Instant, QpcCaptureOrigin)>,
+    ) -> bool {
         gate.screen_picture_admitted_since().is_some_and(|opened| {
-            self.qpc
-                .native_cut(self.sampled_at, native_hns)
-                .ok()
-                .is_some_and(|(_, at)| {
-                    at.checked_sub(Self::PAIR_UNCERTAINTY)
-                        .is_some_and(|safe_at| safe_at >= opened)
-                })
+            // A first compositor timestamp ahead of its callback anchors
+            // media time behind physical time. Never hold a Resume picture
+            // that the journal's native cut would place before the probe.
+            let media_ready = resume_origin.is_none_or(|(start, origin)| {
+                origin
+                    .native_cut(start, native_hns)
+                    .is_ok_and(|(_, at)| at >= opened)
+            });
+            media_ready
+                && self
+                    .qpc
+                    .native_cut(self.sampled_at, native_hns)
+                    .ok()
+                    .is_some_and(|(_, at)| {
+                        at.checked_sub(Self::PAIR_UNCERTAINTY)
+                            .is_some_and(|safe_at| safe_at >= opened)
+                    })
         })
     }
 }
@@ -48,6 +63,7 @@ pub(crate) fn admit_then<T>(
     gate: Option<&PauseGate>,
     establishes_origin: bool,
     native_hns: Option<i64>,
+    resume_origin: Option<(Instant, QpcCaptureOrigin)>,
     send: impl FnOnce() -> T,
 ) -> Option<T> {
     let admitted = match gate {
@@ -57,7 +73,7 @@ pub(crate) fn admit_then<T>(
         Some(gate) if establishes_origin => !gate.is_terminal(),
         Some(gate) => clock
             .zip(native_hns)
-            .is_some_and(|(clock, native)| clock.accepts(gate, native)),
+            .is_some_and(|(clock, native)| clock.accepts(gate, native, resume_origin)),
     };
     admitted.then(send)
 }

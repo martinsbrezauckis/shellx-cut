@@ -51,6 +51,10 @@ function inToolbarMore(target: ManualFeatureTarget): ManualFeatureTarget {
   return { ...target, overflowOpenSelector: '[data-cut-action="timeline-more"]' }
 }
 
+function inPreviewMore(target: ManualFeatureTarget): ManualFeatureTarget {
+  return { ...target, overflowOpenSelector: '[data-cut-action="preview-transport-more"]' }
+}
+
 const AUTOMATE_OPENER = '[data-cut-action="timeline-automate"][aria-expanded]'
 
 function inAutomate(featureId: string, selector: string): ManualFeatureTarget {
@@ -152,7 +156,7 @@ const TARGETS: ManualFeatureTarget[] = [
   withFallback(exact('cut.header.recipes.tiktok_export', '[data-cut-recipe="tiktok-export"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title', undefined, RECIPE_CARDS),
   withFallback(exact('cut.header.assemble.prompt', '[data-cut-assemble-prompt]', 'assemble'), '[data-cut-assemble-mode-opt="repurpose"]', undefined, 'Theme / keywords appears in Repurpose when the project has source media.'),
   exact('cut.header.assemble.sources', '[data-cut-assemble-asset]', 'assemble'),
-  exact('cut.header.assemble.draft', '[data-cut-assemble-run]', 'assemble'),
+  withFallback(exact('cut.header.assemble.draft', '[data-cut-assemble-apply]', 'assemble'), '[data-cut-assemble-open="true"] .ds-drawer__title', undefined, 'Add reviewed plan to timeline appears after you generate a plan. Review the plan before adding it.'),
   // Storyboard planning is the Generate > Storyboard surface; the header
   // Storyboard button above is the separate contact-sheet viewer.
   exact('cut.header.storyboard.generate', '[data-cut-generate-storyboard-plan]', 'generate-storyboard'),
@@ -174,10 +178,10 @@ const TARGETS: ManualFeatureTarget[] = [
   withFallback(exact('cut.top.library.add', '[data-cut-library-toproject]', 'library'), '[data-cut-panel="library"]', undefined, 'Add to project appears on saved Library items when a project is open.'),
   exact('cut.top.render.preview', '[data-cut-render-preset]', undefined, '[data-cut-render-opts]'),
   exact('cut.top.render.full', '[data-cut-render-btn]'),
-  exact('cut.top.render.range', '[data-cut-action="render-section"]', 'preview'),
+  inPreviewMore(exact('cut.top.render.range', '[data-cut-action="render-section"]', 'preview')),
   exact('cut.top.export.video', '[data-cut-export-option="video"]', undefined, '[data-cut-export-btn]'),
   exact('cut.top.export.bundle', '[data-cut-export-group="publish"]', undefined, '[data-cut-export-btn]'),
-  surface('cut.top.export.archive', 'projects'),
+  withFallback(exact('cut.top.export.archive', '[data-cut-package-save-open]', 'projects'), '[data-cut-left-tab="projects"][aria-selected="true"]', undefined, 'Save project package appears in Projects when a project is open in the desktop app.'),
   unavailable('cut.export.preflight', 'Preflight warnings are unavailable until a render or export request finds a risk; the manual does not start output jobs.'),
   unavailable('cut.export.preflight.black_tail', 'This conditional preflight warning is unavailable until an output check finds a black ending; the manual does not start output jobs.'),
   unavailable('cut.export.preflight.dead_frames', 'This conditional preflight warning is unavailable until an output check finds black or frozen footage; the manual does not start output jobs.'),
@@ -210,8 +214,8 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.preview.monitor', '[data-cut-panel="preview"]', 'preview'),
   withFallback(exact('cut.preview.ffmpeg_setup', '[data-cut-preview-ffmpeg-setup]', 'preview'), '[data-cut-panel="preview"]', undefined, 'The setup notice appears when Cut confirms FFmpeg is missing.'),
   exact('cut.preview.transport', '[data-cut-transport]', 'preview'),
-  exact('cut.preview.frame', '[data-cut-action="snapshot-frame"]', 'preview'),
-  exact('cut.preview.render_selection', '[data-cut-action="render-section"]', 'preview'),
+  inPreviewMore(exact('cut.preview.frame', '[data-cut-action="snapshot-frame"]', 'preview')),
+  inPreviewMore(exact('cut.preview.render_selection', '[data-cut-action="render-section"]', 'preview')),
   exact('cut.preview.audio', '[data-cut-audio-toggle]', 'preview'),
   exact('cut.preview.composed', '[data-cut-composed]', 'preview'),
   exact('cut.preview.compare', '[data-cut-preview-compare-trigger]', 'preview'),
@@ -223,7 +227,7 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.timeline.razor', '[data-cut-tool="razor"]', 'timeline'),
   exact('cut.timeline.trim', '[data-cut-tool="trim"]', 'timeline'),
   exact('cut.timeline.snap', '[data-cut-tool="snap"]', 'timeline'),
-  exact('cut.timeline.ripple', '[data-cut-tool="ripple-del"]', 'timeline'),
+  inToolbarMore(exact('cut.timeline.ripple', '[data-cut-tool="ripple-del"]', 'timeline')),
   withClip(inToolbarMore(exact('cut.timeline.lift', '[data-cut-tool="lift-del"]', 'timeline'))),
   withClip(inToolbarMore(exact('cut.timeline.speed', '[data-cut-speed-control], [data-cut-action="timeline-speed"]', 'timeline'))),
   inAutomate('cut.timeline.sync', '[data-cut-action="sync-by-audio"]'),
@@ -282,8 +286,8 @@ const TARGETS: ManualFeatureTarget[] = [
   withFallback(exact('cut.record.screen_permission', '[data-cut-rec-permission-settings="screen"]', 'record'), '[data-cut-rec-readiness]', 'requirement'),
   exact('cut.record.scenes', '[data-cut-rec-settings-tab="camera"]', 'record'),
   exact('cut.record.scene_timer', '[data-cut-rec-settings-tab="timer"]', 'record'),
-  exact('cut.record.pause_resume', '[data-cut-rec-settings-tab="timing"]', 'record'),
-  exact('cut.record.camera_enable', '[data-cut-rec-camera-toggle]', 'record'),
+  withFallback(exact('cut.record.pause_resume', '[data-cut-action="record-pause-resume"]', 'record'), '[data-cut-rec-primary-transport]', undefined, 'Pause and Resume appear during a supported recording. You cannot pause a rehearsal.'),
+  { ...withFallback(exact('cut.record.camera_enable', CAMERA_TOGGLE, 'record'), CAMERA_TAB, undefined, 'Use Polished mode and connect a compatible camera to enable Camera.'), overflowOpenSelector: CAMERA_TAB },
   cameraSetting('cut.record.camera_visible', '[data-cut-rec-camera-layout-preview]'),
   cameraSetting('cut.record.camera_position', '[data-cut-rec-camera-layout]'),
   cameraSetting('cut.record.camera_size', '[data-cut-rec-camera-size]'),

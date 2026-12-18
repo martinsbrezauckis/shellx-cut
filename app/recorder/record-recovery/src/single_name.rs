@@ -157,49 +157,35 @@ pub(crate) fn open_windows_handle_nofollow(path: &Path, options: &OpenOptions) -
     let mut nofollow = options.clone();
     nofollow.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     let entry = nofollow.open(path)?;
-    match windows_reparse_tag(&entry)? {
+    match cut_core::reparse::handle_reparse_tag(&entry)? {
         None => Ok(entry),
-        Some(tag) if (tag & 0x2000_0000) != 0 => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path is a reparse link",
-        )),
-        Some(_) => {
-            // Non-surrogate reparse point (e.g. cloud placeholder or WOF compression):
-            // reopen normally and verify the underlying file identity matches.
-            let content = options.open(path)?;
-            if !same_open_file(&entry, &content)? {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "path changed during reparse check",
-                ));
-            }
-            Ok(content)
-        }
+        Some(tag) => reopen_reparse_content(path, options, &entry, tag),
     }
 }
 
 #[cfg(windows)]
-pub(crate) fn windows_reparse_tag(file: &File) -> io::Result<Option<u32>> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_ATTRIBUTE_TAG_INFO,
-    };
-
-    let mut info: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
-    // SAFETY: `file` owns a live handle and `info` is valid writable storage.
-    let ok = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle() as _,
-            FileAttributeTagInfo,
-            std::ptr::addr_of_mut!(info).cast(),
-            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
+fn reopen_reparse_content(
+    path: &Path,
+    options: &OpenOptions,
+    entry: &File,
+    tag: u32,
+) -> io::Result<File> {
+    if cut_core::reparse::is_name_surrogate_tag(tag) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is a reparse link",
+        ));
     }
-    Ok((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(info.ReparseTag))
+    // Cloud placeholders and WOF files carry their own content. Reopen
+    // normally, but never accept a different file under the same name.
+    let content = options.open(path)?;
+    if !same_open_file(entry, &content)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path changed during reparse check",
+        ));
+    }
+    Ok(content)
 }
 
 #[cfg(windows)]
@@ -216,4 +202,75 @@ fn windows_handle_identity(file: &File) -> io::Result<(u32, u64, u32)> {
     }
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
     Ok((info.dwVolumeSerialNumber, index, info.nNumberOfLinks))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires Windows symbolic-link privilege or Developer Mode"]
+    fn manifest_append_refuses_a_file_symlink() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("manifest");
+        let link = temp.path().join("link");
+        std::fs::write(&file, "original").unwrap();
+        std::os::windows::fs::symlink_file(&file, &link).unwrap();
+        let mut options = OpenOptions::new();
+        options.read(true).append(true);
+        let err = open_windows_handle_nofollow(&link, &options).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(err.to_string(), "path is a reparse link");
+    }
+
+    #[test]
+    fn junction_tag_is_rejected_before_reopening() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("target")).unwrap();
+        let made = std::process::Command::new("cmd")
+            .current_dir(temp.path())
+            .args(["/D", "/C", "mklink", "/J", "junction", "target"])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "mklink failed: {made:?}");
+        let junction = temp.path().join("junction");
+        let entry = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&junction)
+            .unwrap();
+        let tag = cut_core::reparse::handle_reparse_tag(&entry)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tag, 0xA000_0003);
+        let mut options = OpenOptions::new();
+        options.read(true);
+        let err = reopen_reparse_content(&junction, &options, &entry, tag).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(err.to_string(), "path is a reparse link");
+    }
+
+    #[test]
+    fn cloud_tag_allows_only_the_original_file() {
+        // Supply the cloud tag without requiring a sync provider. Both
+        // handles and the replacement on disk are real.
+        const CLOUD: u32 = 0x9000_001A;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("manifest");
+        std::fs::write(&path, "original").unwrap();
+        let mut options = OpenOptions::new();
+        options.read(true);
+        let entry = open_windows_handle_nofollow(&path, &options).unwrap();
+        let content = reopen_reparse_content(&path, &options, &entry, CLOUD).unwrap();
+        assert_eq!(std::io::read_to_string(content).unwrap(), "original");
+        std::fs::rename(&path, temp.path().join("moved")).unwrap();
+        std::fs::write(&path, "replacement").unwrap();
+        let err = reopen_reparse_content(&path, &options, &entry, CLOUD).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(err.to_string(), "path changed during reparse check");
+    }
 }

@@ -9,12 +9,17 @@ extern "system" {
 /// A page key requests the same guarded close as the menu and title-bar button.
 #[tauri::command]
 pub(crate) fn request_window_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    require_active_main(&window)?;
+    window.close().map_err(|error| error.to_string())
+}
+
+pub(crate) fn require_active_main(window: &tauri::WebviewWindow) -> Result<(), String> {
     // The native focus API excludes a focused child webview; foreground does not.
     let active = unsafe { GetAncestor(GetForegroundWindow(), 2) };
     if window.label() != "main" || active != window.hwnd().map_err(|error| error.to_string())?.0 {
         return Err("Quit requires the active ShellX Cut window".into());
     }
-    window.close().map_err(|error| error.to_string())
+    Ok(())
 }
 
 pub(crate) fn on_page_load(

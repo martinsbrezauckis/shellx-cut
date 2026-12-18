@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import type { OpRecord, Project, ProjectIdentity } from '../src/lib/client'
 import {
   applyProjectDelta,
+  jobNeedsProjectSync,
   loadProjectHistoryOnce,
   loadProjectOpsPages,
   mergeProjectOps,
@@ -363,7 +364,13 @@ assert.doesNotMatch(transcriptSource, /callVerb\(\s*['"]project\.ops['"]/, 'Tran
 assert.doesNotMatch(transcriptSource, /setOps\(/, 'Transcript does not maintain a competing history cache')
 assert.match(workspaceSource, /<LeftPanel[\s\S]*ops=\{ops\}/, 'AppWorkspace forwards the authoritative history to LeftPanel')
 assert.match(leftPanelSource, /<Transcript[\s\S]*ops=\{ops\}/, 'LeftPanel forwards the authoritative history to Transcript')
-assert.match(appSource, /if \(ev\.kind === 'import_chain' \|\| ev\.kind === 'enrich' \|\| ev\.terminal\) \{\s*void syncProject\(true\)/, 'job-progress state refreshes enter the shared snapshot coalescer')
+const proxyEvent = { type: 'job_progress' as const, kind: 'proxy', job_id: 'p', progress: 0.86 }
+const phases = ['generating editing proxy', ...Array(500).fill('transcoding proxy'), 'editing proxy ready', 'building filmstrip', 'done']
+assert.deepEqual(phases.filter(message => jobNeedsProjectSync({ ...proxyEvent, message })), ['editing proxy ready'])
+assert.equal(jobNeedsProjectSync({ ...proxyEvent, terminal: true, message: 'failed' }), true)
+assert.equal(jobNeedsProjectSync({ ...proxyEvent, kind: 'render', message: 'editing proxy ready' }), false)
+for (const kind of ['import_chain', 'enrich']) assert.ok(jobNeedsProjectSync({ ...proxyEvent, kind }))
+assert.match(appSource, /if \(jobNeedsProjectSync\(ev\)\) \{\s*void syncProject\(true\)/, 'job-progress state refreshes enter the shared snapshot coalescer')
 assert.match(appSource, /response\?\.mode === 'no_project'[\s\S]*setProject\(null\)/, 'a confirmed no_project reconnect clears the visible stale workspace')
 assert.match(appSource, /const resetProjectScopedUi[\s\S]*historyLoadGeneration\.current \+= 1[\s\S]*fullHistoryLoad\.current = null/, 'the shared hard reset invalidates in-flight paged history before it can merge')
 assert.match(appSource, /const resetProjectScopedUi[\s\S]*setSelectedClipIds\(\[\]\)[\s\S]*setExportRange\(null\)[\s\S]*setPlayheadMs\(0\)[\s\S]*setCommentsOpen\(false\)[\s\S]*setFocusComment\(null\)[\s\S]*clearClipboard\(\)/, 'the confirmed-close reset clears selection, export, playhead, comment, and clipboard state')

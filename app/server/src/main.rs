@@ -59,6 +59,8 @@ mod paste_attributes;
 mod perception_setup;
 mod picture_checks;
 mod plugins;
+#[cfg(test)]
+mod private_home;
 mod project_copy_source;
 mod project_materialization;
 mod project_origin;
@@ -103,9 +105,8 @@ fn main() {
 fn run_main() -> anyhow::Result<()> {
     ui_bridge::initialize_desktop_identity();
     desktop_port::initialize();
-    // Prevent Python sidecars from writing `__pycache__` into signed bundles.
-    // Keep this synchronous guard ahead of command parsing, child-environment
-    // admission, and construction of the Tokio worker runtime.
+    // Keep Python caches out of signed bundles. Set this before parsing arguments,
+    // admitting child environments or starting Tokio.
     std::env::set_var("PYTHONDONTWRITEBYTECODE", "1");
     // Programs are found only in absolute PATH folders, by us and every child.
     cut_media::toolpath::harden_process_search_path();
@@ -342,8 +343,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     }
 }
 
-/// Open a project into state when --project was passed (shared by all
-/// subcommands). Side effect: attaches the job manager to the project dir.
+/// Open --project for any subcommand and attach the job manager to its directory.
 async fn open_if_given(state: &AppState, project: Option<PathBuf>) -> anyhow::Result<()> {
     if let Some(path) = project {
         let store = ProjectStore::open(&path).map_err(|e| anyhow::anyhow!("{e}"))?;

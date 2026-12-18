@@ -231,39 +231,72 @@ function generateJson(schema) {
   return `${JSON.stringify({ schema: "shellx-cut/verb-behavior/2", behavior_contract: schema.behavior_contract, verbs }, null, 2)}\n`;
 }
 
-// A question mark means the field is not unconditionally required at its level.
-// Branch constraints and values remain in the schema and can be explained in prose.
-function referenceArgumentPaths(schema, prefix = "", fields = new Map(), conditional = false) {
+// Collect every declared path in display order, but mark it required only
+// when all alternatives require it. A branch can require a property declared
+// in the parent, so collect the required names independently of declarations.
+function referenceRequiredPaths(schema, fields, prefix = "") {
+  const required = new Set((schema.required ?? []).map((name) => `${prefix}${name}`));
+  function include(child, childPrefix) {
+    for (const path of referenceRequiredPaths(child, fields, childPrefix)) required.add(path);
+  }
   for (const [name, property] of Object.entries(schema.properties ?? {})) {
     if (!prefix && name === "include_inverse" && property.deprecated) continue;
     const path = `${prefix}${name}`;
-    const required = !conditional && (schema.required ?? []).includes(name);
-    fields.set(path, required || fields.get(path) === true);
-    referenceArgumentPaths(property, `${path}.`, fields, conditional);
+    fields.add(path);
+    include(property, `${path}.`);
   }
-  if (schema.items) referenceArgumentPaths(schema.items, `${prefix.slice(0, -1)}[].`, fields, conditional);
-  for (const branch of schema.allOf ?? []) referenceArgumentPaths(branch, prefix, fields, conditional);
-  for (const branch of [...(schema.anyOf ?? []), ...(schema.oneOf ?? [])]) {
-    referenceArgumentPaths(branch, prefix, fields, true);
+  if (schema.items) include(schema.items, `${prefix.slice(0, -1)}[].`);
+  for (const branch of schema.allOf ?? []) include(branch, prefix);
+  for (const alternatives of [schema.anyOf, schema.oneOf]) {
+    if (!alternatives?.length) continue;
+    const branches = alternatives.map((branch) => referenceRequiredPaths(branch, fields, prefix));
+    for (const path of branches[0]) {
+      if (branches.every((branch) => branch.has(path))) required.add(path);
+    }
   }
-  return fields;
+  return required;
 }
 
 function generateReferenceArguments(schema, reference) {
   const verbs = new Map(schema.verbs.map((verb) => [verb.name, verb]));
-  const result = reference.replace(/^([|] `([\w.]+)`(?: \(`[a-z_]+` domain\))? +[|] )(.*?)( [|] )/gm,
-    (line, start, name, cell, end) => {
-      const verb = verbs.get(name);
-      if (!verb) throw new Error(`${name}: unexpected or duplicate reference row`);
-      verbs.delete(name);
-      if (verb.behavior.ui_exposure === "internal") return `${start}Internal only${end}`;
-      const summary = /^`\{[^`]*\}`(.*)$/.exec(cell);
+  const lines = reference.split("\n");
+  let width = 0;
+  for (const [index, line] of lines.entries()) {
+    if (line.startsWith("| Verb |")) {
+      width = line.split("|").length - 2;
+      const divider = lines[index + 1] ?? "";
+      if (!/^\|(?: *:?-+:? *\|)+$/.test(divider) || divider.split("|").length - 2 !== width) {
+        throw new Error(`reference line ${index + 1}: invalid verb table divider`);
+      }
+      continue;
+    }
+    if (!line.startsWith("|")) width = 0;
+    const row = /^\| `([\w.]+)`(?: \(`[a-z_]+` domain\))? +\| /.exec(line);
+    if (!row) continue;
+    const name = row[1];
+    const verb = verbs.get(name);
+    if (!verb) throw new Error(`${name}: unexpected or duplicate reference row`);
+    verbs.delete(name);
+    // Markdown splits even inline code on unescaped pipes and silently drops surplus cells.
+    const cells = line.slice(1, -1).split(/(?<!\\)\|/);
+    if (!width) throw new Error(`${name}: row outside a verb table`);
+    if (!line.endsWith("|") || cells.length !== width) {
+      throw new Error(`${name}: expected a row in a verb table with ${width} columns`);
+    }
+    if (verb.behavior.ui_exposure === "internal") {
+      cells[1] = " Internal only ";
+    } else {
+      const summary = /^ `\{[^`]*\}`(.*)$/.exec(cells[1]);
       if (!summary) throw new Error(`${name}: expected an argument cell beginning with a code span in braces`);
-      const argumentsList = [...referenceArgumentPaths(verb.args)].map(([path, required]) => required ? path : `${path}?`);
-      return `${start}\`{${argumentsList.join(", ")}}\`${summary[1]}${end}`;
-    });
+      const fields = new Set();
+      const required = referenceRequiredPaths(verb.args, fields);
+      const argumentsList = [...fields].map((path) => required.has(path) ? path : `${path}?`);
+      cells[1] = ` \`{${argumentsList.join(", ")}}\`${summary[1]}`;
+    }
+    lines[index] = `|${cells.join("|")}|`;
+  }
   if (verbs.size) throw new Error(`missing reference rows: ${[...verbs.keys()].join(", ")}`);
-  return result;
+  return lines.join("\n");
 }
 
 function writeOrCheck(path, expected) {

@@ -15,7 +15,7 @@
 
 // The consent-store reading is called on Windows only; the other systems build
 // this module for its shared types and tests.
-#![cfg_attr(not(any(windows, test)), allow(dead_code))]
+#![cfg_attr(not(any(all(windows, feature = "mic"), test)), allow(dead_code))]
 
 use record_core::{error_codes, RecordError};
 use serde::{Deserialize, Serialize};

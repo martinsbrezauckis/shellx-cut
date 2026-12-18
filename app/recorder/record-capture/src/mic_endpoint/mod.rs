@@ -21,9 +21,9 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod privacy;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "mic"))]
 mod windows;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "mic"))]
 mod windows_consent;
 
 pub use privacy::{MicrophoneProblem, MicrophoneSwitch};
@@ -81,7 +81,7 @@ pub fn microphone_access() -> MicrophoneAccess {
     {
         return macos::access();
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "mic"))]
     {
         return privacy::access_from(&windows_consent::Registry);
     }
@@ -92,7 +92,7 @@ pub fn microphone_access() -> MicrophoneAccess {
 /// The Windows microphone privacy switch that is off, if one is. `None` on
 /// every other platform and when Windows keeps the microphone on.
 pub fn microphone_privacy_block() -> Option<MicrophoneSwitch> {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "mic"))]
     {
         return privacy::blocking_switch(&windows_consent::Registry);
     }
@@ -103,7 +103,7 @@ pub fn microphone_privacy_block() -> Option<MicrophoneSwitch> {
 /// True when the Windows or macOS native inventory reports no microphone.
 /// Linux inventory runs only in a disposable child through the server owner.
 pub fn no_microphone_device() -> bool {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(all(windows, feature = "mic"), target_os = "macos"))]
     {
         return list_microphone_endpoints().is_empty();
     }
@@ -140,7 +140,7 @@ pub fn request_microphone_access() {
 /// Linux remains system-default-only and consequently returns no selectable
 /// endpoints even when CPAL can observe input devices.
 pub fn list_microphone_endpoints() -> Vec<MicrophoneEndpoint> {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "mic"))]
     {
         return windows::list();
     }
@@ -486,6 +486,18 @@ mod tests {
     #[test]
     fn default_source_preserves_existing_callers() {
         assert_eq!(MicrophoneSource::default(), MicrophoneSource::SystemDefault);
+    }
+
+    #[cfg(all(windows, not(feature = "mic")))]
+    #[test]
+    fn windows_without_mic_reports_neither_a_privacy_block_nor_a_missing_device() {
+        assert_eq!(
+            super::microphone_access(),
+            super::MicrophoneAccess::NotApplicable
+        );
+        assert_eq!(super::microphone_privacy_block(), None);
+        assert!(super::list_microphone_endpoints().is_empty());
+        assert!(!super::no_microphone_device());
     }
 
     #[cfg(target_os = "linux")]

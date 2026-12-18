@@ -85,7 +85,10 @@ pub(super) async fn serve(
             super::serve_export_file(State(state.clone()), Query(params), headers).await
         }
         MediaResource::Source(asset) => {
-            super::serve_source(State(state.clone()), Path(asset), headers).await
+            let webkit = super::preview_color::webkit_video(&headers);
+            super::preview_color::vary(
+                super::serve_source_stream(state.clone(), asset, headers, webkit).await,
+            )
         }
         MediaResource::LibraryBlob(file) => super::serve_library_blob(Path(file)).await,
         MediaResource::LibraryPoster(params) => super::serve_library_poster(Query(params)).await,

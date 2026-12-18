@@ -73,61 +73,10 @@ mod stitch_color_tests;
 /// ShellX Cut data.
 #[cfg(test)]
 mod test_home {
+    use cut_core::test_isolation::directory_identity;
+
     static OWNED_HOME: std::sync::OnceLock<(u32, std::path::PathBuf, (u64, u64))> =
         std::sync::OnceLock::new();
-
-    /// Identity of a directory this process created: `(volume serial number, file
-    /// index)` on Windows, `(device, inode)` on unix. `None` for a link, a
-    /// junction or a non-directory, so a replaced path is never taken for the
-    /// original. The body between the markers is a copy of `directory_identity`
-    /// in `app/core/src/test_isolation.rs` and of the one in the other recorder
-    /// crate (these crates do not depend on `cut-core`); keep them equal.
-    fn directory_identity(path: &std::path::Path) -> Option<(u64, u64)> {
-        // identity-copy:begin (byte-equal in the three files named in the doc comment above)
-        let meta = std::fs::symlink_metadata(path).ok()?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return None;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Some((meta.dev(), meta.ino()))
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Storage::FileSystem as win;
-            // Open the folder itself (never what a junction points to) and ask the
-            // file system who it is: volume serial number and file index. The
-            // creation time is NOT an identity: NTFS tunnelling hands a folder that
-            // is deleted and created again under the same name the old time.
-            let handle = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(win::FILE_FLAG_BACKUP_SEMANTICS | win::FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(path)
-                .ok()?;
-            // SAFETY: the handle is owned by `handle` and stays open for the call;
-            // the out-struct is plain data we own.
-            let info = unsafe {
-                let mut info: win::BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-                if win::GetFileInformationByHandle(handle.as_raw_handle() as _, &mut info) == 0 {
-                    return None;
-                }
-                info
-            };
-            if info.dwFileAttributes & win::FILE_ATTRIBUTE_REPARSE_POINT != 0
-                || info.dwFileAttributes & win::FILE_ATTRIBUTE_DIRECTORY == 0
-            {
-                return None;
-            }
-            Some((
-                u64::from(info.dwVolumeSerialNumber),
-                (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-            ))
-        }
-        // identity-copy:end
-    }
 
     extern "C" fn cleanup() {
         let Some((pid, home, pinned)) = OWNED_HOME.get() else {
@@ -354,7 +303,9 @@ pub use journal_problem::{
 pub use manifest::{
     is_plain_dir, is_plain_regular_file, read_manifest, ManifestOwner, MANIFEST_FILE,
 };
-pub use media::{probe_own_output as probe_media_without_decode, verify_media};
+pub use media::{
+    macos::probe_macos_checkpoint, probe_own_output as probe_media_without_decode, verify_media,
+};
 pub use pause::{EmptyOpenPart, PauseSpan, PauseSpans, MAX_PAUSE_SPANS};
 pub use recovery::{owner_state, recover_interrupted, OwnerState, RecoveryResult};
 pub use run_stitch::{plan_run_aware_stitch, RunAwareStitchPlan, RunAwareStitchSpan};
@@ -375,15 +326,16 @@ pub use settings_cut::{
 };
 pub use single_name::has_single_name;
 pub use sound_cut::{
-    cut_wav_file, cut_wav_stream, IndexedWav, WavCutSummary, WAV_CLOCK_CHUNK, WAV_GAP_CHUNK,
-    WAV_GAP_ENTRY_BYTES, WAV_GAP_INDEX_BYTES,
+    cut_wav_file, cut_wav_stream, wav_signal_detected, IndexedWav, WavCutSummary, WAV_CLOCK_CHUNK,
+    WAV_GAP_CHUNK, WAV_GAP_ENTRY_BYTES, WAV_GAP_INDEX_BYTES,
 };
 pub use source_origin::{
     paused_source_binding, paused_source_origin_recorded, publish_verified_source,
     source_origin_matches, source_origin_stat_matches,
 };
 pub use staging::{
-    create_staging_file, windows_wgc_path_budget, PrivateStaging, WindowsWgcPathBudget,
+    create_staging_file, windows_wgc_path_budget, PrivateStaging, PrivateStagingGuard,
+    SharedPrivateStaging, WindowsWgcPathBudget,
 };
 pub use status::{
     recovery_status, recovery_status_quick, CaptureRecoveryState, CaptureRecoveryStatus,

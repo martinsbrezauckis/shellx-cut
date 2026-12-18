@@ -106,8 +106,12 @@ const poster = readFileSync(new URL('../src/panels/Preview/PreviewPoster.tsx', i
 const controller = readFileSync(new URL('../src/app/useUiCommandController.ts', import.meta.url), 'utf8')
 assert.match(preview, /<ComposedFrameOverlay enabled=\{composedOnTop\}/, 'the exact frame is drawn inside the live stage')
 assert.match(preview, /data-cut-preview-mode=\{composed \? 'composed' : 'live'\}/)
-assert.match(preview, /const baseKind = playing \? liveBaseVideo\?\.kind : liveBaseVideo && visibleBaseKind/,
-  'a stopped proxy handoff reports the kind of the visible deck')
+assert.match(preview, /const baseKind = playingStill \? null : playing \? liveBaseVideo\?\.kind : liveBaseVideo && visibleBaseKind/,
+  'a playback still has no live media kind, while a stopped proxy handoff reports the visible deck')
+assert.match(preview, /const liveOnScreen = showVideo && !playingStill &&/,
+  'a retained playback still cannot report live video')
+assert.match(preview, /data-cut-preview-surface=\{playingStill \? 'playback-still' :/,
+  'the playback still has a distinct surface while the decoder catches up')
 assert.match(preview, /data-cut-preview-media=\{baseKind \? \(baseKind === 'proxy' \? 'proxy' : 'original'\) : ''\}/,
   'ui.state.preview.media says which file the live preview shows')
 assert.match(preview, /data-cut-preview-showing=\{exactOnScreen \? 'composed_frame'/, 'composed_frame is reported only while the exact frame is on screen (not while waited for or failed)')

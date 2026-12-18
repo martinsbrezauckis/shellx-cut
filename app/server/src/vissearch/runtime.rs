@@ -49,11 +49,11 @@ pub struct Runtime {
 /// visual index, but it must not block unrelated media intelligence evidence.
 #[derive(Debug, Clone)]
 pub(crate) enum VisualCacheRuntime {
-    /// No Runner context: retain ordinary installed cache behavior.
+    /// No prepared context: retain ordinary installed cache behavior.
     Legacy,
     /// The selected SigLIP group passed full prepared-runtime verification.
     Prepared(Box<Runtime>),
-    /// A valid Runner context is present, but does not supply SigLIP assets.
+    /// A valid prepared context is present, but does not supply SigLIP assets.
     Unavailable,
 }
 

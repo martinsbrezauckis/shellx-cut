@@ -1,3 +1,12 @@
+import type { JobRecord } from './jobModel'
+
+/** Cancelled queues share the failed state. Only legacy records need the code fallback. */
+export function isRenderQueueCancelled(record: Pick<JobRecord, 'state' | 'outcome' | 'error'>): boolean {
+  if (record.state !== 'failed') return false
+  if (record.outcome) return record.outcome === 'cancelled'
+  return record.error?.code === 'job_cancelled' || record.error?.code === 'render_cancelled'
+}
+
 /** Durable `jobs.status` summary for a completed render queue. */
 export interface RenderQueueTerminalResult {
   count?: number

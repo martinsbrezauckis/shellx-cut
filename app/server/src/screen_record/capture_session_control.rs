@@ -225,12 +225,9 @@ impl CaptureSessionControl {
         Arc::ptr_eq(&self.state, &other.state)
     }
 
-    /// Bind the normal live-capture path to a durable Screen-only scene receipt.
-    ///
-    /// This accepts no camera layout, no pause command, and no public selection
-    /// input. The exact capture directory already exists when this runs.
+    /// Bind the legacy screen-only fixture to an existing capture directory.
     #[allow(clippy::too_many_arguments)]
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     pub(crate) fn new_live(
         duration_ms: Option<u64>,
         audio: bool,
@@ -766,6 +763,7 @@ impl CaptureSessionControl {
     /// Return the one terminal private scene projection after the ordinary
     /// capture owner has stopped. A missing value means this platform did not
     /// admit this private receipt or no backend start reached a scene timer.
+    #[cfg(all(test, unix))]
     pub(crate) fn completed_scene_projection(
         &self,
     ) -> Result<Option<PrivateSceneProjection>, PrivateSceneCoordinatorError> {
@@ -886,7 +884,7 @@ impl CaptureSessionControl {
         self.bind_backend_clock(clock).unwrap();
     }
 
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     fn with_scenes(
         duration_ms: Option<u64>,
         audio: bool,

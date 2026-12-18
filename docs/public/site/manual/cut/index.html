@@ -19,11 +19,11 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="../manual.css?v=d2ff58a1ce" />
-    <script src="../manual.js?v=c2a0be4453" defer></script>
+    <script src="../manual.js?v=fd3f2410af" defer></script>
   </head>
   <body class="manual-body">
     <header class="manual-topbar">
-      <a class="manual-brand" href="../../">
+      <a class="manual-brand" href="https://docs.theshellx.com/">
         <span class="manual-mark">X</span>
         <span>ShellX Docs</span>
       </a>
@@ -46,7 +46,7 @@
                automated release check.
                Keep it equal to app/desktop/src-tauri/tauri.conf.json `version` AND to the
                visible text on this span whenever the manual is updated for a release. -->
-          <span class="manual-version" data-app-version="0.6.206" data-release-status="candidate" data-published-version="0.6.205">0.6.206</span>
+          <span class="manual-version" data-app-version="0.6.207" data-release-status="candidate" data-published-version="0.6.206">0.6.207</span>
         </div>
         <input
           class="manual-search"
@@ -65,7 +65,7 @@
           <button class="manual-node" data-feature-id="cut.setup.captions">Captions and transcription</button>
           <div class="manual-tree-subgroup">Agents</div>
           <button class="manual-node" data-feature-id="cut.setup.cli_install">Install a CLI agent</button>
-          <button class="manual-node" data-feature-id="cut.setup.cli_connect">Connect agent in Settings</button>
+          <button class="manual-node" data-feature-id="cut.setup.cli_connect">Connect an MCP client</button>
         </details>
 
         <details class="manual-folder" open>
@@ -96,7 +96,7 @@
           <button class="manual-node" data-feature-id="cut.header.title.templates">Title: templates</button>
           <button class="manual-node" data-feature-id="cut.header.title.lower_third">Title: lower third</button>
           <button class="manual-node" data-feature-id="cut.header.shape.rectangle">Shape: rectangle</button>
-          <button class="manual-node" data-feature-id="cut.header.shape.circle">Shape: circle</button>
+          <button class="manual-node" data-feature-id="cut.header.shape.circle">Shape: ellipse</button>
           <button class="manual-node" data-feature-id="cut.header.shape.arrow">Shape: arrow</button>
           <button class="manual-node" data-feature-id="cut.header.region_mask.face">Mask: blur face</button>
           <button class="manual-node" data-feature-id="cut.header.region_mask.rectangle">Mask: blur rectangle</button>
@@ -152,7 +152,7 @@
           <button class="manual-node" data-feature-id="cut.top.render.range">Render: selected range</button>
           <button class="manual-node" data-feature-id="cut.top.export.video">Export: final video</button>
           <button class="manual-node" data-feature-id="cut.top.export.bundle">Export: platform bundle</button>
-          <button class="manual-node" data-feature-id="cut.top.export.archive">Export: project archive</button>
+          <button class="manual-node" data-feature-id="cut.top.export.archive">Projects: save a package</button>
           <button class="manual-node" data-feature-id="cut.export.preflight">Export: preflight warnings</button>
           <button class="manual-node" data-feature-id="cut.export.preflight.black_tail">Preflight: black ending</button>
           <button class="manual-node" data-feature-id="cut.export.preflight.dead_frames">Preflight: dead frames</button>
@@ -377,7 +377,7 @@
           <div class="manual-grid">
             <article class="manual-card">
               <h3>Choose screen and sound</h3>
-              <p>Open <strong>Record</strong> from the <strong>Edit | Record</strong> switch. The left side selects a display or, on Windows and macOS, an application window, microphone input, system audio and recording mode. Linux opens its system screen-sharing picker when capture starts. Use <strong>Refresh sources</strong> after a display or device changes. <strong>Test microphone</strong> and <strong>Test system audio</strong> check sound without saving a recording.</p>
+              <p>Open <strong>Record</strong> from the <strong>Edit | Record</strong> switch. The left side selects a display or, on Windows and macOS, an application window, microphone input, <strong>Computer sound</strong> and recording mode. Linux opens its system screen-sharing picker when capture starts. Use <strong>Refresh sources</strong> after a display or device changes. <strong>Test microphone</strong> and <strong>Test computer sound</strong> check sound without saving a recording.</p>
             </article>
             <article class="manual-card">
               <h3>Raw or Polished</h3>
@@ -418,17 +418,17 @@
             </article>
             <article class="manual-card">
               <h3>Long recording safety</h3>
-              <p>Microphone and Windows system audio are written continuously with bounded memory. Cut exposes the raw WAV only after it finishes cleanly and stops before the WAV format limit could corrupt a long capture.</p>
+              <p>On Windows, the microphone and computer sound tracks are written continuously with bounded memory. Cut exposes the raw WAV only after it finishes cleanly and stops before the WAV format limit could corrupt a long capture.</p>
               <p>A recording is saved in parts of 15 seconds. On Windows and macOS, the screen keeps recording as one part ends and the next begins. On Windows, Stop responds at once while Cut finishes saving in the background; wait for the saved-file confirmation before using the file.</p>
               <p>Known Windows recording limits: about half a second at the start of a take can repeat the first picture. Short, separate system sounds can drift out of sync with the picture.</p>
             </article>
             <article class="manual-card">
-              <h3>Windows system audio</h3>
-              <p>On supported Windows 10 and 11 builds, Cut records system audio without opening the physical output driver. Security software may ask once for the new Cut build; if access is denied, screen and microphone recording continue and the missing stream is reported.</p>
+              <h3>Computer sound on Windows</h3>
+              <p>On supported Windows 10 and 11 builds, Cut records computer sound without opening the physical output driver. Security software may ask once for the new Cut build; if access is denied, screen and microphone recording continue and the missing stream is reported.</p>
             </article>
             <article class="manual-card">
-              <h3>macOS system audio</h3>
-              <p>On macOS 14.2 or newer, Cut records system audio through a Core Audio process tap alongside ScreenCaptureKit. The first recording may request Screen Recording and Audio Capture separately; approve both, restart Cut if macOS asks, and retry. A successful take includes <code>system.wav</code>.</p>
+              <h3>Computer sound on macOS</h3>
+              <p>On macOS 14.2 or newer, Cut records computer sound through a Core Audio process tap alongside ScreenCaptureKit. The first recording may request Screen Recording and Audio Capture separately; approve both, restart Cut if macOS asks, and retry. A successful take includes <code>system.wav</code>.</p>
             </article>
             <article class="manual-card">
               <h3>Permissions and unavailable controls</h3>
@@ -479,11 +479,11 @@
             <article class="manual-card">
               <h3>CLI agents</h3>
               <p>
-                Use your installed Claude Code, Codex, Grok or Antigravity CLI
-                and sign in through its normal command outside Cut. Keep one
-                current command on your normal PATH. Cut checks the capabilities
-                needed for a request rather than requiring a specific provider
-                version. Leave Model empty to use that CLI's configured default.
+                Sign in to Claude Code, Codex, Grok or Antigravity outside Cut.
+                Keep the command on your PATH. Check readiness for each workflow.
+                For visual review, Claude Code requires version 2.1.248 or later
+                and restricted Read access. Check Doctor for readiness.
+                Leave Model empty to use that CLI's configured default.
               </p>
             </article>
             <article class="manual-card">

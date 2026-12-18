@@ -38,6 +38,21 @@ impl SystemAudioTiming {
     }
 }
 
+/// A live packet or a muxed stream does not establish that it carried sound.
+/// Inspect the validated, pause-free WAV independently of the microphone.
+pub(crate) async fn saved_signal_note(system: Option<&Path>, omitted: bool) -> Option<String> {
+    let path = system?.to_owned();
+    if omitted {
+        return Some("Cut received no system audio. Play something and run Test system audio before your next take.".into());
+    }
+    // Same -60 dBFS peak threshold as the system audio probe (ceil(0.001 * 32767)).
+    match tokio::task::spawn_blocking(move || record_recovery::wav_signal_detected(&path, 33)).await {
+        Ok(Ok(true)) => None,
+        Ok(Ok(false)) => Some("System audio was silent or very quiet in the parts Cut checked. If you expected sound, play something and run Test system audio.".into()),
+        _ => Some("Cut could not check the saved system audio. Play back the recording to check the sound.".into()),
+    }
+}
+
 pub(super) fn has_pending_timing(capture_dir: &Path) -> Result<bool, CutError> {
     publication::timing_publication_is_pending(capture_dir)
 }

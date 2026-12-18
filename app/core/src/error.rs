@@ -299,15 +299,16 @@ impl CutError {
         self
     }
 
-    /// Describe a failed file operation. The message is Cut's own sentence
-    /// (`operation` is Cut's fixed wording, for example "save the project
-    /// file") followed by the quoted path, so a direct reply names the file;
-    /// the operating system's words go into the cause only. The marker lets
-    /// the failed-job boundary drop the quoted path and replace the cause.
+    /// Keep the operation and file in direct replies. Failed jobs remove the
+    /// quoted path but keep the reason, even on surfaces showing only the message.
     pub fn file_operation(operation: &str, path: &std::path::Path, error: std::io::Error) -> Self {
         let mut result = Self::from(error);
-        result.message = format!("Could not {operation} '{}'", path.display());
-        result.with_path_in_text_outside_cause(path)
+        result.message = format!(
+            "Could not {operation} '{}'. {}",
+            path.display(),
+            result.message
+        );
+        result.with_path_in_text(path)
     }
 }
 
@@ -358,45 +359,78 @@ impl From<std::io::Error> for CutError {
             native_code: e.raw_os_error(),
             journal_op_id: None,
         };
-        let (kind, action) = match diagnostic.kind {
+        // A notice shows only the message and next step. Keep the specific
+        // reason there, and reserve the native code for in-process diagnostics.
+        let (message, cause, action) = match diagnostic.kind {
             ErrorKind::NotFound => (
-                "the file or folder was not found",
-                "Check that the folder exists, then try again.",
+                "The file or folder was not found",
+                "It may have moved or its drive may be disconnected.",
+                "Check the file or folder location, then try again.",
             ),
             ErrorKind::PermissionDenied => (
-                "access was denied",
-                "Choose a folder you can write to, then try again.",
+                "Cut was denied access to the file or folder",
+                "Cut does not have permission to use this location.",
+                "Check the file and folder permissions, then try again.",
             ),
-            ErrorKind::StorageFull => ("the disk is full", "Free disk space, then try again."),
-            ErrorKind::Other => (
-                "an unexpected file error occurred",
-                "Try again; report the failure if it continues.",
+            ErrorKind::StorageFull => (
+                "The disk is full",
+                "There is no space left to save the data.",
+                "Free disk space, then try again.",
             ),
-            kind => {
-                let mut error =
-                    CutError::new(codes::IO, "File operation failed", format!("{kind}: {e}"))
-                        .with_suggested_action("Try again; report the failure if it continues.");
-                error.io_diagnostic = Some(diagnostic);
-                return error.with_outside_cause();
-            }
+            ErrorKind::InvalidData | ErrorKind::UnexpectedEof => (
+                "The file may be incomplete or damaged",
+                "Cut could not read the expected data.",
+                "Check that the file is complete or try another copy.",
+            ),
+            ErrorKind::ReadOnlyFilesystem => (
+                "The drive is read-only",
+                "Cut cannot save changes on this drive.",
+                "Choose a location where you can save files, then try again.",
+            ),
+            ErrorKind::AlreadyExists => (
+                "A file or folder with that name already exists",
+                "Cut could not create another item with the same name.",
+                "Choose a different name or location, then try again.",
+            ),
+            _ => (
+                "Cut could not finish the file operation",
+                "The computer reported an unexpected file error.",
+                "Try again. If the problem continues, report it to support.",
+            ),
         };
-        let mut error = CutError::new(codes::IO, "File operation failed", format!("{kind}: {e}"))
-            .with_suggested_action(action);
+        let mut error = CutError::new(codes::IO, message, cause).with_suggested_action(action);
         error.io_diagnostic = Some(diagnostic);
-        error.with_outside_cause()
+        error
     }
 }
 
 impl From<serde_json::Error> for CutError {
-    /// JSON (de)serialization errors map to "invalid_args" — almost always
-    /// malformed verb args or a corrupt project file; the message says which.
     fn from(e: serde_json::Error) -> Self {
+        use serde_json::error::Category;
+        let reason = match e.classify() {
+            Category::Io => {
+                // A reader or writer failed. Keep the JSON contract's code,
+                // but don't suggest restoring a file for a disk or access issue.
+                let mut error = Self::from(std::io::Error::from(e));
+                error.code = codes::INVALID_ARGS.into();
+                return error;
+            }
+            Category::Eof => "The data is incomplete.",
+            Category::Syntax => "The data is damaged or in the wrong format.",
+            Category::Data => "A value is missing or in a format Cut cannot use.",
+        };
+        // Keep the location for troubleshooting without echoing parser text
+        // (which can include the supplied value or field name).
+        let cause = match (e.line(), e.column()) {
+            (0, _) => reason.into(),
+            (line, 0) => format!("{reason} Check line {line}."),
+            (line, column) => format!("{reason} Check line {line}, column {column}."),
+        };
         CutError::new(
             codes::INVALID_ARGS,
             "The project data or request could not be read",
-            e.to_string(),
+            cause,
         )
-        .with_outside_cause()
         .with_suggested_action("Check the request data, or restore an earlier project copy if the project file is damaged.")
     }
 }
@@ -490,68 +524,7 @@ impl From<Result<VerbResult, CutError>> for VerbResult {
 }
 
 #[cfg(test)]
-mod conversion_action_tests {
-    use super::*;
-
-    #[test]
-    fn file_error_suggests_checking_access_and_space() {
-        let error = CutError::from(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "denied",
-        ));
-        assert_eq!(
-            error.suggested_action.as_deref(),
-            Some("Choose a folder you can write to, then try again.")
-        );
-    }
-}
-
-#[cfg(test)]
-mod refusal_kind_tests {
-    use super::*;
-    #[test]
-    fn missing_file_names_kind_and_action() {
-        let e = CutError::from(std::io::Error::new(std::io::ErrorKind::NotFound, "detail"));
-        assert_eq!(e.cause, "the file or folder was not found: detail");
-        assert_eq!(
-            e.suggested_action.as_deref(),
-            Some("Check that the folder exists, then try again.")
-        );
-    }
-    #[test]
-    fn denied_file_names_kind_and_action() {
-        let e = CutError::from(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "detail",
-        ));
-        assert_eq!(e.cause, "access was denied: detail");
-        assert_eq!(
-            e.suggested_action.as_deref(),
-            Some("Choose a folder you can write to, then try again.")
-        );
-    }
-    #[test]
-    fn full_disk_names_kind_and_action() {
-        let e = CutError::from(std::io::Error::new(
-            std::io::ErrorKind::StorageFull,
-            "detail",
-        ));
-        assert_eq!(e.cause, "the disk is full: detail");
-        assert_eq!(
-            e.suggested_action.as_deref(),
-            Some("Free disk space, then try again.")
-        );
-    }
-    #[test]
-    fn other_file_error_names_kind_and_action() {
-        let e = CutError::from(std::io::Error::other("detail"));
-        assert_eq!(e.cause, "an unexpected file error occurred: detail");
-        assert_eq!(
-            e.suggested_action.as_deref(),
-            Some("Try again; report the failure if it continues.")
-        );
-    }
-}
+mod conversion_tests;
 
 #[cfg(test)]
 mod marker_tests {
@@ -578,13 +551,5 @@ mod marker_tests {
         );
         let back: CutError = serde_json::from_str(&json).unwrap();
         assert_eq!(back.marker, None);
-    }
-
-    #[test]
-    fn io_and_json_conversions_set_outside_cause_marker() {
-        let io_err = CutError::from(std::io::Error::other("raw os detail"));
-        assert_eq!(io_err.marker, Some(ErrorMarker::OutsideCause));
-        let json_err = CutError::from(serde_json::from_str::<serde_json::Value>("{").unwrap_err());
-        assert_eq!(json_err.marker, Some(ErrorMarker::OutsideCause));
     }
 }

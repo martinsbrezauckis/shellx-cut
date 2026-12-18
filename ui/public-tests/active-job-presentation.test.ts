@@ -74,6 +74,20 @@ const projected = activeJobViews([
 assert.deepEqual(projected.map((entry) => entry.job_id), ['job_001', 'job_002', 'job_003'])
 assert.equal(activeJobProgress(projected[1]), '1 of 2 waiting for render capacity · 1 slot')
 assert.equal(activeJobProgress(projected[2]), '2 of 2 waiting for render capacity · 1 slot')
+const [enrich] = activeJobViews([{
+  ...record('job_041', '2026-08-09T04:00:00Z', 'queued'),
+  kind: 'enrich', queue: undefined, waiting_on: { kind: 'proxy', job_id: 'job_040' },
+}])
+assert.equal(activeJobProgress(enrich), 'awaiting proxy')
+assert.equal(activeJobProgress({ ...enrich, waiting_on: undefined }), 'waiting to start')
+assert.equal(activeJobProgress({ ...enrich, waiting_on: { kind: 'render', job_id: 'job_040' } }), 'waiting to start')
+assert.equal(activeJobProgress({ ...enrich, waiting_on: { kind: 'proxy', job_id: '' } }), 'waiting to start')
+assert.equal(activeJobProgress({ ...enrich, kind: 'render_queue' }), 'waiting to start')
+assert.equal(
+  activeJobProgress({ ...enrich, queue: { resource: 'analysis', max_running: 2 } }),
+  'waiting for analysis capacity · 2 slots',
+)
+
 const orchestrator = record('job_040', '2026-08-09T04:00:00Z', 'running')
 orchestrator.kind = 'render_queue'
 orchestrator.waiting_on = { job_id: 'job_042', kind: 'render' }

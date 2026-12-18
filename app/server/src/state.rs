@@ -14,8 +14,10 @@ use crate::registry::VerbRegistry;
 use crate::startup_tasks::UiMountReadiness;
 use crate::ui_bridge::UiBridge;
 use cut_core::ProjectStore;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use tokio::sync::watch;
 use tokio::sync::{Mutex, RwLock, Semaphore};
 
 /// How many recent scrub frames the in-memory LRU holds. 64 JPEGs
@@ -126,10 +128,13 @@ pub struct AppState {
     /// Admission slots for uncached frame rendering. Cache hits do not consume
     /// a slot, while excess misses fail promptly instead of queuing ffmpeg work.
     pub frame_render_limiter: Arc<Semaphore>,
+    pub(crate) pending_frame_reads: Arc<PendingFrameReads>,
     /// Changes whenever the current project is removed for a transition.
     pub(crate) frame_project_generation: Arc<AtomicU64>,
     #[cfg(test)]
     pub(crate) frame_timeout_override: Option<std::time::Duration>,
+    #[cfg(test)]
+    pub(crate) frame_before_decode: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Volatile picture verdicts and a non-queuing gate for one check pass.
     pub(crate) picture_checks: Arc<crate::picture_checks::PictureChecks>,
     /// Bounded cache of source-media verification verdicts keyed by canonical path,
@@ -152,7 +157,10 @@ pub(crate) struct SourceMediaKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SourceMediaVerdict {
-    Media { kind: String },
+    Media {
+        kind: String,
+        limited_matrix: Option<u8>,
+    },
     Refused,
 }
 
@@ -235,9 +243,12 @@ impl AppState {
             server_shutdown_requested: Arc::new(AtomicBool::new(false)),
             frame_cache: Arc::new(FrameCache::new(FRAME_CACHE_CAP, FRAME_CACHE_BYTE_CAP)),
             frame_render_limiter: Arc::new(Semaphore::new(FRAME_RENDER_CONCURRENCY)),
+            pending_frame_reads: Arc::default(),
             frame_project_generation: Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
             frame_timeout_override: None,
+            #[cfg(test)]
+            frame_before_decode: None,
             picture_checks: Arc::new(crate::picture_checks::PictureChecks::default()),
             source_media_cache: Arc::new(SourceMediaCache::default()),
             source_stream_limiter: Arc::new(Semaphore::new(SOURCE_STREAM_CONCURRENCY)),
@@ -357,5 +368,80 @@ mod screenshot_temp_tests {
         std::fs::write(dir.join("shot.png"), b"test").unwrap();
         drop(state);
         assert!(!dir.exists());
+    }
+}
+
+/// A generation owns its registration until placement is finished. A
+/// canceled generation can leave its slot in the project for retry without
+/// keeping a registration alive. Keys are the exact project-local paths
+/// passed to media.import, never inferred from names supplied by a project.
+#[derive(Default)]
+pub(crate) struct PendingFrameReads {
+    files: std::sync::Mutex<std::collections::HashMap<PathBuf, Weak<watch::Sender<()>>>>,
+}
+
+pub(crate) type PendingReaders = Arc<watch::Sender<()>>;
+type ReadPins = Vec<watch::Receiver<()>>;
+
+tokio::task_local! {
+    static FRAME_READS: std::cell::RefCell<ReadPins>;
+}
+
+impl PendingFrameReads {
+    pub(crate) fn track(&self, path: PathBuf) -> PendingReaders {
+        let readers = Arc::new(watch::channel(()).0);
+        let mut files = self
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        files.retain(|_, entry| entry.strong_count() > 0);
+        files.insert(path, Arc::downgrade(&readers));
+        readers
+    }
+
+    pub(crate) async fn during_frame<F: std::future::Future>(frame: F) -> F::Output {
+        FRAME_READS.scope(Default::default(), frame).await
+    }
+
+    /// Register before releasing the project read guard, so media.remove
+    /// cannot commit between snapshot and subscription. Refresh the cheap
+    /// cache probe's pins when taking the actual render snapshot.
+    pub(crate) fn pin_snapshot(&self, store: &ProjectStore) {
+        let _ = FRAME_READS.try_with(|current| {
+            let mut pins = current.borrow_mut();
+            pins.clear();
+            let mut files = self
+                .files
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            files.retain(|path, entry| {
+                let Some(readers) = entry.upgrade() else {
+                    return false;
+                };
+                if store
+                    .project
+                    .assets
+                    .values()
+                    .any(|a| Path::new(&a.path) == path)
+                {
+                    pins.push(readers.subscribe());
+                }
+                true
+            });
+        });
+    }
+
+    /// A disconnected client requests cancellation, but a blocking worker
+    /// may still be reading until its native process has been reaped.
+    pub(crate) fn worker_pins() -> Option<ReadPins> {
+        FRAME_READS.try_with(|pins| pins.borrow().clone()).ok()
+    }
+
+    pub(crate) fn retire(&self, path: &Path) -> Option<PendingReaders> {
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(path)
+            .and_then(|entry| entry.upgrade())
     }
 }

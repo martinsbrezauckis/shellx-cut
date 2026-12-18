@@ -16,6 +16,7 @@
 // scroll, the timer, and the Escape that dismisses it.
 
 import { useEffect, useRef, useState } from 'react'
+import { highlightTargetName } from './app/uiHighlightTargets'
 import { Highlight } from './ds/overlays'
 
 export interface HighlightSpec {
@@ -117,7 +118,7 @@ export default function HighlightOverlay({ spec, onClear }: { spec: HighlightSpe
       data-cut-highlight={target ? (spec.selector ?? spec.clip ?? spec.panel ?? '') : undefined}
       data-cut-highlight-missing={target ? undefined : ''}
       target={target}
-      label={spec.label ?? 'Highlight'}
+      label={spec.label ?? highlightTargetName(target) ?? 'Highlight'}
       description={spec.description}
       alwaysChip={spec.duration_ms === 0}
       notFound={target ? undefined : 'The highlighted control was not found.'}

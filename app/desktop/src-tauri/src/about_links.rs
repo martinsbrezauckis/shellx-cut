@@ -13,6 +13,21 @@ pub(super) enum AboutDestination {
     VcRuntimeLicence,
     RvmLicence,
     MmsFaLicence,
+    CcByLicence,
+    MitLicence,
+    ApacheLicence,
+    BsdTwoLicence,
+    BsdThreeLicence,
+    PythonLicence,
+    TorchLicence,
+    DetectorLicence,
+    DanishLicence,
+    CroatianLicence,
+    HebrewLicence,
+    HindiLicence,
+    MplLicence,
+    PillowLicence,
+    LgplLicence,
 }
 
 /// Proposed upstream licence URL for the optional MatAnyone2 premium model
@@ -56,6 +71,51 @@ pub(super) fn destination_url(
         }
         AboutDestination::RvmLicence if version.is_none() => Ok(RVM_LICENCE_URL.into()),
         AboutDestination::MmsFaLicence if version.is_none() => Ok(MMS_FA_LICENCE_URL.into()),
+        AboutDestination::CcByLicence if version.is_none() => {
+            Ok("https://creativecommons.org/licenses/by/4.0/".into())
+        }
+        AboutDestination::MitLicence if version.is_none() => {
+            Ok("https://opensource.org/license/mit".into())
+        }
+        AboutDestination::ApacheLicence if version.is_none() => {
+            Ok("https://www.apache.org/licenses/LICENSE-2.0".into())
+        }
+        AboutDestination::BsdTwoLicence if version.is_none() => {
+            Ok("https://opensource.org/license/bsd-2-clause".into())
+        }
+        AboutDestination::BsdThreeLicence if version.is_none() => {
+            Ok("https://opensource.org/license/bsd-3-clause".into())
+        }
+        AboutDestination::PythonLicence if version.is_none() => {
+            Ok("https://docs.python.org/3.12/license.html".into())
+        }
+        AboutDestination::TorchLicence if version.is_none() => {
+            Ok("https://github.com/pytorch/pytorch/blob/main/LICENSE".into())
+        }
+        AboutDestination::DetectorLicence if version.is_none() => {
+            Ok("https://github.com/pytorch/vision#pre-trained-model-license".into())
+        }
+        AboutDestination::DanishLicence if version.is_none() => {
+            Ok("https://huggingface.co/saattrupdan/wav2vec2-xls-r-300m-ftspeech#license".into())
+        }
+        AboutDestination::CroatianLicence if version.is_none() => {
+            Ok("https://huggingface.co/classla/wav2vec2-xls-r-parlaspeech-hr".into())
+        }
+        AboutDestination::HebrewLicence if version.is_none() => {
+            Ok("https://huggingface.co/imvladikon/wav2vec2-xls-r-300m-hebrew".into())
+        }
+        AboutDestination::HindiLicence if version.is_none() => {
+            Ok("https://huggingface.co/theainerd/Wav2Vec2-large-xlsr-hindi".into())
+        }
+        AboutDestination::MplLicence if version.is_none() => {
+            Ok("https://www.mozilla.org/en-US/MPL/2.0/".into())
+        }
+        AboutDestination::PillowLicence if version.is_none() => {
+            Ok("https://github.com/python-pillow/Pillow/blob/main/LICENSE".into())
+        }
+        AboutDestination::LgplLicence if version.is_none() => {
+            Ok("https://www.gnu.org/licenses/lgpl-3.0.html".into())
+        }
         AboutDestination::ReleaseNotes => match version {
             Some(version) if valid_release_version(version) => {
                 Ok(format!("{REPO}/releases/tag/v{version}"))
@@ -134,12 +194,64 @@ mod tests {
         assert!(destination_url(AboutDestination::RvmLicence, Some("0.6.115")).is_err());
         assert!(destination_url(AboutDestination::MmsFaLicence, Some("0.6.115")).is_err());
         for (name, expected) in [
-            ("\"vc_runtime_licence\"", VC_RUNTIME_LICENCE_URL),
-            ("\"rvm_licence\"", RVM_LICENCE_URL),
-            ("\"mms_fa_licence\"", MMS_FA_LICENCE_URL),
+            ("vc_runtime_licence", VC_RUNTIME_LICENCE_URL),
+            ("rvm_licence", RVM_LICENCE_URL),
+            ("mms_fa_licence", MMS_FA_LICENCE_URL),
+            (
+                "cc_by_licence",
+                "https://creativecommons.org/licenses/by/4.0/",
+            ),
+            ("mit_licence", "https://opensource.org/license/mit"),
+            (
+                "apache_licence",
+                "https://www.apache.org/licenses/LICENSE-2.0",
+            ),
+            (
+                "bsd_two_licence",
+                "https://opensource.org/license/bsd-2-clause",
+            ),
+            (
+                "bsd_three_licence",
+                "https://opensource.org/license/bsd-3-clause",
+            ),
+            (
+                "python_licence",
+                "https://docs.python.org/3.12/license.html",
+            ),
+            (
+                "torch_licence",
+                "https://github.com/pytorch/pytorch/blob/main/LICENSE",
+            ),
+            (
+                "detector_licence",
+                "https://github.com/pytorch/vision#pre-trained-model-license",
+            ),
+            (
+                "danish_licence",
+                "https://huggingface.co/saattrupdan/wav2vec2-xls-r-300m-ftspeech#license",
+            ),
+            (
+                "croatian_licence",
+                "https://huggingface.co/classla/wav2vec2-xls-r-parlaspeech-hr",
+            ),
+            (
+                "hebrew_licence",
+                "https://huggingface.co/imvladikon/wav2vec2-xls-r-300m-hebrew",
+            ),
+            (
+                "hindi_licence",
+                "https://huggingface.co/theainerd/Wav2Vec2-large-xlsr-hindi",
+            ),
+            ("mpl_licence", "https://www.mozilla.org/en-US/MPL/2.0/"),
+            (
+                "pillow_licence",
+                "https://github.com/python-pillow/Pillow/blob/main/LICENSE",
+            ),
+            ("lgpl_licence", "https://www.gnu.org/licenses/lgpl-3.0.html"),
         ] {
-            let destination = serde_json::from_str::<AboutDestination>(name).unwrap();
-            assert_eq!(destination_url(destination, None).unwrap(), expected);
+            let parse = || serde_json::from_value::<AboutDestination>(name.into()).unwrap();
+            assert_eq!(destination_url(parse(), None).unwrap(), expected);
+            assert!(destination_url(parse(), Some("0.6.115")).is_err());
         }
         assert!(serde_json::from_str::<AboutDestination>("\"other\"").is_err());
     }

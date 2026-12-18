@@ -10,7 +10,7 @@ mean and how to move them with the verbs you have. Verb syntax: `reference.md`.
 TARGETS:        -14 LUFS (YouTube/Shorts/TikTok/IG/LinkedIn) · -16 LUFS (podcasts/Apple)
 TRUE PEAK:      ≤ -1.5 dBTP (YouTube, safe default) · ≤ -1.0 dBTP (TikTok/IG minimum)
 MUSIC BED:      18–20 dB below speech while anyone talks
-GAIN MATH:      needed_db = target_LUFS − measured_LUFS  (apply via edit.gain, re-measure)
+GAIN MATH:      new_db = current_db + target_LUFS − measured_LUFS  (re-measure)
 HEADROOM RULE:  if gain-up pushes TP over ceiling, you're out of headroom → gain less, accept lower loudness, escalate if way off
 PHONE TEST:     most viewers are on phone speakers — speech clarity beats richness
 ```
@@ -38,8 +38,10 @@ enough for talking content if you stage deliberately:
    (different mic distance, second speaker) sits >3 dB off the rest, fix THAT
    clip with `edit.gain{clip, db}` before touching program level.
 2. **Program level second.** After a preview render, read measured integrated
-   LUFS from the receipt; apply `needed_db = target − measured` as track-level
-   gain on the speech track(s). One op, clear rationale ("−18.7 → −14: +4.7 dB").
+   LUFS from the receipt. `edit.gain` sets an absolute value. Read the current
+   track gain from `project.state`. With a measured −18.7 LUFS, a −14 LUFS target
+   and current gain of −3 dB, add 4.7 dB to get +1.7 dB.
+   For audio track a1t use `edit.gain{track:"a1t", db:1.7}`.
 3. **Re-render, re-measure.** Gain math on LUFS is approximately linear for
    uniform content but verify — the receipt is the truth, not the arithmetic.
 4. **Peak conflict:** if the gain-up makes true peak fail, reduce gain until TP

@@ -1,4 +1,4 @@
-//! Round 4: the pending row, the public recovery status and the notice agree
+//! The pending row, the public recovery status and the notice agree
 //! with the checking route for a received recording whose receipt is coherent
 //! but false (the files it names are absent or changed).
 
@@ -229,8 +229,8 @@ fn an_intact_saved_on_close_note_keeps_its_words() {
 
 #[test]
 fn a_dropped_receipt_with_a_finished_file_still_offers_what_recover_adds() {
-    // Round 4b item 1: the saved test reads the checked status, and a
-    // contradicted receipt's file name is only a gate.
+    // A failed part check invalidates the receipt. Recovery can still
+    // offer the finished file after checking it separately.
     let id = id("dropped-source");
     let (project, capture) = received(&id, 2, true);
     std::fs::write(capture.join("checkpoints/segment-000001.mp4"), b"changed").unwrap();
@@ -256,7 +256,7 @@ fn a_dropped_receipt_naming_an_absent_file_is_not_offered_as_a_finished_video() 
     );
 }
 
-// ---- Round 5: one admission for the inventories and for recover ----
+// ---- Inventory and recovery use the same checks ----
 
 fn row_after(id: &str, project: &Path, failed: bool) -> Value {
     note_started(id, project);
@@ -377,7 +377,7 @@ fn a_finished_file_that_is_a_link_is_not_offered_and_nothing_outside_is_read() {
     );
 }
 
-/// Round 6: a Complete receipt with a plain finished file and a changed SECOND
+/// A Complete receipt with a plain finished file and a changed SECOND
 /// part. Recover imports the whole finished file, so the row must not claim
 /// the one verified second as the recoverable length.
 #[test]
@@ -409,7 +409,7 @@ fn a_finished_file_under_a_changed_second_part_is_not_measured_by_the_kept_part(
     }
 }
 
-/// Round 2: a received Complete recording whose two parts verify but whose
+/// A received Complete recording whose two parts verify but whose
 /// named result is not an ordinary file. Recover refuses the result, so the
 /// row offers nothing; it must still not say that no part could be checked.
 fn assert_refused_result_row_is_truthful(row: &Value) {
@@ -478,7 +478,7 @@ fn a_refused_result_with_a_camera_file_promises_no_recovery() {
     assert!(!message.contains("Recover verifies"), "{message}");
 }
 
-// ---- Round 3: verified parts, the finished file the receipt names is absent ----
+// ---- Verified parts with a missing finished file ----
 
 fn assert_missing_result_row_is_truthful(row: &Value, parts_kept: u64) {
     assert_eq!(row["can_recover"], false, "{row}");
@@ -530,7 +530,7 @@ fn zero_verified_parts_keep_the_no_part_sentence() {
 
 #[test]
 fn an_already_added_recording_with_verified_parts_does_not_say_no_part_was_checked() {
-    // Round 3 row walk: the third way to a row with can_recover false and
+    // An already added take has can_recover false and
     // parts_kept > 0 (the take is already on the timeline, a part later failed).
     let id = id("added-verified");
     let (project, capture) = received(&id, 2, true);
@@ -548,7 +548,7 @@ fn an_already_added_recording_with_verified_parts_does_not_say_no_part_was_check
     assert!(message.contains("were checked and kept"), "{message}");
 }
 
-// ---- Round 4: say only what the checks established ----
+// ---- Verified parts without a published source ----
 
 /// Two verified parts under a valid Quarantined receipt that names no result
 /// (`source: None`, zero recovered segments).

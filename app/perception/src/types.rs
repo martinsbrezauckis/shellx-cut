@@ -278,7 +278,7 @@ pub struct SubjectTrack {
 }
 
 /// Prepared-runtime identity retained with a perception report. A cache hit
-/// under a supplied Runner context must prove the same immutable runtime, and
+/// under a prepared context must prove the same immutable runtime, and
 /// words additionally bind the selected product STT route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeContextProvenance {

@@ -89,7 +89,7 @@ fn write_frame(
             return false;
         }
         if hold && state.ff_stdin.is_some() && gate.first_picture() != FirstPicture::Released {
-            // FX-01: nothing reaches FFmpeg or the preview before the Resume
+            // Nothing reaches FFmpeg or the preview before the Resume
             // edge. Only the first picture is kept; it tells the owner that the
             // journal may now be written. A verdict of Stop or failure drops it.
             if gate.first_picture() == FirstPicture::Held

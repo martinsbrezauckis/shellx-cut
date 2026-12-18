@@ -270,7 +270,7 @@ pub(crate) fn verify_source_sync(
     }
 
     let source = resolve_source_path(project_dir, recorded_path);
-    let canonical = canonicalize_and_screen(
+    let (canonical, blob_digest) = canonicalize_and_screen(
         verdicts,
         project_dir,
         asset_id,
@@ -329,7 +329,17 @@ pub(crate) fn verify_source_sync(
     }
 
     verdicts.record_hash_read();
-    let actual_hash = cut_core::hash_file(&canonical);
+    // Large imports carry a sampled key. A managed copy must also match
+    // its complete Library digest, including bytes outside the sample.
+    let content_matches = cut_core::hash_file(&canonical).and_then(|hash| {
+        let matches_blob = match blob_digest {
+            Some(digest) if hash.starts_with("sha256s:") && hash == recorded_hash => {
+                crate::project_copy_source::full_file_digest(&canonical)? == digest
+            }
+            _ => true,
+        };
+        Ok(hash == recorded_hash && matches_blob)
+    });
     #[cfg(test)]
     run_after_hash_hook(&canonical);
     let after = verdicts.capture_regular_file_stat(&canonical);
@@ -337,8 +347,8 @@ pub(crate) fn verify_source_sync(
         // File changed during the check: refuse and remember NOTHING.
         return Err(changed_during_check_error(file_name, recorded_path));
     }
-    let actual_hash = match actual_hash {
-        Ok(hash) => hash,
+    let unchanged = match content_matches {
+        Ok(matches) => matches,
         Err(_) => {
             if std::fs::symlink_metadata(&canonical)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -356,7 +366,6 @@ pub(crate) fn verify_source_sync(
         }
     };
 
-    let unchanged = actual_hash == recorded_hash;
     let kind = if unchanged {
         VerdictKind::Unchanged
     } else {
@@ -426,7 +435,7 @@ pub(crate) fn tier1_check_only(
         return Some(Err(unverified_record_error(recorded_path)));
     }
     let source = resolve_source_path(project_dir, recorded_path);
-    let canonical = match canonicalize_and_screen(
+    let (canonical, _) = match canonicalize_and_screen(
         verdicts,
         project_dir,
         asset_id,
@@ -484,7 +493,7 @@ fn inspect_source_cached_sync(
         };
     }
     let source = resolve_source_path(project_dir, recorded_path);
-    let canonical = match canonicalize_and_screen(
+    let (canonical, _) = match canonicalize_and_screen(
         verdicts,
         project_dir,
         Some(asset_id),
@@ -637,7 +646,7 @@ fn canonicalize_and_screen(
     recorded_hash: &str,
     file_name: &str,
     source: &Path,
-) -> Result<PathBuf, CutError> {
+) -> Result<(PathBuf, Option<String>), CutError> {
     let canonical = match source.canonicalize() {
         Ok(path) => path,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -652,8 +661,19 @@ fn canonicalize_and_screen(
         }
         Err(_) => return Err(unreadable_error(file_name, recorded_path)),
     };
+    // An imported copy records its canonical absolute path. If its file
+    // or parent was replaced by a link out of the store, do not treat the
+    // target as ordinary external media.
+    if source != canonical && crate::library::is_project_blob_path(source) {
+        return Err(state_home_error(recorded_path));
+    }
     match crate::userdata::state_home_contains(&canonical) {
-        Ok(false) => Ok(canonical),
+        Ok(false) => Ok((canonical, None)),
+        Ok(true) if Path::new(recorded_path) == canonical => {
+            let digest = crate::library::project_blob_digest(&canonical, recorded_hash)
+                .ok_or_else(|| state_home_error(recorded_path))?;
+            Ok((canonical, Some(digest)))
+        }
         Ok(true) => Err(state_home_error(recorded_path)),
         Err(_) => Err(unreadable_error(file_name, recorded_path)),
     }

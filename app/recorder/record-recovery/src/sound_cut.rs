@@ -54,6 +54,33 @@ struct WavHeader {
     origin_ms: Option<u64>,
 }
 
+/// Inspect physical PCM only. Omitted gaps are silent, and the index and other
+/// metadata must never count as audio. Read every sample of short recordings
+/// and at most 64 evenly spaced 64 KiB windows (including both ends) otherwise.
+pub fn wav_signal_detected(path: &Path, minimum_peak: u16) -> Result<bool, ManifestError> {
+    let mut file = open_input_nofollow(path)?;
+    let header = parse_wav_header(&mut file, false)?;
+    let mut buffer = vec![0; STREAM_BUF_BYTES];
+    let size = header.data_size.min(STREAM_BUF_BYTES as u64);
+    let count = header.data_size.div_ceil(STREAM_BUF_BYTES as u64).min(64);
+    for window in 0..count {
+        let start = (header.data_size - size) * window / (count - 1).max(1);
+        let chunk = &mut buffer[..size as usize];
+        file.seek(SeekFrom::Start(header.data_offset + start / 2 * 2))
+            .and_then(|_| file.read_exact(chunk))
+            .map_err(|source| io(path, source))?;
+        if chunk
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|&pair| i16::from_le_bytes(pair).unsigned_abs() >= minimum_peak)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Remove `pauses` from a 16-bit PCM WAV stream using bounded memory and write
 /// a valid RIFF/WAVE output with updated header sizes.
 pub fn cut_wav_stream<R: Read + Seek, W: Write>(

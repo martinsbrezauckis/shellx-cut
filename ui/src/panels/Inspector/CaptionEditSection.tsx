@@ -67,7 +67,6 @@ export default function CaptionEditSection({ clipId, text, rangeMs, onSeek }: Ca
         <TemporalRange
           rangeMs={rangeMs}
           separator=" – "
-          className="insp__hint"
           data={{ 'data-cut-caption-edit-range': clipId }}
           tooltip="Seek to the start of this caption's exact timeline range"
           onActivate={onSeek}

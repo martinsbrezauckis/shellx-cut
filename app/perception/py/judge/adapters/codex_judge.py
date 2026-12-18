@@ -64,7 +64,7 @@ def _remove_owned_directory(path: str) -> bool:
 
 
 def _child_route(launch: dict | None) -> tuple[list[str], dict | None]:
-    """Use the selected Runner child, or the ordinary installed-user CLI."""
+    """Use the prepared provider child, or the ordinary installed-user CLI."""
     if launch is not None:
         return provider_child_launch.command(launch, []), provider_child_launch.environment(launch)
     path = shutil.which("codex")
@@ -206,7 +206,7 @@ def detect(launch: dict | None = None) -> dict:
             entry["capabilities"] = detail
         except codex_judge_runtime.ProbeError as error:
             entry["capability_error"] = str(error)
-            entry["availability_reason"] = str(error)
+            entry["availability_reason"] = error.reason
         except (OSError, ValueError) as error:
             entry["capability_error"] = type(error).__name__
         entry["logged_in"] = None
@@ -266,7 +266,7 @@ def invoke_codex(launch: dict | None, sys_p: str, user_p: str, model: str,
             prompt, probe, timeout_s)
         return review, {"available": True, **meta}, None
     except codex_judge_runtime.ProbeError as error:
-        return None, {"available": True, "admission": "failed"}, str(error)
+        return None, {"available": True, "admission": "failed"}, error.reason
     except (OSError, ValueError):
         return None, {"available": True, "admission": "failed"}, "codex_judge_runtime_failed"
 
@@ -275,7 +275,7 @@ def _job_temp(launch: dict | None) -> str:
     temporary = next((os.environ.get(name) for name in ("TMPDIR", "TEMP", "TMP")
                       if os.environ.get(name)), None)
     if launch and (not temporary or not os.path.isabs(temporary)):
-        raise ValueError("Runner-owned temporary directory is missing")
+        raise ValueError("Prepared temporary directory is missing")
     return temporary or tempfile.gettempdir()
 
 

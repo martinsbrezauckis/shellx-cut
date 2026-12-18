@@ -129,7 +129,7 @@ pub fn build_zoom(events: &EventTrack, cfg: &EngineConfig) -> ZoomTrack {
 
     // Temporal clustering of click-down anchors.
     let mut clusters: Vec<Cluster> = Vec::new();
-    for c in events.click_downs() {
+    for c in events.click_downs().filter(|c| c.t_ms < dur) {
         match clusters.last_mut() {
             Some(cl) if c.t_ms.saturating_sub(cl.last) <= cfg.dwell_merge_ms => {
                 cl.last = c.t_ms;
@@ -148,8 +148,9 @@ pub fn build_zoom(events: &EventTrack, cfg: &EngineConfig) -> ZoomTrack {
     }
 
     let mut track = ZoomTrack::default();
-    if clusters.is_empty() {
-        return track; // no anchors → no zoom (eval returns neutral)
+    // Neutral, start, peak, hold and return need five distinct timestamps.
+    if clusters.is_empty() || dur < 4 {
+        return track;
     }
     let z = cfg.max_zoom;
     let eps = 1e-9;
@@ -169,10 +170,16 @@ pub fn build_zoom(events: &EventTrack, cfg: &EngineConfig) -> ZoomTrack {
         let prev = *track.keys.last().unwrap();
         let already_zoomed = prev.scale > 1.0 + eps;
 
+        // Reserve room for a distinct peak, hold and final neutral key.
+        // Pans reuse the preceding hold as their start.
+        let required = if already_zoomed { 3 } else { 4 };
+        if dur - prev.t_ms < required {
+            break;
+        }
         if already_zoomed {
             // STAY zoomed: pan the focus from the previous cluster to this one,
             // arriving (still at peak zoom) by this cluster's first click.
-            let arrive = cl.first.max(prev.t_ms + 1);
+            let arrive = cl.first.clamp(prev.t_ms + 1, dur - 2);
             track.keys.push(ZoomKey {
                 t_ms: arrive,
                 scale: z,
@@ -182,7 +189,10 @@ pub fn build_zoom(events: &EventTrack, cfg: &EngineConfig) -> ZoomTrack {
             });
         } else {
             // Zoom in: pre-position the center, then reach peak by the focus moment.
-            let in_start = cl.first.saturating_sub(cfg.zoom_in_ms).max(prev.t_ms + 1);
+            let in_start = cl
+                .first
+                .saturating_sub(cfg.zoom_in_ms)
+                .clamp(prev.t_ms + 1, dur - 3);
             track.keys.push(ZoomKey {
                 t_ms: in_start,
                 scale: 1.0,
@@ -190,7 +200,7 @@ pub fn build_zoom(events: &EventTrack, cfg: &EngineConfig) -> ZoomTrack {
                 cy,
                 ease: Ease::EaseInOut,
             });
-            let in_end = cl.first.max(in_start + 1);
+            let in_end = cl.first.clamp(in_start + 1, dur - 2);
             track.keys.push(ZoomKey {
                 t_ms: in_end,
                 scale: z,
@@ -201,7 +211,10 @@ pub fn build_zoom(events: &EventTrack, cfg: &EngineConfig) -> ZoomTrack {
         }
 
         // Hold at peak across the cluster's span.
-        let hold_end = (cl.last + cfg.zoom_hold_min_ms).max(track.keys.last().unwrap().t_ms + 1);
+        let hold_end = cl
+            .last
+            .saturating_add(cfg.zoom_hold_min_ms)
+            .clamp(track.keys.last().unwrap().t_ms + 1, dur - 1);
         track.keys.push(ZoomKey {
             t_ms: hold_end,
             scale: z,
@@ -216,7 +229,9 @@ pub fn build_zoom(events: &EventTrack, cfg: &EngineConfig) -> ZoomTrack {
             .map(|n| n.first.saturating_sub(hold_end) <= cfg.stay_zoomed_gap_ms)
             .unwrap_or(false);
         if !stay_to_next {
-            let out_end = (hold_end + cfg.zoom_out_ms).max(hold_end + 1);
+            let out_end = hold_end
+                .saturating_add(cfg.zoom_out_ms)
+                .clamp(hold_end + 1, dur);
             track.keys.push(ZoomKey {
                 t_ms: out_end,
                 scale: 1.0,
@@ -230,7 +245,10 @@ pub fn build_zoom(events: &EventTrack, cfg: &EngineConfig) -> ZoomTrack {
     // Ensure we finish neutral.
     let last = *track.keys.last().unwrap();
     if last.scale > 1.0 + eps {
-        let out_end = (last.t_ms + cfg.zoom_out_ms).max(last.t_ms + 1);
+        let out_end = last
+            .t_ms
+            .saturating_add(cfg.zoom_out_ms)
+            .clamp(last.t_ms + 1, dur);
         track.keys.push(ZoomKey {
             t_ms: out_end,
             scale: 1.0,

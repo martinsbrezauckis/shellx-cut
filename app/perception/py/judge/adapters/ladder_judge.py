@@ -141,11 +141,10 @@ def skip_reason_block(ladder: dict) -> str:
         if rung.get("found") and rung.get("judge_ready"):
             parts.append(f"{prov}: found (but not selected)")
         elif rung.get("found"):
-            parts.append(
-                f"{prov}: found but unavailable "
-                f"({rung.get('availability_reason')
-                    or rung.get('restricted_read_reason')
-                    or 'unsupported capability'})")
+            reason = (rung.get("availability_reason")
+                      or rung.get("restricted_read_reason")
+                      or "unsupported capability")
+            parts.append(f"{prov}: found but unavailable ({reason})")
         elif rung.get("availability_reason"):
             parts.append(f"{prov}: unavailable ({rung['availability_reason']})")
         else:

@@ -61,7 +61,7 @@ function VolumePoint({ point, durationMs, answer, clipId, onDragStart }: {
 }) {
   const av = useControlAvailability({ availability: answer, kind: 'action' }, {
     type: 'button' as const,
-    className: 'tl-volume-lane__point',
+    className: 'tl-volume-lane__point ds-focusable ds-focusable--inset',
     style: pointStyle(point, durationMs),
     'data-cut-action': 'timeline-volume-point',
     'data-cut-volume-point': point.t_ms,

@@ -34,6 +34,7 @@ import {
 import { isTauri, pickExportOutput, pickFolder, pickOtio } from '../lib/tauri'
 import { Availability, availabilitySentence, useAvailability, useControl } from '../lib/availability'
 import { Button, IconButton, SplitButton } from '../ds/controls/index'
+import { TextField } from '../ds/inputs/index'
 import { Menu, Popover } from '../ds/overlays/index'
 import { Notice, toast } from '../ds/feedback/index'
 import { RenderOptions } from './RenderOptions'
@@ -67,7 +68,7 @@ import {
   type ReframePreset,
 } from './model'
 import './topbar.css'
-import { Hint } from '../components/Hint'
+import { HintBadge } from '../components/Hint'
 
 export interface TopBarProps {
   project: Project | null
@@ -598,8 +599,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
           {project ? (
             renaming ? (
               <span className="tb-proj tb-proj--editing">
-                · <input
-                  className="tb-proj-input"
+                <TextField size="sm" variant="mono"
                   data-cut-project-rename
                   aria-label="Project name"
                   autoFocus
@@ -714,11 +714,11 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
             actions={
               <>
                 <span className="tb-ffmpeg-install">
-                  <Button size="sm" data-cut-export-install-ffmpeg tooltip="Open Settings and install video processing" onClick={openVideoToolsSetup}>Install</Button>
+                  <Button size="sm" data-cut-export-install-ffmpeg tooltip="Open Video processing in Settings to install or choose FFmpeg" onClick={openVideoToolsSetup}>Settings</Button>
                 </span>
                 <span className="tb-ffmpeg-inline">
                   <Button size="sm" data-cut-export-ffmpeg-guide tooltip="Open the FFmpeg setup guide" onClick={openVideoToolsGuide}>Guide</Button>
-                  <Button size="sm" data-cut-export-ffmpeg-recheck tooltip="Re-check video tools after installing FFmpeg" onClick={recheckVideoTools}>Re-check</Button>
+                  <Button size="sm" data-cut-export-ffmpeg-recheck tooltip="Check video tools again after installing FFmpeg" onClick={recheckVideoTools}>Check again</Button>
                 </span>
                 {/* The note keeps ONE line. The buttons it has no room for live in this menu; see topbar.css (tb-ffmpeg-slot). */}
                 <span className="tb-ffmpeg-overflow">
@@ -726,35 +726,35 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
                     label="More about video tools"
                     trigger={<IconButton size="sm" icon={<Icon name="moreH" size={14} />} label="More about video tools" data-cut-export-ffmpeg-more />}
                     items={[
-                      { label: 'Install', onSelect: openVideoToolsSetup, 'data-cut-export-install-ffmpeg': '' },
+                      { label: 'Settings', onSelect: openVideoToolsSetup, 'data-cut-export-install-ffmpeg': '' },
                       { label: 'Guide', onSelect: openVideoToolsGuide, 'data-cut-export-ffmpeg-guide': '' },
-                      { label: 'Re-check', onSelect: recheckVideoTools, 'data-cut-export-ffmpeg-recheck': '' },
+                      { label: 'Check again', onSelect: recheckVideoTools, 'data-cut-export-ffmpeg-recheck': '' },
                     ]}
                   />
                 </span>
               </>
             }
           >
-            Video tools needed
+            FFmpeg needed
           </Notice>
         </div>
       )}
 
-      {/* jobs chip: quiet when idle, orange pulse + busiest job while running */}
-      <Hint
-        className={`tb-jobs ${jobList.length ? 'tb-jobs--active' : ''}`}
-        data-cut-jobs-chip={jobList.length}
-        tip={jobsChipTitle}
-      >
-        <span className="tb-jobs-dot" />
-        <span className="tb-jobs-text">
+      <span className="tb-jobs">
+        <HintBadge
+          status={jobList.length ? 'running' : 'neutral'}
+          className="ds-focusable"
+          tabIndex={jobList.length ? 0 : undefined}
+          data-cut-jobs-chip={jobList.length}
+          tip={jobsChipTitle}
+        >
           {jobList.length === 0
             ? 'idle'
             : jobList.length === 1
               ? `${jobList[0].display_name || activeJobLabel(jobList[0].kind)} · ${activeJobProgress(jobList[0])}`
               : `${jobList.length} jobs ${Math.round((jobList.reduce((s, j) => s + j.progress, 0) / jobList.length) * 100)}%`}
-        </span>
-      </Hint>
+        </HintBadge>
+      </span>
 
       {/* Tool launchers: icon-only, tooltip, grouped. With no project the nine project tools are not drawn (every one
           would be grey for the same reason; the panels below already say how to begin). Recipes works without a project. */}
@@ -804,15 +804,13 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
         </span>
       </div>
 
-      {/* Render zone: the primary Render action + an arrow that opens the output OPTIONS (settings, so in a panel, not bare selects). */}
+      {/* Focus both popover triggers on click so WebKit also has an opener to restore on Escape. */}
       <div className="tb-render" onClickCapture={offerProjects}>
-        {/* The "Faster exports" switch: ON = hardware encoder when present (much faster, a verified fallback to software);
-            OFF = the same result every time. Bound to the same state as the checkbox in the options. */}
         <Button
           size="sm"
           className={`tb-gpu${useGpu ? ' tb-gpu--on' : ''}`}
           icon={<Icon name="bolt" size={14} />}
-          data-cut-gpu-toggle
+          data-cut-gpu-toggle aria-label="Faster exports"
           data-cut-manual-id="cut.header.gpu"
           data-cut-gpu-on={useGpu || undefined}
           pressed={useGpu}
@@ -837,7 +835,10 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
           menuOpen={renderOptsOpen}
           onMenuOpenChange={(open) => { setMenuOpen(false); setRenderOptsOpen(open) }}
           menuRef={setRenderAnchor}
-          menuProps={{ 'data-cut-action': 'render-opts', 'data-cut-render-opts': '', 'data-cut-manual-id': 'cut.top.render' } as Record<string, string>}
+          menuProps={{
+            ...{ 'data-cut-action': 'render-opts', 'data-cut-render-opts': '', 'data-cut-manual-id': 'cut.top.render' },
+            onClick: (event) => event.currentTarget.focus(),
+          }}
         >
           {renderRunning ? 'Rendering…' : 'Render'}
         </SplitButton>
@@ -845,7 +846,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
           open={renderOptsOpen && !!project}
           anchor={renderAnchor}
           align="end"
-          size="md"
+          size="lg" aria-label="Render options"
           className="tb-render-menu"
           onClose={() => setRenderOptsOpen(false)}
         >
@@ -889,11 +890,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
           availability={exportAnswer}
           tooltip="Export a finished file, captions, audio, or timeline interchange"
           iconRight={<Icon name="chevronDown" size={14} className="tb-caret" />}
-          onClick={(e) => {
-            e.currentTarget.blur()
-            setRenderOptsOpen(false)
-            setMenuOpen((o) => !o)
-          }}
+          onClick={(event) => { event.currentTarget.focus(); setRenderOptsOpen(false); setMenuOpen((o) => !o) }}
         >
           Export
         </Button>
@@ -901,7 +898,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
           open={menuOpen && !!project}
           anchor={exportAnchor}
           align="end"
-          size="md"
+          size="lg" aria-label="Export options"
           className="tb-menu"
           onClose={() => setMenuOpen(false)}
         >

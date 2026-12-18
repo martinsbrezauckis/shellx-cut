@@ -3,9 +3,13 @@ use super::*;
 #[test]
 fn a_closed_private_writer_moves_once_into_the_journal_slot() {
     let root = tempfile::tempdir().unwrap();
-    let mut stage = WriterStage::Private(PrivateStaging::create_windows_wgc(root.path()).unwrap());
+    let mut stage = WriterStage::Private(
+        record_recovery::PrivateStaging::create_windows_wgc(root.path())
+            .unwrap()
+            .into(),
+    );
     let source = match &stage {
-        WriterStage::Private(stage) => stage.path().to_path_buf(),
+        WriterStage::Private(stage) => stage.path().unwrap(),
         _ => unreachable!(),
     };
     std::fs::write(&source, b"closed writer bytes").unwrap();
@@ -19,9 +23,13 @@ fn a_closed_private_writer_moves_once_into_the_journal_slot() {
 #[test]
 fn a_private_writer_cannot_replace_an_existing_journal_slot() {
     let root = tempfile::tempdir().unwrap();
-    let mut stage = WriterStage::Private(PrivateStaging::create_windows_wgc(root.path()).unwrap());
+    let mut stage = WriterStage::Private(
+        record_recovery::PrivateStaging::create_windows_wgc(root.path())
+            .unwrap()
+            .into(),
+    );
     let source = match &stage {
-        WriterStage::Private(stage) => stage.path().to_path_buf(),
+        WriterStage::Private(stage) => stage.path().unwrap(),
         _ => unreachable!(),
     };
     std::fs::write(&source, b"new").unwrap();

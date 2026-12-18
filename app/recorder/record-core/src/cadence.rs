@@ -1,7 +1,7 @@
 //! Versioned capture-cadence evidence kept separate from legacy render settings.
 //!
-//! `Settings.fps` remains the historical f32 presentation/render timebase under
-//! ARCH-TIME-01. Capture intent and measured media facts belong here instead so
+//! `Settings.fps` remains the historical f32 presentation/render timebase.
+//! Capture intent and measured media facts belong here instead so
 //! a decimal request is never reconstructed from that lossy legacy field.
 
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};

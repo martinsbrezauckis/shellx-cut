@@ -1,5 +1,5 @@
 /* containers.css -- the containers family of the shared components: Panel, Card, List and row, Table, Key/value list, Disclosure, Divider and resizer, Scroll area, Thumbnail, Tree, Pagination.
-   Owned by the containers lane only. Build on base.css: .ds-focusable (focus ring), .ds-greyable (greyed paint), the
+   Build on base.css: .ds-focusable (focus ring), .ds-greyable (greyed paint), the
    .ds-layer classes (z-order), .ds-sr-only. Write hover and pressed rules as  .ds-x:hover:not([aria-disabled="true"])  so
    the greyed paint is never overridden. Tokens only. API of the base layer: ui/src/ds/base/index.ts and the comment at the top of each file there.
 
@@ -226,3 +226,22 @@ body.ds-dragging-y, body.ds-dragging-y * { cursor: row-resize !important; user-s
 .ds-pager__status { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--space-1_5); min-width: 0; }
 .ds-pager__page { font: var(--type-mono); color: var(--ink); font-variant-numeric: tabular-nums; }
 .ds-pager__detail { color: var(--ink-3); }
+
+/* Webview controls keep their native color scheme. The host sets the
+   available stage size and the media keeps its original aspect ratio. */
+.ds-player {
+  position: relative; display: grid; place-items: center; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-width: 0; min-height: 0; overflow: hidden; background: var(--media-well);
+}
+.ds-player > video { width: 100%; height: 100%; object-fit: contain; }
+.ds-player > audio { width: 100%; }
+.ds-player__feedback {
+  position: absolute; inset: 0; display: grid; place-items: center; overflow: auto;
+  padding: var(--space-2); background: var(--surface-2); color: var(--ink);
+}
+.ds-player[data-cut-media-player="error"] > :is(audio, video) { visibility: hidden; }
+/* Some webviews defer preloading until Play. Leave the transport visible. */
+.ds-player[data-cut-media-player="loading"] > .ds-player__feedback {
+  inset: var(--space-1) auto auto var(--space-1); max-width: 100%; padding: 0;
+  border-radius: var(--radius-sm); pointer-events: none;
+}

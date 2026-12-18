@@ -245,7 +245,6 @@ export default function CaptionBulkSection({ project, onSeek }: CaptionBulkSecti
                 Caption {currentIndex + 1} of {preview.rows.length}
                 <TemporalRange
                   rangeMs={current.range_ms}
-                  className="insp__hint"
                   data={{ 'data-cut-caption-bulk-current-range': current.cue_id }}
                   tooltip="Seek to this caption's exact timeline range"
                   onActivate={onSeek}

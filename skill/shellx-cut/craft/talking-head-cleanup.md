@@ -48,11 +48,11 @@ Checkpoint when done: `project.checkpoint{name:"after-takes"}`.
 mhm — conservative; pass `lexicon` to also cut discourse words like "you
 know"/"sort of"/"I mean", reviewing those extra carefully). Then review the
 ops it emitted (`project.ops{since}`) BEFORE making further edits:
-- **Reject as you review.** `edit.restore{op_id}` recomputes and undoes the
-  LATEST timeline op only; deeper targets are refused with a guardrail.
-  Review this pass's ops newest-first and restore the keepers' removals
-  immediately; once you've edited past them, the path back is
-  `project.revert{to:"after-takes"}` + re-run with a trimmed lexicon. Keepers:
+- Use `edit.restore{op_id}` for the latest edit. For an older independent edit,
+  use `edit.restore{op_id, mode:"rebase"}` to replay the later edits without it.
+  If Cut names dependent edits, review those first. Only use
+  `project.revert{to:"after-takes"}` when you intend to undo the entire pass.
+  Keepers:
   "like" as a comparison, "you know" addressed to the viewer, a deliberate
   hesitation before a punchline.
 - A filler mid-sentence leaves a butt-joint; that's fine on video (small jump
@@ -96,8 +96,8 @@ Checkpoint: `after-silences`.
 ## Receipts to check
 
 - **cut_on_word**: must PASS. Any fail = a cut landed inside a word — find the
-  op via the evidence timestamp, undo it (`edit.restore` if latest, else
-  `project.revert{to}` a checkpoint before it), recut with `transcript.cut_words`.
+  op via the evidence timestamp, restore the latest edit or use rebase for an
+  independent older edit, then recut with `transcript.cut_words`.
 - **silence_at_edges**: must PASS — cleanup that leaves dead air at the head is
   half-finished.
 - **duration_matches_edl**: must PASS (engine honesty check).

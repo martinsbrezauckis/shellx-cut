@@ -405,17 +405,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
-name = "better_default"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b9a5040dce49a7642c97ccb1ae59567098967b5d52c29773f1299a42d23bb39"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -965,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "cut-connection-auth"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "core-foundation-sys",
  "fs2",
@@ -984,7 +973,7 @@ dependencies = [
 
 [[package]]
 name = "cut-core"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "chrono",
  "serde",
@@ -997,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "cut-export"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "roxmltree 0.20.0",
  "serde",
@@ -1007,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "cut-media"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "cut-core",
  "fontdb",
@@ -1027,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "cut-native-runtime-context"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "serde",
  "serde_json",
@@ -1037,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "cut-perception"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "cut-core",
  "cut-media",
@@ -1150,26 +1139,6 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
-
-[[package]]
-name = "enum-map"
-version = "2.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6866f3bfdf8207509a033af1a75a7b08abda06bbaaeae6669323fd5a097df2e9"
-dependencies = [
- "enum-map-derive",
-]
-
-[[package]]
-name = "enum-map-derive"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f282cfdfe92516eb26c2af8589c274c7c17681f5ecc03c18255fe741c6aa64eb"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
 
 [[package]]
 name = "enumflags2"
@@ -2741,19 +2710,16 @@ dependencies = [
 name = "rdevin"
 version = "0.1.0"
 dependencies = [
- "better_default",
  "cocoa",
  "core-foundation",
  "core-foundation-sys",
  "core-graphics",
  "dispatch",
- "enum-map",
  "foreign-types",
  "lazy_static",
  "libc",
  "strum 0.24.1",
  "thiserror 2.0.18",
- "widestring",
  "winapi",
  "x11",
 ]
@@ -2784,12 +2750,13 @@ dependencies = [
 
 [[package]]
 name = "record-capture"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "ashpd",
  "cc",
  "core-graphics",
  "cpal",
+ "cut-core",
  "cut-media",
  "enumflags2",
  "evdev",
@@ -2820,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "record-core"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "serde",
  "serde_json",
@@ -2829,7 +2796,7 @@ dependencies = [
 
 [[package]]
 name = "record-engine"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "record-core",
  "serde",
@@ -2837,8 +2804,9 @@ dependencies = [
 
 [[package]]
 name = "record-recovery"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
+ "cut-core",
  "cut-media",
  "getrandom 0.2.17",
  "libc",
@@ -2853,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "record-render"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "cut-media",
  "libc",
@@ -3220,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.6.206"
+version = "0.6.207"
 dependencies = [
  "anyhow",
  "axum",
@@ -4311,12 +4279,6 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
-
-[[package]]
-name = "widestring"
-version = "1.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
 
 [[package]]
 name = "winapi"

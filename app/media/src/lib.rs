@@ -49,6 +49,7 @@ pub mod reframe;
 pub mod render;
 pub mod scopes;
 pub mod source_verdict;
+pub mod storyboard;
 pub mod sync;
 pub mod title;
 pub mod tool_setup;

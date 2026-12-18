@@ -1,11 +1,8 @@
 //! Verified final-source facts reserved for Recorder quality resolution.
 //!
-//! REC-QUALITY-01 deliberately does not invent a cross-platform quality picker:
-//! the current native backends can capture a selected source, but they do not
-//! share a truthful output-size or encoder-profile admission path. This private
-//! foundation records only facts that the sealed final-media verifier actually
-//! measured. A future visible picker must pair its requested choice with these
-//! resolved facts or return a typed refusal.
+//! Native backends differ in how they choose an output size and encoder
+//! profile. This module records only facts measured from sealed final media.
+//! A requested quality must match those facts or return a typed refusal.
 
 use serde::{Deserialize, Serialize};
 

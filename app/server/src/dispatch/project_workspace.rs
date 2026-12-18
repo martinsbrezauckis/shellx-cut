@@ -386,6 +386,7 @@ pub(super) async fn project_open(
         "project_revision": project_revision,
     });
     payload["project"]["project_identity"] = identity;
+    mark_portable_overlays(&store.project, &mut payload["project"]);
     let project_dir = store.dir.clone();
     activate_project_locked(state, store).await?;
     // Once active (and ProjectChanged published), nothing below may return an
@@ -647,106 +648,17 @@ pub(super) async fn project_save(state: &AppState) -> Result<VerbResult, CutErro
 }
 
 /// project.state{} — the full materialized project.json.
-/// Build clip_id → CURRENT editable text for every `title.add` clip and its
-/// `edit.split` descendants (folding any later `title.update` text edits, in
-/// op order).
-/// Kinetic-caption titles are intentionally excluded — their text is the
-/// transcript, not a single editable field. One forward pass over the op-log;
-/// used by `project_state` to seed the Inspector's in-place title editor.
-fn title_clip_texts(ops: &[OpRecord]) -> std::collections::BTreeMap<String, String> {
-    use std::collections::{BTreeMap, HashSet};
-    let added_clip = |op: &OpRecord| -> Option<String> {
-        op.effects
-            .iter()
-            .find_map(|e| e.detail.get("added_clip").and_then(|v| v.as_str()))
-            .map(|s| s.to_string())
-    };
-    let mut texts: BTreeMap<String, String> = BTreeMap::new();
-    let mut kinetic: HashSet<String> = HashSet::new();
-    for op in ops {
-        match op.verb.as_str() {
-            "title.add" => {
-                if let (Some(c), Some(t)) =
-                    (added_clip(op), op.args.get("text").and_then(|v| v.as_str()))
-                {
-                    texts.insert(c, t.to_string());
-                }
-            }
-            "captions.kinetic" => {
-                if let Some(c) = added_clip(op) {
-                    kinetic.insert(c);
-                }
-            }
-            "title.update" => {
-                if let (Some(c), Some(t)) = (
-                    op.args.get("clip").and_then(|v| v.as_str()),
-                    op.args.get("text").and_then(|v| v.as_str()),
-                ) {
-                    if texts.contains_key(c) {
-                        texts.insert(c.to_string(), t.to_string());
-                    }
-                }
-            }
-            "edit.split" => {
-                super::edit_tools::inherit_split_metadata(&mut texts, op);
-                if let Some((left, right)) = super::edit_tools::split_effect_ids(op) {
-                    if kinetic.contains(left) {
-                        kinetic.insert(right.to_string());
-                    }
-                }
-            }
-            _ => {}
+/// Keep the baseline private. The timeline receives current settings, and
+/// Assets and Preview only need a playback marker for the original movie.
+fn mark_portable_overlays(project: &cut_core::Project, state: &mut Value) {
+    if let Some(fields) = state.as_object_mut() {
+        fields.remove("portable_overlays");
+    }
+    for overlay in project.portable_overlays.values() {
+        if project.is_portable_overlay(&overlay.asset) {
+            state["assets"][&overlay.asset]["portable_overlay"] = json!(true);
         }
     }
-    for c in kinetic {
-        texts.remove(&c);
-    }
-    texts
-}
-
-/// Build clip_id → CURRENT merged `edit.add_shape` args for every SHAPE overlay
-/// clip created by `edit.add_shape` and its `edit.split` descendants (folding
-/// any later `shape.update` overrides, in op order — `apply_shape_overrides`
-/// reuses the same fold the verb uses, so the annotation matches exactly what a
-/// re-render would produce). The merged value is in edit.add_shape's arg shape
-/// (`shape`, `text`, `fill`/`stroke`/`color`, …); `project_state` derives the
-/// Inspector seeds (`shape_kind`, `shape_label`, `shape_color`) from it. One
-/// forward pass over the op-log.
-/// Shapes and titles BOTH live on `title*` tracks, so this is the marker that
-/// lets the Inspector route a shape clip to the shape editor (`shape.update`)
-/// and a title clip to the title editor (`title.update`) — a clip created by
-/// `edit.add_shape` appears HERE and never in `title_clip_texts`, and vice
-/// versa. (shape-editing regression)
-fn shape_clip_props(ops: &[OpRecord]) -> std::collections::BTreeMap<String, Value> {
-    use std::collections::BTreeMap;
-    let added_clip = |op: &OpRecord| -> Option<String> {
-        op.effects
-            .iter()
-            .find_map(|e| e.detail.get("added_clip").and_then(|v| v.as_str()))
-            .map(|s| s.to_string())
-    };
-    let mut merged: BTreeMap<String, Value> = BTreeMap::new();
-    for op in ops {
-        match op.verb.as_str() {
-            "edit.add_shape" => {
-                if let Some(c) = added_clip(op) {
-                    merged.insert(c, op.args.clone());
-                }
-            }
-            "shape.update" => {
-                if let Some(c) = op.args.get("clip").and_then(|v| v.as_str()) {
-                    if let Some(base) = merged.get_mut(c) {
-                        super::edit_tools::apply_shape_overrides(base, &op.args);
-                    }
-                }
-            }
-            "edit.split" => {
-                super::edit_tools::inherit_split_metadata(&mut merged, op);
-            }
-            _ => {}
-        }
-    }
-    merged
 }
 
 /// The shape's dominant VISIBLE color, for seeding the Inspector's color control:
@@ -765,6 +677,7 @@ fn shape_display_color(merged: &Value) -> Option<String> {
 
 pub(super) fn full_project_state(store: &ProjectStore, sync: Value) -> Result<Value, CutError> {
     let mut v = serde_json::to_value(&store.project)?;
+    mark_portable_overlays(&store.project, &mut v);
     let offsets = cut_core::ripple_sync::out_of_sync(&store.project);
     if !offsets.is_empty() {
         v["out_of_sync"] = serde_json::to_value(&offsets)?;
@@ -782,14 +695,13 @@ pub(super) fn full_project_state(store: &ProjectStore, sync: Value) -> Result<Va
     if has_titles {
         let ops = store.log.read_all()?;
         super::edit_tools::validate_split_metadata_projection(&ops)?;
-        let texts = title_clip_texts(&ops);
+        let specs = super::edit_tools::OverlaySpecs::fold(&ops);
         // Shape clips share the `title*` tracks; annotate each with its
         // current editable props (shape_kind / shape_label / shape_color) so
         // the Inspector seeds the in-place shape editor (shape.update) and can
         // tell a shape clip apart from a title clip (a title carries title_text;
         // a shape carries shape_kind — never both).
-        let shapes = shape_clip_props(&ops);
-        if !texts.is_empty() || !shapes.is_empty() {
+        if !specs.titles.is_empty() || !specs.shapes.is_empty() {
             if let Some(tracks) = v.get_mut("tracks").and_then(|t| t.as_array_mut()) {
                 for tr in tracks.iter_mut() {
                     let is_title = tr
@@ -804,12 +716,20 @@ pub(super) fn full_project_state(store: &ProjectStore, sync: Value) -> Result<Va
                         for cl in clips.iter_mut() {
                             let id = cl.get("id").and_then(|i| i.as_str()).map(|s| s.to_string());
                             if let Some(id) = id {
-                                if let Some(t) = texts.get(&id) {
+                                if let Some(t) = specs
+                                    .titles
+                                    .get(&id)
+                                    .and_then(|spec| spec.get("text"))
+                                    .and_then(Value::as_str)
+                                {
                                     if let Some(obj) = cl.as_object_mut() {
-                                        obj.insert("title_text".into(), Value::String(t.clone()));
+                                        obj.insert(
+                                            "title_text".into(),
+                                            Value::String(t.to_owned()),
+                                        );
                                     }
                                 }
-                                if let Some(m) = shapes.get(&id) {
+                                if let Some(m) = specs.shapes.get(&id) {
                                     if let Some(obj) = cl.as_object_mut() {
                                         let kind = m
                                             .get("shape")

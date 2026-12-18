@@ -69,7 +69,7 @@ struct State {
     disabled_at_cut: bool,
     next_generation: u64,
     last_failure: Option<String>,
-    /// A new device is opening outside this lock (CUT-203-FZ-06), so a stalled
+    /// A new device is opening outside this lock, so a stalled
     /// open cannot hold up Stop's save. Only one opens at a time.
     opening: bool,
     /// Stop's save has joined the sealed runs; a late open adds nothing.

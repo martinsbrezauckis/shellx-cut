@@ -124,7 +124,7 @@ fn admitted_probe_input(
 
 /// Run the configured ladder's no-model `detect` protocol once. Its stdout and
 /// stderr inherit the doctor's owned 512 KiB output cap, and its child tree is
-/// reaped on the fixed timeout. With selected Runner context, Python receives
+/// reaped on the fixed timeout. With a provider context, Python receives
 /// only its validated handoff and never discovers a provider through PATH.
 /// Without context, preserve the ordinary augmented-PATH route.
 pub(super) fn probe(

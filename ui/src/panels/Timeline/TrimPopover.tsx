@@ -31,15 +31,6 @@ interface TrimPopoverProps {
   onClose: () => void
 }
 
-/** Keep a fixed popover inside the window (8 px margin). Still used by the voiceover popover (wp12a), which sits in the same
- *  timeline and has not moved onto the shared popover yet; removed with it. */
-export function clampPopover(el: HTMLElement, x: number, y: number): void {
-  const margin = 8
-  const rect = el.getBoundingClientRect()
-  el.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - rect.width - margin))}px`
-  el.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - rect.height - margin))}px`
-}
-
 type Kind = 'slip' | 'slide' | 'roll'
 
 const STEPS = [-10, -1, 1, 10]

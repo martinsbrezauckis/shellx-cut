@@ -22,61 +22,10 @@
 /// ShellX Cut data.
 #[cfg(test)]
 mod test_home {
+    use cut_core::test_isolation::directory_identity;
+
     static OWNED_HOME: std::sync::OnceLock<(u32, std::path::PathBuf, (u64, u64))> =
         std::sync::OnceLock::new();
-
-    /// Identity of a directory this process created: `(volume serial number, file
-    /// index)` on Windows, `(device, inode)` on unix. `None` for a link, a
-    /// junction or a non-directory, so a replaced path is never taken for the
-    /// original. The body between the markers is a copy of `directory_identity`
-    /// in `app/core/src/test_isolation.rs` and of the one in the other recorder
-    /// crate (these crates do not depend on `cut-core`); keep them equal.
-    fn directory_identity(path: &std::path::Path) -> Option<(u64, u64)> {
-        // identity-copy:begin (byte-equal in the three files named in the doc comment above)
-        let meta = std::fs::symlink_metadata(path).ok()?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return None;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Some((meta.dev(), meta.ino()))
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Storage::FileSystem as win;
-            // Open the folder itself (never what a junction points to) and ask the
-            // file system who it is: volume serial number and file index. The
-            // creation time is NOT an identity: NTFS tunnelling hands a folder that
-            // is deleted and created again under the same name the old time.
-            let handle = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(win::FILE_FLAG_BACKUP_SEMANTICS | win::FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(path)
-                .ok()?;
-            // SAFETY: the handle is owned by `handle` and stays open for the call;
-            // the out-struct is plain data we own.
-            let info = unsafe {
-                let mut info: win::BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-                if win::GetFileInformationByHandle(handle.as_raw_handle() as _, &mut info) == 0 {
-                    return None;
-                }
-                info
-            };
-            if info.dwFileAttributes & win::FILE_ATTRIBUTE_REPARSE_POINT != 0
-                || info.dwFileAttributes & win::FILE_ATTRIBUTE_DIRECTORY == 0
-            {
-                return None;
-            }
-            Some((
-                u64::from(info.dwVolumeSerialNumber),
-                (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-            ))
-        }
-        // identity-copy:end
-    }
 
     extern "C" fn cleanup() {
         let Some((pid, home, pinned)) = OWNED_HOME.get() else {
@@ -255,9 +204,7 @@ mod test_home {
 }
 
 pub mod camera;
-// REC-CAMERA-01a is deliberately crate-private until a durable server owner
-// wires it to real native finalization. Its test-injected lifecycle must still
-// compile in ordinary builds so that boundary remains explicit and reviewable.
+// Camera finalization owns staged media until verification and publication.
 #[allow(
     dead_code,
     reason = "private staged camera finalization awaits one reviewed native adapter"
@@ -280,9 +227,7 @@ mod camera_session;
 mod camera_session_evidence;
 mod camera_session_start;
 mod camera_timing;
-// REC-CAMERA-01b provides the private adapter registry and explicit-use/Stop
-// ownership seam. Platform adapters remain crate-private; the server reaches
-// them only through the selected-camera screen-recording owner.
+// The server reaches platform adapters through the selected-camera owner.
 #[cfg(all(test, target_os = "linux"))]
 mod camera_finalization_post_sync_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -336,9 +281,7 @@ mod linux_camera;
 mod linux_camera_devices;
 pub mod screen_access;
 mod source_lifecycle;
-// REC-REGION-01 first fixes the cross-host crop contract; the native backends
-// consume it in the next slice. Keep that bounded foundation compiled on native
-// feature builds without weakening dead-code diagnostics elsewhere.
+// The native backends use the same display geometry to plan a region crop.
 #[cfg(all(target_os = "macos", feature = "capture-macos"))]
 mod macos_capture_target;
 #[cfg(any(test, all(target_os = "macos", feature = "capture-macos")))]
@@ -352,9 +295,7 @@ mod pause_stream_coordinator_tests;
 mod pause_stream_selection;
 mod pause_stream_types;
 mod resume_activation;
-// REC-PAUSE-01 macOS pause ownership is composed with the server's private
-// journal/projection path. Public admission, UI, and installed capability
-// remain closed until native qualification and passive-input parity exist.
+// macOS pause ownership works with the server journal and projection path.
 #[cfg(any(test, all(target_os = "macos", feature = "capture-macos")))]
 #[allow(
     dead_code,
@@ -384,7 +325,7 @@ mod replay;
 mod session_clock;
 #[cfg(test)]
 mod session_clock_tests;
-// REC-SOURCE-PREVIEW-01 keeps preview ownership separate from recording output.
+// Preview ownership stays separate from recording output.
 // Native adapters receive exact opaque selections and explicit lifecycle commands;
 // this core never accepts paths, ordinals, titles, or artifact directories.
 pub mod active_capture_preview;
@@ -407,9 +348,8 @@ mod source_preview_tests;
 mod source_preview_windows;
 #[cfg(all(windows, feature = "capture-windows"))]
 mod windows_controller_exclusion;
-// REC-SCENES-01 owns only a private, capture-contained scene receipt journal.
-// It intentionally has no server verb, UI registration, device access, or live
-// switch behavior until an explicit capture coordinator consumes it.
+// The scene journal stores receipts inside the capture directory.
+// The journal itself does not access devices.
 #[allow(
     dead_code,
     reason = "private scene journal awaits capture-coordinator wiring"
@@ -424,8 +364,7 @@ mod scene_journal_test_hooks;
 mod scene_journal_tests;
 #[cfg(windows)]
 mod scene_journal_windows;
-// REC-SCENES-02 connects the receipt to a private live owner, but only for
-// Screen-only snapshots. Camera layouts and all UI/verb surfaces remain absent.
+// The live coordinator records screen-only snapshots in the journal.
 mod scene_live_coordinator;
 #[cfg(test)]
 mod scene_live_coordinator_tests;
@@ -478,6 +417,8 @@ mod input_listener;
 mod late_macos_system_audio;
 #[cfg(feature = "mic")]
 mod late_microphone;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_region_guard;
 #[cfg(feature = "mic")]
 mod macos_system_audio;
 #[cfg(feature = "mic")]
@@ -489,12 +430,6 @@ mod mic_endpoint;
 mod mic_timing;
 #[cfg(feature = "mic")]
 mod microphone_result;
-// REC-VOICEOVER-01 is a reusable microphone-only capture/session owner. It is
-// deliberately absent from server verbs and UI until a project-owned atomic
-// materialization/import/placement owner can make its artifact one Undoable
-// revision instead of exposing a misleading record affordance.
-#[cfg(all(target_os = "linux", feature = "capture-linux"))]
-mod linux_region_guard;
 #[cfg(any(
     test,
     all(windows, feature = "capture-windows"),
@@ -514,7 +449,7 @@ mod system_wav;
 mod voiceover_capture;
 mod window_target;
 
-// REC-PAUSE-01 Windows-only native seam. It owns neutral command/event values
+// The Windows pause controller owns neutral command/event values
 // and WGC run ordering, but no Cut server journal, verb, UI, or installed claim.
 // The server consumes it through a separate private adapter.
 #[doc(hidden)]
@@ -586,10 +521,8 @@ mod windows_wgc_sample_queue;
 #[cfg(all(windows, feature = "capture-windows"))]
 mod windows_wgc_surface;
 
-// REC-CAMERA-01c is a private Media Foundation Capture Engine adapter. It has
-// no server verb, UI registration, Doctor card, or public device identity.
-// The constructor requires the capture owner's already-reserved directory, so
-// a future server owner must make that ownership hand-off explicit.
+// The Media Foundation adapter requires a directory already reserved by
+// the capture owner.
 #[cfg(all(windows, feature = "capture-windows"))]
 mod windows_camera;
 #[cfg(all(windows, feature = "capture-windows"))]
@@ -1059,6 +992,61 @@ pub use source_lifecycle::{
 #[cfg(feature = "mic")]
 pub use system_audio_timing::SystemAudioCapture;
 
+pub const WGC_REAPER_ACTIVE_CODE: &str = record_core::error_codes::CONFLICT;
+pub const WGC_REAPER_ACTIVE_MESSAGE: &str =
+    "The earlier recording is still finishing in the background.";
+pub const WGC_REAPER_ACTIVE_CAUSE: &str =
+    "An earlier Windows screen recording encoder is still finishing in the background; wait or restart Cut.";
+pub const WGC_REAPER_ACTIVE_ACTION: &str =
+    "Wait for the earlier recording to finish, or restart Cut.";
+
+pub fn wgc_reaper_active_error() -> RecordError {
+    RecordError::new(
+        WGC_REAPER_ACTIVE_CODE,
+        WGC_REAPER_ACTIVE_MESSAGE,
+        WGC_REAPER_ACTIVE_CAUSE,
+    )
+    .with_action(WGC_REAPER_ACTIVE_ACTION)
+}
+
+pub fn admit_windows_screen_capture() -> Result<()> {
+    #[cfg(all(windows, feature = "capture-windows"))]
+    if windows_wgc_encoder::is_reaper_active() {
+        return Err(wgc_reaper_active_error());
+    }
+    Ok(())
+}
+
+/// Atomic admission of one whole Windows screen capture (see `reaper_registry`).
+/// Hold the returned slot until the capture's encoder has closed.
+#[cfg(all(windows, feature = "capture-windows"))]
+pub(crate) fn reserve_windows_screen_capture() -> Result<windows_wgc_encoder::CaptureSlot> {
+    windows_wgc_encoder::reserve_capture_slot().ok_or_else(wgc_reaper_active_error)
+}
+
+#[cfg(test)]
+mod wgc_reaper_gate_tests {
+    use super::*;
+
+    #[test]
+    fn wgc_reaper_error_uses_fixed_plain_cut_message_and_stable_code() {
+        let error = wgc_reaper_active_error();
+        assert_eq!(error.code, record_core::error_codes::CONFLICT);
+        assert_eq!(error.message, WGC_REAPER_ACTIVE_MESSAGE);
+        assert!(error.cause.contains("still finishing in the background"));
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some(WGC_REAPER_ACTIVE_ACTION)
+        );
+    }
+
+    #[cfg(not(all(windows, feature = "capture-windows")))]
+    #[test]
+    fn non_windows_or_non_wgc_builds_never_block_on_wgc_reaper_gate() {
+        assert!(admit_windows_screen_capture().is_ok());
+    }
+}
+
 /// The live capture backend for this build, or `None` when none is compiled
 /// (default/WSL/Linux builds). Lets the CLI compile everywhere and fail with a
 /// clear message where live capture isn't available.
@@ -1231,11 +1219,9 @@ pub struct CaptureConfig {
     #[cfg(feature = "mic")]
     #[serde(skip, default)]
     pub microphone_level: Option<std::sync::Arc<RollingAudioLevel>>,
-    /// Capture DESKTOP/SYSTEM audio (game/app sound) in the SAME capture, as a SEPARATE
-    /// mixable track. Only the macOS (ScreenCaptureKit) backend reads this — it sets the
-    /// stream's `capturesAudio`; the screen_record orchestrator then splits it out to
-    /// `system.wav` + strips `source.mp4` to video-only (Linux/Windows capture system audio
-    /// via their own parallel loopback path and ignore this flag).
+    /// Request a separate system sound track. On macOS the Core Audio process
+    /// tap writes `system.wav` alongside the video-only ScreenCaptureKit source.
+    /// Linux and Windows use their own parallel loopback capture paths.
     pub system_audio: bool,
     /// Record KEYSTROKES for the key-cast overlay. OFF by default — keys can reveal
     /// passwords / secrets / private input. Opt-in, and ideally surfaced in the UI.
@@ -1740,115 +1726,4 @@ mod monitor_tests {
 }
 
 #[cfg(test)]
-mod stop_tests {
-    //! Backend-agnostic proof that the EXTERNAL stop flag ends a capture early.
-    //!
-    //! The real LinuxCapture/WindowsCapture poll loops (`while !stop.load() && elapsed
-    //! < dur { sleep }`) need a live desktop ScreenCast portal / WGC, which a headless
-    //! CI or a headless WSL environment without the portal can't provide. This mock `Capture`
-    //! reproduces the EXACT poll-loop contract those backends use — `None` ⇒
-    //! unbounded cap (`u64::MAX/4`), poll the passed-in `stop` — so the open-ended +
-    //! early-stop behavior is proven deterministically off any platform.
-
-    use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    /// A backend whose "capture loop" is the same poll loop linux.rs/windows.rs run:
-    /// run until the deadline (`duration_ms`, or `u64::MAX/4` when None) OR `stop`.
-    /// Records how long it actually ran into `events.duration_ms`.
-    struct PollMock;
-    impl Capture for PollMock {
-        fn capture(&self, cfg: &CaptureConfig, stop: Arc<AtomicBool>) -> Result<CaptureOutput> {
-            // Mirror the backends: None ⇒ effectively-never deadline (open-ended).
-            let dur = cfg.duration_ms.unwrap_or(u64::MAX / 4);
-            let start = Instant::now();
-            while !stop.load(Ordering::Relaxed) && start.elapsed() < Duration::from_millis(dur) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let ran_ms = start.elapsed().as_millis() as u64;
-            let events = EventTrack {
-                duration_ms: ran_ms,
-                screen_w: 1920,
-                screen_h: 1080,
-                monitors: vec![],
-                cursor: vec![],
-                cursor_correlation: record_core::CursorCorrelation::default(),
-                clicks: vec![],
-                scrolls: vec![],
-                keys: vec![],
-            };
-            Ok(CaptureOutput {
-                source_video: "mock.mp4".into(),
-                events,
-                camera_artifact: None,
-                webcam_video: None,
-                audio: None,
-                microphone_outcome: MicrophoneCaptureOutcome::NotRequested,
-                settings: Settings {
-                    width: 1920,
-                    height: 1080,
-                    fps: 30.0,
-                    audio_rate: 48_000,
-                },
-                capture_quality: None,
-                verified_media: None,
-            })
-        }
-    }
-
-    /// OPEN-ENDED (`duration_ms: None`): the capture must run UNTIL `stop` is set,
-    /// NOT to any fixed default. We set stop after ~150ms and assert the capture ran
-    /// for ~that long and ended promptly — proving None is unbounded and stop-driven.
-    #[test]
-    fn open_ended_capture_runs_until_stop_not_a_default() {
-        let cfg = CaptureConfig {
-            duration_ms: None, // open-ended
-            ..Default::default()
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_c = stop.clone();
-        let stopper = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
-            stop_c.store(true, Ordering::Relaxed);
-        });
-        let t0 = Instant::now();
-        let out = PollMock.capture(&cfg, stop).unwrap();
-        let wall = t0.elapsed();
-        stopper.join().unwrap();
-        // Ran roughly until stop (~150ms), nowhere near the legacy 6 s / 15 s default,
-        // and ended within a small margin of the stop signal (prompt response).
-        assert!(
-            out.events.duration_ms >= 120 && out.events.duration_ms < 1_000,
-            "open-ended capture ran {}ms — expected ~150ms (until stop), not a fixed default",
-            out.events.duration_ms
-        );
-        assert!(
-            wall < Duration::from_millis(800),
-            "capture should end promptly after stop; took {wall:?}"
-        );
-    }
-
-    /// A `duration_ms` cap is an UPPER bound: an EARLY stop ends the capture well
-    /// before the cap (whichever fires first wins).
-    #[test]
-    fn early_stop_beats_the_duration_cap() {
-        let cfg = CaptureConfig {
-            duration_ms: Some(10_000), // 10 s cap
-            ..Default::default()
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_c = stop.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(120));
-            stop_c.store(true, Ordering::Relaxed);
-        });
-        let out = PollMock.capture(&cfg, stop).unwrap();
-        assert!(
-            out.events.duration_ms < 2_000,
-            "early stop should end the capture ~120ms in, far below the 10s cap; ran {}ms",
-            out.events.duration_ms
-        );
-    }
-}
+mod stop_tests;

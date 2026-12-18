@@ -1,12 +1,7 @@
 import type { GreyRule } from '../types'
 
-// Greying rules of WP21 Generate and templates. Owned by that package lane; ids start with
-// 'generate.'. A condition another package also has belongs in common.ts (this package uses
-// project.none, selection.no-video-clip, track.locked, track.locked-target,
-// field.required-missing, operation.running and assistant.needs-setup from there).
-// Read the greying contract (GREYING.md) before adding one: most conditions
-// need no rule (the control simply works, the place offers its starting
-// action, or a group sentence covers it).
+// Rules for Generate and templates use the `generate.` prefix.
+// Rules shared with other screens live in common.ts.
 export const generateGreyRules: readonly GreyRule[] = [
   { id: 'generate.busy-media', state: 'busy', sentence: 'Wait for media generation to finish.' },
   { id: 'generate.media-describe', state: 'not-now', sentence: 'Describe what to generate first.' },

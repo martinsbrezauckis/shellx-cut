@@ -10,7 +10,7 @@
 use serde_json::Value;
 use std::path::Path;
 
-/// The proxy tone map for a source probe, and a warning when the source is
+/// The proxy color filter for a source probe, and a warning when the source is
 /// HDR but no installed ffmpeg can tone-map it (the proxy is then made
 /// unconverted, as the import's proxy job does).
 pub(super) fn tone_map_for(
@@ -19,7 +19,7 @@ pub(super) fn tone_map_for(
 ) -> (String, Option<String>) {
     let color = cut_media::render::source_color::source_color_from_probe(probe);
     if color.hdr.is_none() {
-        return (String::new(), None);
+        return (cut_media::video_color::proxy_sdr_tags(probe), None);
     }
     if zscale_available() {
         (
@@ -77,6 +77,15 @@ pub(super) fn persist_probe(project_dir: &Path, asset_id: &str, probe: &Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rebuilt_sdr_proxy_keeps_the_original_hd_matrix() {
+        let probe = json!({"kind": "video", "raw": {"streams": [{"codec_type": "video",
+            "pix_fmt": "yuv420p", "width": 1280, "height": 720}]}});
+        let (filter, warning) = tone_map_for(&probe, || panic!("no zscale probe for SDR"));
+        assert!(filter.starts_with(",setparams=colorspace=bt709:"));
+        assert!(warning.is_none());
+    }
 
     #[test]
     fn an_hdr_probe_gets_the_tone_map_or_a_plain_warning() {

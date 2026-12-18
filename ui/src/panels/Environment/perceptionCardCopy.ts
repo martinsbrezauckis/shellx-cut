@@ -51,3 +51,7 @@ export function perceptionSetupTooltip(card: DoctorCard): string {
     ? 'Download the selected speech model for offline captions and transcription'
     : 'Install captions and transcription tools (takes a few minutes)'
 }
+
+export function perceptionTierLabel(tier: string): string {
+  return tier === 'full' ? 'Full captions and transcription' : tier
+}

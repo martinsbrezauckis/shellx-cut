@@ -1457,6 +1457,9 @@ fn removal_keeps_assets_used_by_recordings_and_transcript_ranges() {
     }
 }
 
+#[path = "locked_track_verbs/asset_census.rs"]
+mod asset_census;
+
 #[test]
 fn project_model_changes_require_an_asset_reference_census() {
     use sha2::{Digest, Sha256};
@@ -1467,8 +1470,31 @@ fn project_model_changes_require_an_asset_reference_census() {
         (
             "types.rs",
             include_str!("../src/types.rs"),
-            // Sync links identify surviving clips. The numeric radius and media digest add no live asset references.
-            "6f5edc5c5244b1dc4684fe9bba223dc651ef9817f5a39bab9bed791438246b5b",
+            "0451619af981820e4a25ca52a6cb420c7f73384dbd7ebdc75aa112428d5341de",
+        ),
+        (
+            "asset_references.rs",
+            include_str!("../src/asset_references.rs"),
+            // PortableOverlay records the original movie of an existing primary clip.
+            "aa0b6ada96ff01532f06732364c037561f793fbfef6ba15139422ba8053c0f52",
+        ),
+        (
+            "edit_tools/title_shape.rs",
+            include_str!("../../server/src/dispatch/edit_tools/title_shape.rs"),
+            // TitleArgs and ShapeArgs define the drawing fields stored in PortableOverlay.args.
+            "01f361db4be67987772063bc39cca846ef7f27616c5a36e267f2e46155805ecf",
+        ),
+        (
+            "overlay_shape.rs",
+            include_str!("../src/overlay_shape.rs"),
+            // A clip transform stores geometry and ring color.
+            "233492185a89750e75c1498dd66d53b4b993cb4b5ec4ad7b6d2757ce26d33775",
+        ),
+        (
+            "ripple_sync.rs",
+            include_str!("../src/ripple_sync.rs"),
+            // SyncLink identifies the shared source of two primary clips.
+            "1fc93f0ae6b71ac9314264fc525cf95c8f89d9a77f26c1cb463fdfd8ff16d002",
         ),
         (
             "types/speed_ramp.rs",
@@ -1559,59 +1585,6 @@ fn relinking_multiple_assets_counts_each_clip_once() {
         cut_core::asset_references::locked_tracks_affected(&store.project, &["a1", "background"]),
         vec![json!({"id":"v1","name":"v1","clip_count":1})]
     );
-}
-
-#[test]
-fn serialized_project_keeps_every_asset_use_in_the_census() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = session(dir.path());
-    let camera_radius = cut_core::Keyframe {
-        param: cut_core::KfParam::CornerRadius,
-        lead_in: None,
-        points: vec![cut_core::KfPoint {
-            t_ms: 0,
-            value: 0.125,
-        }],
-        interp: cut_core::KfInterp::Hold,
-    };
-    if let Clip::Media(clip) = &mut store.project.tracks[0].clips[0] {
-        clip.asset = "source-marker".into();
-        clip.keyframes.push(camera_radius.clone());
-        clip.matte = Some(
-            serde_json::from_value(
-                json!({"mode":"replace", "bg":{"type":"asset", "asset":"background-marker"}}),
-            )
-            .unwrap(),
-        );
-    }
-    store.project.recordings.push(serde_json::from_value(json!({
-        "id":"take", "capture_folder":"capture", "source":"source", "events":"events", "pending_plan":"p", "applied_plan":"p", "clip_ids":[], "asset":"recording-marker", "camera_asset":"camera-marker", "segments":[]
-    })).unwrap());
-    store
-        .project
-        .transcript_ignores
-        .push(cut_core::TranscriptIgnore {
-            asset: "transcript-marker".into(),
-            word_range: [0, 1],
-        });
-    let roundtrip: cut_core::Project =
-        serde_json::from_slice(&serde_json::to_vec(&store.project).unwrap()).unwrap();
-    let Clip::Media(clip) = &roundtrip.tracks[0].clips[0] else {
-        panic!("the camera mask belongs to the serialized media clip");
-    };
-    assert_eq!(clip.keyframes.as_slice(), &[camera_radius]);
-    for id in [
-        "source-marker",
-        "background-marker",
-        "recording-marker",
-        "camera-marker",
-        "transcript-marker",
-    ] {
-        assert!(
-            cut_core::asset_references::require_unused(&roundtrip, id).is_err(),
-            "{id} was missed"
-        );
-    }
 }
 
 #[test]

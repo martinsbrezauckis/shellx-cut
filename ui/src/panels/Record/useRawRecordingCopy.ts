@@ -5,6 +5,7 @@ import { availabilitySentence, useAvailability } from '../../lib/availability'
 import { pickExportOutput } from '../../lib/tauri'
 import { firstPathStart } from '../../lib/safeSystemText'
 import { humanFailureMessage, isAgentInstruction } from '../../lib/userActionFeedback'
+import { useRecordingJobPolling, type RecordingJobStatus } from './useRecordingJobPolling'
 
 interface CopyJob { id: string; projectKey: string; ownerKey: string }
 
@@ -71,8 +72,6 @@ export function useRawRecordingCopy(rawPath: string | null, projectKey: string |
   const pendingRef = useRef(false)
   const admittedRef = useRef<CopyJob | null>(null)
   const cancelRef = useRef(false)
-  const statusInFlightRef = useRef<Promise<unknown> | null>(null)
-  const wakeRef = useRef<(() => void) | null>(null)
   const liveRef = useRef(true)
   const projectRef = useRef(projectKey)
   const ownerKey = projectKey && rawPath ? JSON.stringify([projectKey, takeKey, rawPath]) : null
@@ -97,79 +96,28 @@ export function useRawRecordingCopy(rawPath: string | null, projectKey: string |
     }
   }, [job, projectKey, ownerKey])
 
-  useEffect(() => {
-    if (!job || job.projectKey !== projectKey) return
-    let stale = false
-    let timer: number | null = null
-    let inFlight = false
-    let wakeRequested = false
-    let failures = 0
-    const current = () => !stale && liveRef.current && admittedRef.current === job
-      && job.projectKey === projectRef.current
-    const unknown = () => {
-      failures += 1
+  const isCurrent = useCallback((job: CopyJob) => liveRef.current && admittedRef.current === job
+      && job.projectKey === projectRef.current, [])
+  const onStatus = useCallback((job: CopyJob, status: RecordingJobStatus) => {
+    if (status === 'unknown' || status === 'mismatch') {
       if (job.ownerKey === ownerRef.current) setNote('Copy status unknown; checking again…')
+      return
     }
-    const poll = async () => {
-      if (!current() || inFlight) return
-      const prior = statusInFlightRef.current
-      if (prior) {
-        try { await prior } catch { /* the prior effect reports its own failure */ }
-        if (!current() || inFlight) return
-      }
-      inFlight = true
-      let request: ReturnType<typeof callVerb<'jobs.status'>> | null = null
-      try {
-        request = callVerb('jobs.status', { job_id: job.id, expected_origin_path_sha256: job.projectKey })
-        statusInFlightRef.current = request
-        const reply = await request
-        if (!current()) return
-        const status = reply.result
-        if (!reply.ok || !status) unknown()
-        else if (status.job_id !== job.id || status.kind !== 'screen_record_copy_raw'
-          || !['queued', 'running', 'done', 'failed'].includes(status.state)) unknown()
-        else {
-          failures = 0
-          if (status.state === 'done' || status.state === 'failed') {
-            admittedRef.current = null
-            setJob(null)
-            if (job.ownerKey !== ownerRef.current) setNote('Previous recording copy finished. You can copy this recording now.')
-            else if (status.state === 'done') setNote('Copy saved.')
-            else setNote(status.outcome === 'cancelled' || status.error?.code === 'job_cancelled'
-              ? 'Copy canceled.' : copyFailureNote(status.error))
-            return
-          }
-          if (job.ownerKey === ownerRef.current) {
-            const fallback = status.state === 'queued' ? 'Copy queued…' : 'Saving copy…'
-            setNote(typeof status.message === 'string' && status.message.trim() ? status.message.trim() : fallback)
-          }
-        }
-      } catch {
-        if (current()) unknown()
-      } finally {
-        if (statusInFlightRef.current === request) statusInFlightRef.current = null
-        inFlight = false
-        if (current()) {
-          const delay = wakeRequested ? 0 : failures ? Math.min(3_000, 500 * 2 ** failures) : 500
-          wakeRequested = false
-          timer = window.setTimeout(() => { void poll() }, delay)
-        }
-      }
+    if (status.state === 'done' || status.state === 'failed') {
+      admittedRef.current = null
+      setJob(null)
+      if (job.ownerKey !== ownerRef.current) setNote('Previous recording copy finished. You can copy this recording now.')
+      else if (status.state === 'done') setNote('Copy saved.')
+      else setNote(status.outcome === 'cancelled' || status.error?.code === 'job_cancelled'
+        ? 'Copy canceled.' : copyFailureNote(status.error))
+      return
     }
-    wakeRef.current = () => {
-      if (!current()) return
-      if (inFlight) { wakeRequested = true; return }
-      if (timer !== null) window.clearTimeout(timer)
-      timer = null
-      void poll()
+    if (job.ownerKey === ownerRef.current) {
+      const fallback = status.state === 'queued' ? 'Copy queued…' : 'Saving copy…'
+      setNote(typeof status.message === 'string' && status.message.trim() ? status.message.trim() : fallback)
     }
-    void poll()
-    return () => {
-      stale = true
-      if (timer !== null) window.clearTimeout(timer)
-      wakeRef.current = null
-    }
-  }, [job, projectKey])
+  }, [])
+  const wakeRef = useRecordingJobPolling({ job, projectKey, kind: 'screen_record_copy_raw', isCurrent, onStatus })
 
   const saveCopy = useCallback(async () => {
     if (!rawPath || !ownerKey || !projectKey || pendingRef.current || admittedRef.current) return

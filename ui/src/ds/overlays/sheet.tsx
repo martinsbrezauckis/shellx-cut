@@ -7,12 +7,13 @@ import { useRef, type ReactNode } from 'react'
 import { greyAnswer } from '../../lib/availability/greyRules'
 import type { ControlAnswer, GreyAnswer } from '../../lib/availability/types'
 import type { SheetFamily } from '../base'
-import { Button, Checkbox } from '../controls'
+import { Thumb } from '../containers/Thumb'
+import { Button, Checkbox, Tabs } from '../controls'
 import { ColorField, Select, NumberField } from '../inputs'
 import { CloseButton } from './CloseButton'
 import { PaletteFrame, PaletteRowView, type PaletteRow } from './CommandPalette'
 import { DialogFrame } from './Dialog'
-import { DrawerFrame } from './Drawer'
+import { DrawerFrame, DrawerSplit } from './Drawer'
 import { HighlightView } from './Highlight'
 import { MenuGroup, MenuItem, MenuLabel, MenuRow, MenuSection, MenuSeparator, MenuSubmenu } from './MenuParts'
 import { MenuPanel } from './MenuPanel'
@@ -98,6 +99,27 @@ function Long() {
         <MenuItem icon={icon(Film)} shortcut="Ctrl+Shift+Z">A very long label that cannot fit in a narrow parent and is cut with an ellipsis</MenuItem>
         <MenuItem icon={icon(Film)} availability={grey('project.none')}>Export the current frame</MenuItem>
       </MenuPanel>
+    </div>
+  )
+}
+
+function SplitDrawer({ narrow }: { narrow: boolean }) {
+  const id = narrow ? 'sheet-compact' : 'sheet-split'
+  const pages = [{ value: 'editing', label: 'Editing' }, { value: 'recording', label: 'Recording' }]
+  return (
+    <div style={{ container: 'drawer / inline-size', width: narrow ? 520 : '100%', height: 300 }}>
+      <DrawerFrame modal size="split" title="Settings" titleId={id} close={close()}>
+        <DrawerSplit
+          rail={<Tabs variant="vertical" label="Categories" idBase={id} tabs={pages} value="editing" onChange={noop} />}
+          compact={<Select inline label="Category" options={pages} value="editing" onChange={noop} />}
+          id={`${id}-panel-editing`} aria-label="Editing"
+        >
+          <div className="ds-sheet__col">
+            {['Snap to clips', 'Show waveforms', 'Show markers', 'Show thumbnails', 'Show timecode', 'Loop preview', 'Follow playhead', 'Show captions'].map(label =>
+              <Checkbox key={label} label={label} defaultChecked />)}
+          </div>
+        </DrawerSplit>
+      </DrawerFrame>
     </div>
   )
 }
@@ -217,6 +239,8 @@ export const sheet: SheetFamily = {
     },
     { id: 'overlays/palette', title: 'Command palette: rows (active, grayed with its reason, hints and groups)', render: () => frame(<Palette />), wide: true },
     { id: 'overlays/palette-empty', title: 'Command palette: nothing matches', render: () => frame(<Palette empty />), wide: true },
+    { id: 'overlays/drawer-split', title: 'Split drawer with a category rail and a scrolling page', render: () => <SplitDrawer narrow={false} />, wide: true },
+    { id: 'overlays/drawer-compact', title: 'Split drawer with compact navigation in a narrow window', render: () => <SplitDrawer narrow />, wide: true },
     {
       id: 'overlays/highlight', title: 'Highlight: the ring and the chip, and the chip of a target that was not found',
       render: () => (
@@ -226,6 +250,19 @@ export const sheet: SheetFamily = {
         </div>
       ),
       wide: true,
+    },
+    {
+      id: 'overlays/dialog-contained', title: 'Compare frames in a narrow monitor',
+      render: () => (
+        <div style={{ width: 360, maxWidth: '100%', height: 200 }}>
+          <DialogFrame size="contained" title="Compare frame" titleId="sheet-contained" description="Exact composed frames paused at 00:01" descriptionId="sheet-contained-d" busy={false} explained={false} close={close()}>
+            <div className="ds-sheet__row">
+              <span className="ds-sheet__col">Before<Thumb size="lg" kind="image" /></span>
+              <span className="ds-sheet__col">Current<Thumb size="lg" kind="image" /></span>
+            </div>
+          </DialogFrame>
+        </div>
+      ),
     },
     {
       id: 'overlays/dialog-lg-popover-placed', title: 'Dialog lg, and the popover frame centered and placed at a point',

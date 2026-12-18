@@ -322,11 +322,11 @@ export async function setupMatte(tier: 'rvm' | 'matanyone'): Promise<SetupStart>
  *  transcript editing needs tight timings, so Parakeet v3 remains the fast default;
  *  (2) smaller/weak European languages use Canary-1B-v2 plus MMS_FA forced alignment
  *  for word timestamps; (3) Whisper large-v3 remains the compatibility fallback.
- *  Any other onnx-asr/whisperx id is accepted (advanced) and downloads on first use. */
+ *  Custom model IDs are shown in Model details. Custom ONNX files must be present locally. */
 export const STT_MODELS: { id: string; label: string }[] = [
-  { id: 'nemo-parakeet-tdt-0.6b-v3', label: 'Parakeet v3' },
-  { id: 'nemo-canary-1b-v2', label: 'Canary-1B-v2 + MMS_FA' },
-  { id: 'whisperx-large-v3', label: 'Whisper large-v3' },
+  { id: 'nemo-parakeet-tdt-0.6b-v3', label: 'Fast captions' },
+  { id: 'nemo-canary-1b-v2', label: 'Smaller European languages' },
+  { id: 'whisperx-large-v3', label: 'Broad language coverage' },
 ]
 
 /** The default STT model id the engine resets to (clear:true / no override). */
@@ -372,6 +372,8 @@ export function cardLabel(card: DoctorCard): { title: string; role: string } {
       return { title: 'Speaker labels', role: 'Mark who speaks when in a transcript' }
     case 'disk':
       return { title: 'Download space', role: 'Room for optional tools, models, and cached media' }
+    case 'playback':
+      return { title: 'Media playback', role: 'Decode video and audio for previews' }
     case 'gpu-encode':
       return { title: 'Faster exports', role: 'Use GPU encoding when this machine supports it' }
     default:
@@ -536,7 +538,7 @@ export function chatAgentBadge(name: ChatAgentName, state: ChatAgentState | null
     return {
       kind: 'disabled',
       label: 'Disabled',
-      hint: `${name} cannot enforce Cut's native-tool denial contract`,
+      hint: 'Could not verify the required Chat capabilities.',
     }
   }
   const login = name === 'claude' ? 'claude auth login' : name === 'antigravity' ? 'agy' : `${name} login`
@@ -617,13 +619,11 @@ export function envHealthLevel(doctor: DoctorReport | null): EnvHealthLevel {
 /**
  * Cards for OPTIONAL extras: the remote services (dub, diarize), the render
  * judges (a coding-agent CLI that may be installed but not signed in), the
- * background-removal tools and the GPU encoder. Core editing, export and
- * captions work without them, so an optional card that is not ready must not
- * paint the global "Setup needs attention" chip or the Setup dot. The required
- * set is what is left: FFmpeg and FFprobe, the captions runtime and the disk.
+ * background-removal tools, playback plugins and the GPU encoder. These
+ * extras do not trigger the global setup warning.
  */
 export function isOptionalCard(card: { id: string; kind: string }): boolean {
-  return card.kind === 'service' || card.kind === 'judge' || card.kind === 'matte' || card.id === 'gpu-encode'
+  return card.kind === 'service' || card.kind === 'judge' || card.kind === 'matte' || card.id === 'gpu-encode' || card.id === 'playback'
 }
 
 /** The optional extras that are not ready, for a quiet "available" note (never a warning). */

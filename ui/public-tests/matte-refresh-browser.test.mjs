@@ -75,6 +75,29 @@ async function mounted(t, fixturePath = '/__matte_refresh__') {
   return { page, errors, doctors, setups, jobs, edits, waitFor }
 }
 
+test('Standard explains subject limits before installation and before applying a matte', async t => {
+  const { page, errors, doctors, setups, edits, waitFor } = await mounted(t)
+  const drawer = page.locator('[data-cut-matte]')
+  for (const [index, state] of ['missing', 'ok'].entries()) {
+    if (index) await page.locator('[data-cut-matte-recheck]').click()
+    await fulfill(await waitFor(doctors, index + 1), doctor(state))
+    await drawer.locator(state === 'missing' ? '[data-cut-matte-install-rvm]' : '[data-cut-matte-apply]').waitFor()
+    const text = await drawer.innerText()
+    assert.match(text, /Standard is designed for people/)
+    assert.match(text, /animals or objects.*Premium.*subject picker/i)
+    assert.match(text, state === 'missing' ? /Install Standard/ : /Standard \(people\)/)
+    if (process.env.CUT_EVIDENCE_DIR) {
+      for (const theme of ['dark', 'light']) {
+        await page.evaluate(value => document.documentElement.setAttribute('data-theme', value), theme)
+        await drawer.screenshot({ path: join(process.env.CUT_EVIDENCE_DIR, `standard-${state}-${theme}.png`), animations: 'disabled' })
+      }
+    }
+  }
+  assert.equal(setups.length, 0)
+  assert.equal(edits.length, 0)
+  assert.deepEqual(errors, [])
+})
+
 test('Matte cached open and forced Re-check honor latest success and failure', async t => {
   const { page, errors, doctors, waitFor } = await mounted(t)
   const initial = await waitFor(doctors, 1)

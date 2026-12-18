@@ -246,9 +246,6 @@
   font: var(--type-micro);
 }
 
-/* The offline word of the Thumb would repeat the red badge under the name: the striped picture and its icon stay. */
-.lb-poster .ds-thumb__state { display: none; }
-
 /* ── Grid of cards ───────────────────────────────────────────────────────── */
 .lb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: var(--space-3); }
 .lb-card {

@@ -1,6 +1,6 @@
 //! Screen pause commands own writers; the shared gate owns every stream's time.
 
-use super::activation::resume_refusal;
+use super::activation::{resume_refusal, PendingResume};
 use super::*;
 use crate::windows_writer_rotation::control::{Command, ScreenPauseHandle};
 use crate::{PauseGate, StreamBoundaryKind};
@@ -16,7 +16,7 @@ pub(super) struct PauseRoute {
     pending_screen: Option<Arc<crate::NativeResumeSelection>>,
     changed_on_resume: bool,
     native_source_changed_without_commit: bool,
-    awaiting_shared_gate: Option<(u64, u64, Instant)>,
+    awaiting_shared_gate: Option<PendingResume>,
     pending_settings_cut: Option<record_recovery::SettingsCut>,
     paused_at: Option<(Instant, u64)>,
     paused_ms: u64,
@@ -116,6 +116,7 @@ impl PauseRoute {
             u64,
             bool,
             Option<&crate::ResumeScreenSelection>,
+            Option<SharedPrivateStaging>,
         ) -> Result<(LiveWgcControl, WgcTimingRecorder)>,
         notes: &mut Vec<String>,
     ) -> Result<()> {
@@ -128,8 +129,9 @@ impl PauseRoute {
         self.camera_only_committed |= camera_only_committed;
         if let Some(generation) = self.resume_waiting {
             let since_pause = |at: &Instant| self.paused_at.is_some_and(|(paused, _)| *at > paused);
-            let opened = self.gate.screen_active_since().filter(since_pause);
-            if let Some(opened) = opened {
+            let opened =
+                super::refresh::resume_opening(&self.gate, control, active, self.changed_on_resume);
+            if let Some(opened) = opened.filter(since_pause) {
                 let probe_ms = elapsed_at(start, opened);
                 let refreshed = super::refresh::activate_after_resume(
                     cfg,
@@ -155,8 +157,11 @@ impl PauseRoute {
                         Some((resume_ms, first_at)),
                     ) => {
                         self.native_source_changed_without_commit |= self.changed_on_resume;
-                        self.awaiting_shared_gate = Some((generation, resume_ms, first_at));
-                        cleanup
+                        self.awaiting_shared_gate = Some(PendingResume {
+                            edge: (generation, resume_ms, first_at),
+                            cleanup,
+                        });
+                        None
                     }
                     (outcome, _) => super::activation::report(
                         cfg,
@@ -180,7 +185,7 @@ impl PauseRoute {
                     cfg,
                     stop,
                     generation,
-                    self.selected_window(cfg),
+                    self.selected_window(cfg) && control.source_closed.load(Ordering::Acquire),
                 )?;
                 self.resume_waiting = None;
                 self.pending_screen = None;
@@ -188,7 +193,8 @@ impl PauseRoute {
                 self.pending_settings_cut = None;
             }
         }
-        if let Some((generation, resume_ms, first_at)) = self.awaiting_shared_gate {
+        if let Some(pending) = &self.awaiting_shared_gate {
+            let (generation, resume_ms, first_at) = pending.edge;
             if self.gate.screen_active_since().is_some() {
                 if control.source_closed.load(Ordering::Acquire)
                     || control.capture_halted.load(Ordering::Acquire)
@@ -197,7 +203,7 @@ impl PauseRoute {
                         cfg,
                         stop,
                         generation,
-                        self.selected_window(cfg),
+                        self.selected_window(cfg) && control.source_closed.load(Ordering::Acquire),
                     )?;
                 } else {
                     match self.gate.note_screen_resume_frame(generation, first_at) {
@@ -219,17 +225,14 @@ impl PauseRoute {
                             )?;
                         }
                         Ok(false) => {}
-                        Err(_) => super::activation::revoke_readiness(
-                            cfg,
-                            stop,
-                            generation,
-                            self.selected_window(cfg),
-                        )?,
+                        Err(cause) => {
+                            super::activation::refuse_readiness(cfg, stop, generation, &cause)?
+                        }
                     }
                 }
             }
         }
-        self.finish_shared_resume(active, next_boundary_ms, interval);
+        self.finish_shared_resume(active, next_boundary_ms, interval, notes);
         if self.prepare_after_resume {
             if let Some(writer) = active.as_ref() {
                 if let Some(first) = media_start(&writer.timing, origin, writer.reserved_start_ms)?
@@ -282,7 +285,7 @@ impl PauseRoute {
                     self.resume_waiting = None;
                     self.pending_screen = None;
                     self.changed_on_resume = false;
-                    self.awaiting_shared_gate = None;
+                    self.finish_refresh(notes);
                     self.pending_settings_cut = None;
                     if retired.encoder.finish().is_err() {
                         notes.push("The unused screen writer could not close cleanly.".into());
@@ -344,6 +347,7 @@ impl PauseRoute {
             u64,
             bool,
             Option<&crate::ResumeScreenSelection>,
+            Option<SharedPrivateStaging>,
         ) -> Result<(LiveWgcControl, WgcTimingRecorder)>,
     ) -> Result<()> {
         if self.paused_at.is_none() {
@@ -475,15 +479,23 @@ impl PauseRoute {
         Ok(())
     }
 
+    fn finish_refresh(&mut self, notes: &mut Vec<String>) {
+        if let Some(pending) = self.awaiting_shared_gate.take() {
+            pending.finish(notes);
+        }
+    }
+
     fn finish_shared_resume(
         &mut self,
         active: &mut Option<ActiveWriter>,
         next_boundary_ms: &mut u64,
         interval: u64,
+        notes: &mut Vec<String>,
     ) {
-        let Some((generation, resume_ms, first_at)) = self.awaiting_shared_gate else {
+        let Some(pending) = &self.awaiting_shared_gate else {
             return;
         };
+        let (generation, resume_ms, first_at) = pending.edge;
         if self.gate.last_recording_started_at() == Some(first_at) {
             let (_, pause_ms) = self.paused_at.expect("resume has a pause");
             self.paused_at = None;
@@ -497,7 +509,7 @@ impl PauseRoute {
                 .reserved_start_ms = resume_ms;
             *next_boundary_ms = resume_ms.saturating_add(interval);
             self.prepare_after_resume = true;
-            self.awaiting_shared_gate = None;
+            self.finish_refresh(notes);
             if self.changed_on_resume {
                 self.current_screen = self.pending_screen.take();
             }
@@ -510,7 +522,7 @@ impl PauseRoute {
                 .resume_activation_status()
                 .is_some_and(|status| status.generation == generation && status.failure.is_some())
         {
-            self.awaiting_shared_gate = None;
+            self.finish_refresh(notes);
             self.pending_screen = None;
             self.changed_on_resume = false;
             self.pending_settings_cut = None;

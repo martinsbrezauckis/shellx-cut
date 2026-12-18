@@ -19,7 +19,7 @@ fn command_uses_motion_bin_template_root_and_preview_sets() {
     let request = MotionTemplateRequest {
         template: "editable-lower-third".to_string(),
         params,
-        policy: MotionTemplatePolicy::Preview,
+        policy: MotionPolicy::Preview,
         out_dir: tmp.path().join("out"),
         at_ms: 1250,
         track: "overlay-2".to_string(),
@@ -78,7 +78,7 @@ fn command_uses_motion_bin_for_script_to_cut_preview() {
     let request = MotionScriptRequest {
         script: None,
         script_path: Some(script_path.clone()),
-        policy: MotionScriptPolicy::Preview,
+        policy: MotionPolicy::Preview,
         out_dir: tmp.path().join("out"),
         at_ms: 1250,
         track: "overlay-2".to_string(),

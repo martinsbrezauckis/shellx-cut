@@ -24,8 +24,7 @@
 .cm__row--sel { background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--cut); }
 .cm__row-head { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1_5) var(--space-2); cursor: pointer; border-radius: var(--radius-sm); }
 .cm__row:not(.cm__row--sel) .cm__row-head:hover { background: var(--surface-3); }
-.cm__tc { flex: none; cursor: pointer; font: var(--type-mono-micro); color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--hairline-2); border-radius: var(--radius-xs); padding: var(--space-0_5) var(--space-1_5); }
-.cm__tc:hover { color: var(--ink); border-color: var(--cut); }
+.cm__tc { flex: none; }
 .cm__dot { flex: none; width: var(--space-2); height: var(--space-2); border-radius: var(--radius-round); }
 .cm__dot--open { background: var(--cut); }
 .cm__dot--addressed { background: var(--green); }

@@ -15,9 +15,12 @@
 mod agent_discovery_tests;
 mod agent_executable;
 #[cfg(test)]
+mod library_copy_reopen;
+#[cfg(test)]
 #[path = "http/media_changed_tests.rs"]
 mod media_changed_tests;
 mod media_handles;
+mod preview_color;
 mod relay_registration;
 mod source_stream;
 
@@ -112,10 +115,8 @@ pub fn build_router(state: AppState, ui_dist: Option<std::path::PathBuf>) -> Rou
     // This route is absent unless the current cutd was spawned by the one
     // foreground Tauri desktop with fresh private bridge material. It is not
     // an API/verb surface for headless, MCP, or adopted engines.
-    #[cfg(target_os = "macos")]
-    let api = crate::screen_record::macos_region_bridge::install_route(api);
-    #[cfg(windows)]
-    let api = crate::screen_record::windows_region_bridge::install_route(api);
+    #[cfg(any(target_os = "macos", windows))]
+    let api = crate::screen_record::foreground_region_bridge::install_route(api);
 
     let mut router = Router::new()
         .nest("/api", api)
@@ -699,7 +700,7 @@ mod tests {
         }
     }
 
-    /// LOCAL-BIND-HARDEN-01: the escape requires both a development build and
+    /// The escape requires both a development build and
     /// an explicit opt-in. A release/packaged build must never become remote
     /// merely because a launcher inherited the environment variable.
     #[test]
@@ -1888,7 +1889,8 @@ mod tests {
         assert_eq!(
             cache.get(&swap_key),
             Some(crate::state::SourceMediaVerdict::Media {
-                kind: "video".into()
+                kind: "video".into(),
+                limited_matrix: None
             }),
             "verified source decision must be cached by canonical path + size + mtime"
         );
@@ -3035,23 +3037,33 @@ fn source_content_type(path: &std::path::Path, kind: &str) -> &'static str {
 
 fn classify_source_media(
     path: &std::path::Path,
-    verified_kind: Option<String>,
+    recorded_hash: &str,
+    verified_kind: Option<(String, Option<u8>)>,
     probe_binding: Option<String>,
 ) -> Result<crate::state::SourceMediaVerdict, String> {
-    // A project path cannot make the page read Cut's own private data.
-    if !matches!(crate::userdata::state_home_contains(path), Ok(false)) {
-        return Ok(crate::state::SourceMediaVerdict::Refused);
+    // The stream has already passed verified_asset_record. Keep the same
+    // private-state boundary when rechecking the file before probing it.
+    match crate::userdata::state_home_contains(path) {
+        Ok(false) => {}
+        Ok(true) if crate::library::project_blob_digest(path, recorded_hash).is_some() => {}
+        _ => return Ok(crate::state::SourceMediaVerdict::Refused),
     }
-    if let (Some(kind), Some(binding)) = (verified_kind, probe_binding) {
+    if let (Some((kind, limited_matrix)), Some(binding)) = (verified_kind, probe_binding) {
         if is_playable_media_kind(&kind)
             && cut_media::cache_trust::source_unchanged_for(path, &binding)
         {
-            return Ok(crate::state::SourceMediaVerdict::Media { kind });
+            return Ok(crate::state::SourceMediaVerdict::Media {
+                kind,
+                limited_matrix,
+            });
         }
     }
     match cut_media::probe_source(path) {
         Ok(probe) if is_playable_media_kind(&probe.kind) => {
-            Ok(crate::state::SourceMediaVerdict::Media { kind: probe.kind })
+            Ok(crate::state::SourceMediaVerdict::Media {
+                kind: probe.kind,
+                limited_matrix: preview_color::limited_matrix(&probe.raw),
+            })
         }
         Ok(_) => Ok(crate::state::SourceMediaVerdict::Refused),
         Err(error) if error.code == cut_core::error_codes::TOOL_MISSING => Err(error.message),
@@ -3072,8 +3084,16 @@ async fn serve_source(
     Path(asset): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Response {
+    preview_color::vary(serve_source_stream(state, asset, headers, false).await)
+}
+
+async fn serve_source_stream(
+    state: AppState,
+    asset: String,
+    headers: axum::http::HeaderMap,
+    webkit_video: bool,
+) -> Response {
     use axum::http::StatusCode;
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let Ok(stream_permit) = state.source_stream_limiter.clone().try_acquire_owned() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -3092,13 +3112,15 @@ async fn serve_source(
             return (StatusCode::NOT_FOUND, "unknown asset").into_response();
         };
         let declared_kind = declared_asset_kind(a);
-        let verified_kind = store
-            .project
-            .verified_probe(&asset)
-            .and_then(|p| p.get("kind"))
-            .and_then(|k| k.as_str())
-            .filter(|k| is_playable_media_kind(k))
-            .map(str::to_string);
+        let verified_kind = store.project.verified_probe(&asset).and_then(|probe| {
+            let kind = probe["kind"]
+                .as_str()
+                .filter(|k| is_playable_media_kind(k))?;
+            Some((
+                kind.to_owned(),
+                preview_color::limited_matrix(&probe["raw"]),
+            ))
+        });
         let probe_binding = store.project.probe_binding(&asset);
         (
             a.path.clone(),
@@ -3154,7 +3176,7 @@ async fn serve_source(
         None => {
             let probe_path = path.clone();
             match tokio::task::spawn_blocking(move || {
-                classify_source_media(&probe_path, verified_kind, probe_binding)
+                classify_source_media(&probe_path, &recorded_hash, verified_kind, probe_binding)
             })
             .await
             {
@@ -3174,8 +3196,11 @@ async fn serve_source(
             }
         }
     };
-    let actual_kind = match verdict {
-        crate::state::SourceMediaVerdict::Media { kind } => kind,
+    let (actual_kind, limited_matrix) = match verdict {
+        crate::state::SourceMediaVerdict::Media {
+            kind,
+            limited_matrix,
+        } => (kind, limited_matrix),
         crate::state::SourceMediaVerdict::Refused => {
             return (StatusCode::UNSUPPORTED_MEDIA_TYPE, NON_MEDIA_SOURCE_MESSAGE).into_response();
         }
@@ -3187,7 +3212,7 @@ async fn serve_source(
         return (StatusCode::UNSUPPORTED_MEDIA_TYPE, NON_MEDIA_SOURCE_MESSAGE).into_response();
     }
 
-    let mut file = match tokio::fs::File::open(&path).await {
+    let file = match tokio::fs::File::open(&path).await {
         Ok(f) => f,
         Err(_) => return (StatusCode::NOT_FOUND, "source unavailable").into_response(),
     };
@@ -3201,45 +3226,21 @@ async fn serve_source(
     {
         return (StatusCode::CONFLICT, "source changed; retry request").into_response();
     }
-    let ct = source_content_type(&path, &actual_kind);
-    // Resolve the requested range (synthesize `bytes=0-` when absent).
-    let (start, end) = match headers
-        .get(axum::http::header::RANGE)
-        .and_then(|v| v.to_str().ok())
-    {
-        Some(spec) => match parse_single_range(spec, len) {
-            Some(r) => r,
-            None => {
-                return (
-                    StatusCode::RANGE_NOT_SATISFIABLE,
-                    [
-                        (axum::http::header::ACCEPT_RANGES, "bytes".to_string()),
-                        (axum::http::header::CONTENT_RANGE, format!("bytes */{len}")),
-                    ],
-                )
-                    .into_response();
-            }
-        },
-        None => (0, len - 1),
-    };
-    if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "seek failed").into_response();
-    }
-    let length = end - start + 1;
-    (
-        StatusCode::PARTIAL_CONTENT,
-        [
-            (axum::http::header::CONTENT_TYPE, ct.to_string()),
-            (axum::http::header::ACCEPT_RANGES, "bytes".to_string()),
-            (axum::http::header::CONTENT_LENGTH, length.to_string()),
-            (
-                axum::http::header::CONTENT_RANGE,
-                format!("bytes {start}-{end}/{len}"),
-            ),
-        ],
-        source_stream::body(file.take(length), stream_permit),
+    let color = limited_matrix
+        .filter(|_| {
+            path.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("mp4"))
+        })
+        .and_then(|matrix| preview_color::select(matrix, &headers, webkit_video));
+    source_stream::response(
+        file,
+        len,
+        source_content_type(&path, &actual_kind),
+        color,
+        &headers,
+        stream_permit,
     )
-        .into_response()
+    .await
 }
 
 /// Parse a SINGLE HTTP byte-range (`bytes=A-B` | `bytes=A-` | `bytes=-N`) against

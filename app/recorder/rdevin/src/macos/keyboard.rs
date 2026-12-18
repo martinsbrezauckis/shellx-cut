@@ -149,7 +149,6 @@ impl Keyboard {
         code: u32,
         modifier_state: ModifierState,
     ) -> Option<UnicodeInfo> {
-        // let mut now = std::time::Instant::now();
         let mut keyboard = TISCopyCurrentKeyboardInputSource();
         let mut layout = std::ptr::null_mut();
         if !keyboard.is_null() {
@@ -187,7 +186,6 @@ impl Keyboard {
             }
             return None;
         }
-        // println!("{:?}", now.elapsed());
 
         let mut buff = [0_u16; BUF_LEN];
         let kb_type = super::common::LMGetKbdType();

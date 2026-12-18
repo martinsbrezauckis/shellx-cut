@@ -1,7 +1,11 @@
 //! Bounded concat list for verified, constant-rate recording parts.
 
+use std::path::Path;
+use std::process::Command;
+
 use super::{cfr, plan::SegmentPlan};
-use crate::ManifestError;
+use crate::media::{bounded_status, probe_own_output};
+use crate::{ManifestError, MediaFacts};
 
 /// Seven days at the recorder's normal 15-second checkpoint interval is
 /// 40,320 main entries. A wider hold unit keeps the typical second entry per
@@ -43,4 +47,42 @@ pub(super) fn rows(
         }
     }
     Ok((rows, duration_ms, frames))
+}
+
+/// Join only the prepared parts listed in the private workspace, then check
+/// the result before the caller can publish it.
+pub(super) fn join(
+    ffmpeg: &str,
+    ffprobe: &str,
+    list: &Path,
+    part: &Path,
+) -> Result<MediaFacts, ManifestError> {
+    let status = bounded_status(
+        Command::new(ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-protocol_whitelist",
+                cut_media::ffmpeg::LOCAL_INPUT_PROTOCOLS,
+                "-format_whitelist",
+                "concat,mov",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+            ])
+            .arg(list)
+            .args(["-c", "copy"])
+            .arg(part),
+        "concat finalized checkpoints",
+    )?;
+    status
+        .success()
+        .then(|| probe_own_output(ffprobe, part).ok())
+        .flatten()
+        .ok_or_else(|| {
+            ManifestError::Invalid("ffmpeg could not produce a playable stitched checkpoint".into())
+        })
 }

@@ -11,7 +11,8 @@
 #
 # Always removed (downloads and run files, in the install folder and in the
 # per-user data folder %LOCALAPPDATA%\ShellX Cut when that is a different one,
-# plus shellx-cut-engine.log and its .1 backup in the data folder and
+# plus the private engine adoption record and its temporary writes,
+# shellx-cut-engine.log and its .1 backup in the data folder, and
 # the legacy engine log in the current user's temporary folder,
 # only when that folder has no link above it and the log is a plain file the user owns):
 #   tools (FFmpeg, uv), perception\.venv, perception\python, perception\uv-cache,
@@ -19,7 +20,7 @@
 #   tools-doctor.json and bytecode caches beside the packaged Python helpers.
 # Removed only with the box ticked: the rest of the data folder (settings) and,
 # in %USERPROFILE%\.shellx-cut, the project list, the microphone choice, the remembered export
-# folder (export-folder.json) and the notes about interrupted work (jobs), plus the
+# folder (export-folder.json), the released engine lock and the notes about interrupted work (jobs), plus the
 # non-empty private export staging (export-staging, in the data folder) and the notes that say which
 # recording renders Cut made (recording-render-origins), local import/relink choices
 # (source-choices-v1), and local connection policy (connection-v1).
@@ -28,8 +29,9 @@
 # versions installed Captions' Python under %APPDATA%\uv, which other programs
 # may share); the script says so in the uninstaller's details.
 #
-# A link (symlink or junction) is removed as a link; what it points to is never
-# entered or deleted. Each line printed here appears in the uninstall details.
+# Download and state trees unlink symlinks and junctions without entering their
+# targets. The engine lock, adoption files and logs have plain-file checks.
+# Each line printed here appears in the uninstall details.
 
 $ErrorActionPreference = 'Stop'
 $script:cleanupCount = 0
@@ -95,12 +97,26 @@ function Test-SafeParents([string]$root, [string]$relative) {
   return $true
 }
 
-function Remove-Owned([string]$root, [string]$relative) {
+function Remove-Owned([string]$root, [string]$relative, [switch]$PlainUserFile) {
   $path = Join-Path $root $relative
   if (-not (Test-Path -LiteralPath $path)) { return }
   if (-not (Test-SafeParents $root $relative)) { Write-Line ('Kept (inside a linked folder): ' + $path); return }
+  if ($PlainUserFile) {
+    if (-not (Test-NoLinkAbove $path)) { Write-Line ('Kept (inside a linked or unreadable folder): ' + $path); return }
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType -eq 'HardLink') {
+      Write-Line ('Kept (not a plain file): ' + $path)
+      return
+    }
+    if (-not (Test-OwnedByCurrentUser $path)) { Write-Line ('Kept (not created by this user): ' + $path); return }
+  }
   Write-Line ('Removing: ' + $path + ' (large folders can take several minutes)')
-  $failed = Remove-Tree $path
+  if ($PlainUserFile) {
+    # File deletion respects the running engine's Windows handle, which denies delete sharing.
+    try { [IO.File]::Delete((Get-Long $path)); $failed = 0 } catch { $failed = 1 }
+  } else {
+    $failed = Remove-Tree $path
+  }
   if ($failed -eq 0) { Write-Line ('Removed: ' + $path) } else { Write-Line ('Partly removed (' + $failed + ' items in use or protected): ' + $path) }
 }
 
@@ -167,6 +183,13 @@ function Remove-EngineLog([string]$root, [string]$name, [switch]$AccountOnly) {
 if ($dataRoot -and (Test-NoLinkAbove $dataRoot)) {
   Remove-EngineLog $dataRoot 'shellx-cut-engine.log'
   Remove-EngineLog $dataRoot 'shellx-cut-engine.log.1'
+  Remove-Owned $dataRoot 'engine.adoption' -PlainUserFile
+  # A hard stop during atomic publication can leave a private temporary record.
+  foreach ($record in Get-ChildItem -LiteralPath $dataRoot -Filter '.engine.adoption.*.tmp' -File -Force -ErrorAction SilentlyContinue) {
+    if ($record.Name -cmatch '^\.engine\.adoption\.[1-9][0-9]{0,9}\.[0-9a-f]{8}\.tmp$') {
+      Remove-Owned $dataRoot $record.Name -PlainUserFile
+    }
+  }
 }
 
 # Earlier versions stored one engine log in the temporary folder. The
@@ -224,6 +247,7 @@ if ($deleteData) {
       foreach ($relative in @('projects.json', 'projects.last-good.json', 'projects.json.lock', 'microphone-preference.json',
                               'export-folder.json', 'jobs', 'recording-render-origins', 'job-temporary-key',
                               'source-choices-v1', 'connection-v1')) { Remove-Owned $state $relative }
+      Remove-Owned $state 'engine.lock' -PlainUserFile
       foreach ($relative in @('library', 'recordings')) {
         $kept = Join-Path $state $relative
         if (Test-Path -LiteralPath $kept) { Write-Line ('Kept (your media): ' + $kept) }

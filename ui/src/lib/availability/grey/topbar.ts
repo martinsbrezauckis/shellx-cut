@@ -1,8 +1,7 @@
 import type { GreyRule } from '../types'
 
-// Greying rules of WP10 Top bar and status bar. Owned by that package lane; ids start with
-// 'topbar.'. A condition another package also has belongs in common.ts (project.none,
-// tools.video-missing, export.odd-size and record.exit-* are there).
+// Rules for Top bar and status bar use the `topbar.` prefix.
+// Rules shared with other screens live in common.ts.
 // A control's own running work (Render queue start, Replace timeline, Update, Stop of a job,
 // the contact sheet) is shown as busy by the shared control and has no rule here.
 export const topbarGreyRules: readonly GreyRule[] = [

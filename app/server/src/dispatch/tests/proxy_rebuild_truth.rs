@@ -83,6 +83,7 @@ fn transfer_of(path: &Path) -> String {
 }
 
 async fn import(state: &AppState, media: &Path) {
+    let mut events = state.events.subscribe();
     let imported = dispatch(state, "media.import", json!({"path": media}), test_actor()).await;
     assert!(imported.ok, "{:?}", imported.error);
     let job = wait_job(
@@ -97,6 +98,26 @@ async fn import(state: &AppState, media: &Path) {
         .unwrap()
         .to_string();
     wait_job(state, &proxy_job, 120).await;
+    let mut phases = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let crate::events::Event::JobProgress {
+            job_id,
+            message: Some(message),
+            terminal: false,
+            ..
+        } = event
+        {
+            if job_id == proxy_job
+                && matches!(
+                    message.as_str(),
+                    "editing proxy ready" | "building filmstrip"
+                )
+            {
+                phases.push(message);
+            }
+        }
+    }
+    assert_eq!(phases, ["editing proxy ready", "building filmstrip"]);
 }
 
 #[tokio::test]

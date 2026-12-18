@@ -1,4 +1,4 @@
-//! Strict typed consumer for Runner-pinned external executable bundles.
+//! Strict typed consumer for pinned external executable bundles.
 
 use crate::{
     canonical_root, clean_absolute, context_io::read_context, directory_no_link,
@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 const MAX_EXECUTABLES: usize = 32;
 const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 
-/// An opaque Runner-admitted executable identity. Consumers choose their own
+/// An opaque executable identity. Consumers choose their own
 /// names and must verify an entry before using its path to start a child.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,7 +27,7 @@ pub struct PinnedExecutable {
     pub mode: u32,
 }
 
-/// Typed consumer for a Runner-pinned executable bundle. This is deliberately
+/// Typed consumer for a pinned executable bundle. This is deliberately
 /// separate from the Python runtime v1 context and its stable byte shape.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -71,7 +71,7 @@ impl PinnedExecutableBundleContext {
         Ok(context)
     }
 
-    /// Select a product-owned executable name. Runner leaves names opaque.
+    /// Select a product-owned executable name. The manifest leaves names opaque.
     pub fn executable(&self, name: &str) -> Option<&PinnedExecutable> {
         self.executables
             .iter()
@@ -228,14 +228,14 @@ fn executable_name(value: &str) -> bool {
 #[cfg(unix)]
 fn executable_mode_matches(metadata: &fs::Metadata, expected: u32) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    // Runner's manifest declares executable semantics as 0755, then seals a
-    // shared prepared executable to owner-only 0500. Both retain owner execute;
+    // The manifest declares 0755. Sealing a shared prepared executable
+    // can restrict it to owner-only 0500. Both retain owner execute;
     // no other observed mode is an admitted sealed state.
     expected == 0o755 && matches!(metadata.permissions().mode() & 0o777, 0o755 | 0o500)
 }
 
 #[cfg(not(unix))]
 fn executable_mode_matches(_: &fs::Metadata, expected: u32) -> bool {
-    // Runner inventory carries 0755 as a cross-platform executable semantic.
+    // The inventory carries 0755 as a cross-platform executable semantic.
     expected == 0o755
 }

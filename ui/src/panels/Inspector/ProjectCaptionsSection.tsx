@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Availability, AvailabilityGroup, availabilitySentence, useAvailability, useControl } from '../../lib/availability'
 import { Button } from '../../ds/controls'
 import { textTraits } from '../../ds/base'
-import { Select, TextField } from '../../ds/inputs'
+import { ColorSwatch, ColorSwatches, Select, TextField } from '../../ds/inputs'
 import { failureText } from './inspectorFeedback'
 import { callVerb, type CaptionStyle, type Project } from '../../lib/client'
 import { pickSubtitle } from '../../lib/tauri'
@@ -14,8 +14,8 @@ import {
   type CaptionPosition,
 } from './model'
 import CaptionBulkSection from './CaptionBulkSection'
-import './caption-presets.css'
 import { Hint } from '../../components/Hint'
+import { TranslationLicenceNote } from '../../components/DownloadLicenceNotes'
 
 interface ProjectCaptionsSectionProps {
   project: Project | null
@@ -270,15 +270,13 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
           <input type="color" data-cut-caption-color aria-label="Caption text color" value={capColor}
             onChange={(e) => setCaptionColor(e.target.value)} />
         </Hint>
-        <div className="insp__caption-presets" role="group" aria-label="Caption color presets">
+        <ColorSwatches label="Caption color presets">
           {CAPTION_COLOR_PRESETS.map(({ name, value }) => (
-            <Hint as="button" key={value} type="button" className="insp__caption-preset"
+            <ColorSwatch key={value} color={value} label={`${name} caption color`}
               data-cut-action="caption-color" value={value}
-              aria-label={`${name} caption color`} aria-pressed={capColor === value}
-              tip={`${name} caption color`} style={{ backgroundColor: value }}
-              onClick={() => setCaptionColor(value)} />
+              pressed={capColor === value} onClick={() => setCaptionColor(value)} />
           ))}
-        </div>
+        </ColorSwatches>
         <input type="text" className="insp__text" data-cut-caption-color-hex
           aria-label="Caption color hex" {...textTraits()} maxLength={7} placeholder="#RRGGBB"
           style={{ maxWidth: 96 }} value={capColorDraft}
@@ -355,6 +353,7 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
           onClick={() => void translateTranscript()}
         >{transBusy === 'transcript' ? 'Translating…' : 'Translate transcript'}</Button>
       </div>
+      <TranslationLicenceNote />
       </AvailabilityGroup>
       {transNote && <p className="insp__hint" data-cut-translate-note>{transNote}</p>}
       {capNote && <p className="insp__hint" data-cut-caption-note>{capNote}</p>}

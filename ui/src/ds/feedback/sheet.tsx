@@ -5,7 +5,8 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { greyAnswer } from '../../lib/availability/greyRules'
 import type { GreyAnswer } from '../../lib/availability/types'
-import type { SheetFamily } from '../base'
+import { Icon } from '../../icons'
+import { Spinner, type SheetFamily } from '../base'
 import { Button } from '../controls'
 import { EmptyState } from './EmptyState'
 import { Loading, Skeleton, SkeletonRows } from './Loading'
@@ -61,6 +62,16 @@ export const sheet: SheetFamily = {
           <div style={box(240)}>
             <Notice tone="error" form="panel" title="The track is locked" actions={<><Step>Unlock track</Step></>}>Unlock the track to change this clip.</Notice>
           </div>
+        </div>
+      ),
+    },
+    {
+      id: 'feedback/notice-drop', title: 'Passive file drop and import progress',
+      render: () => (
+        <div className="ds-sheet__col" style={{ alignItems: 'center', pointerEvents: 'none' }}>
+          <div role="status"><Notice tone="neutral" form="compact" live="off" title="Drop media to start a project" icon={<Icon name="import" size={18} tone="asset" />} /></div>
+          <div role="status"><Notice tone="neutral" form="compact" live="off" title="Drop media to import" icon={<Icon name="import" size={18} tone="asset" />} /></div>
+          <div role="status"><Notice tone="neutral" form="compact" live="off" title="Importing media · 1 of 2" icon={<Spinner />} /></div>
         </div>
       ),
     },

@@ -364,7 +364,7 @@ export function VoiceoverTrackControl({
     <span className="tl-voiceover" data-cut-voiceover-track={trackId}>
       <IconButton
         ref={triggerRef}
-        size="xs"
+        size="track"
         variant="record"
         label={`Record voiceover on ${name}`}
         tooltip={active ? describe(status!) : 'Record voiceover on this audio track'}

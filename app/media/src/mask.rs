@@ -12,7 +12,21 @@
 //! addressed by `ClipMask::cache_tag`, so an identical mask reuses the file.
 
 use cut_core::{error_codes, ClipMask, CutError, MaskShape};
+use sha2::{Digest, Sha256};
 use std::path::Path;
+
+/// Cached preview pieces, final segments and nests may already contain the old
+/// translucent cover, even after the underlying PNG cache has been invalidated.
+pub fn update_render_cache_key(hash: &mut Sha256, edl: &cut_core::Edl) {
+    if edl.segments.iter().any(|segment| {
+        segment
+            .mask
+            .as_ref()
+            .is_some_and(ClipMask::has_opaque_feather_core)
+    }) {
+        hash.update(b"opaque-core-v1");
+    }
+}
 
 /// Build the SVG for a mask: a WHITE shape on a BLACK full-frame background at
 /// `w`×`h`, with an optional gaussian feather. Points are fractions of the frame
@@ -72,6 +86,13 @@ fn build_mask_svg(mask: &ClipMask, w: u32, h: u32) -> String {
         }
     }
     let (filter_def, group) = if feather_px > 0.1 {
+        // A Gaussian alone averages a small cover into the background. Paint
+        // the original union over its feather so only the outside softens.
+        let core = if mask.has_opaque_feather_core() {
+            shape.as_str()
+        } else {
+            ""
+        };
         let pad = feather_px * 3.0;
         let fx = -pad;
         let fy = -pad;
@@ -82,7 +103,7 @@ fn build_mask_svg(mask: &ClipMask, w: u32, h: u32) -> String {
                 "<filter id='f' filterUnits='userSpaceOnUse' x='{fx:.2}' y='{fy:.2}' width='{fw2:.2}' height='{fh2:.2}'>\
                  <feGaussianBlur stdDeviation='{feather_px:.2}'/></filter>"
             ),
-            format!("<g filter='url(#f)'>{shape}</g>"),
+            format!("<g filter='url(#f)'>{shape}</g>{core}"),
         )
     } else {
         (String::new(), shape)
@@ -97,7 +118,7 @@ fn build_mask_svg(mask: &ClipMask, w: u32, h: u32) -> String {
 /// Bake the mask to a GRAY-on-PNG file at `out_path` (white inside the shape, black
 /// outside, feathered). Errors if the SVG fails to parse or the file cannot be
 /// written. `invert` is NOT applied here (the renderer negates the mask filter
-/// instead, so one baked alpha serves both inside/outside scoping).
+/// instead). Inverted masks use the symmetric feather before that negation.
 pub fn bake_mask_png(mask: &ClipMask, w: u32, h: u32, out_path: &Path) -> Result<(), CutError> {
     let svg = build_mask_svg(mask, w, h);
     let opt = usvg::Options::default();
@@ -352,6 +373,61 @@ mod tests {
             at(2, 2) < 50,
             "corner is outside the rect (black): {}",
             at(2, 2)
+        );
+    }
+
+    #[test]
+    fn black_mask_feather_preserves_export_alpha() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("alpha.png");
+        let bake = |m: &ClipMask| {
+            bake_mask_png(m, 640, 360, &out).unwrap();
+            tiny_skia::Pixmap::decode_png(&std::fs::read(&out).unwrap()).unwrap()
+        };
+        // A 32 x 14.4 px radius ellipse with a 32.4 px feather. The renderer
+        // converts PNG gray to alpha, so inspect the color channel, not PNG A.
+        let mut m = mask(MaskShape::Ellipse, vec![[0.5, 0.5], [0.05, 0.04]], 0.09);
+        m.effect = MaskEffect::Black;
+        // A trusted 0.6.206 PNG for the same ellipse would leak its center.
+        assert_ne!(m.cache_tag(640, 360), "mask_4a4cdebd86b5a51b");
+        m.regions.push(cut_core::types::MaskRegion {
+            shape: MaskShape::Polygon,
+            points: vec![[0.1, 0.4], [0.2, 0.4], [0.15, 0.6]],
+            track: None,
+        });
+        let image = bake(&m);
+        let alpha = |x, y| image.pixel(x, y).unwrap().red();
+        assert_eq!(alpha(320, 180), 255);
+        assert_eq!(alpha(344, 180), 255);
+        assert_eq!(alpha(96, 180), 255, "additional polygon");
+        assert!(
+            (1..255).contains(&alpha(348, 192)),
+            "outside ellipse, inside bounding box"
+        );
+        assert!(alpha(360, 180) > alpha(392, 180));
+        assert_eq!(alpha(550, 180), 0);
+
+        m.invert = true;
+        let symmetric = bake(&m);
+        assert!((1..255).contains(&symmetric.pixel(320, 180).unwrap().red()));
+        m.invert = false;
+        for effect in [MaskEffect::Blur, MaskEffect::Pixelate] {
+            m.effect = effect;
+            assert!(
+                bake(&m).data() == symmetric.data(),
+                "{effect:?} feather changed"
+            );
+        }
+        let window = cut_core::WindowShape {
+            shape: m.shape,
+            points: m.points.clone(),
+            feather: m.feather,
+            invert: false,
+        };
+        m.regions.clear();
+        assert!(
+            bake(&window.to_mask()).data() == bake(&m).data(),
+            "grading window feather changed"
         );
     }
 

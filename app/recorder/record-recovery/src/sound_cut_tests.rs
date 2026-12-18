@@ -34,6 +34,24 @@ fn make_pcm16_wav(channels: u16, sample_rate: u32, frames: &[Vec<i16>]) -> Vec<u
     out
 }
 
+#[test]
+fn wav_signal_detected_checks_pcm_including_a_late_signal_and_rejects_bad_data() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("system.wav");
+    let mut wav = make_pcm16_wav(2, 48_000, &[vec![0, -1]]);
+    let len = 44 + 5 * 1024 * 1024;
+    wav.resize(len, 0);
+    wav[4..8].copy_from_slice(&((len - 8) as u32).to_le_bytes());
+    wav[40..44].copy_from_slice(&((len - 44) as u32).to_le_bytes());
+    fs::write(&path, &wav).unwrap();
+    assert!(!crate::wav_signal_detected(&path, 33).unwrap());
+    wav[len - 2..].copy_from_slice(&i16::MIN.to_le_bytes());
+    fs::write(&path, &wav).unwrap();
+    assert!(crate::wav_signal_detected(&path, 33).unwrap());
+    fs::write(&path, &wav[..100]).unwrap();
+    assert!(crate::wav_signal_detected(&path, 33).is_err());
+}
+
 fn read_pcm16_frames(bytes: &[u8]) -> (u16, u32, Vec<Vec<i16>>) {
     assert!(bytes.len() >= 44);
     assert_eq!(&bytes[0..4], b"RIFF");

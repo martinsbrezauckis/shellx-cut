@@ -34,6 +34,7 @@ test('the delivery notice belongs to one open project session', { timeout: 120_0
   for (const [scenario, opens] of [
     ['switch away and back', ['b', 'a']],
     ['reopen the current project', ['a']],
+    ['dismiss one clean save and keep warnings, recovery and errors', []],
   ]) {
     await t.test(scenario, async () => {
       const page = await browser.newPage({ viewport: { width: 1440, height: 980 } })
@@ -43,6 +44,7 @@ test('the delivery notice belongs to one open project session', { timeout: 120_0
       let current = projects[0]
       let openCount = 0
       let take = 0
+      let stopOutcome = 'saved'
       const projectState = () => ({
         schema: 'shellx-cut/project/1', name: current.name,
         project_identity: {
@@ -82,7 +84,13 @@ test('the delivery notice belongs to one open project session', { timeout: 120_0
         if (verb === 'screen_record.doctor') result = recordingDoctor
         if (verb === 'screen_record.start') result = { capture_id: `take-${++take}` }
         if (verb === 'screen_record.status') result = { capture_id: `take-${take}`, ready: true, terminal: false, since_first_screen_frame_ms: 0 }
-        if (verb === 'screen_record.stop') result = { capture_id: `take-${take}`, raw_path: '/fixture/raw.mp4', source: '/fixture/source.mp4', plan: '/fixture/plan.json' }
+        if (verb === 'screen_record.stop') {
+          if (stopOutcome === 'retry') return route.fulfill({ json: { ok: false, error: { code: 'busy', message: 'Try again.' } } })
+          result = { capture_id: `take-${take}`, raw_path: '/fixture/raw.mp4', source: '/fixture/source.mp4', plan: '/fixture/plan.json' }
+          if (stopOutcome === 'warning') result.notes = ['Check the sound.']
+          if (stopOutcome === 'input') result.input_hook = { state: 'unavailable', backend: 'rdevin_x11', reason: 'startup_failed', capture_keys: false }
+          if (stopOutcome === 'error') result.raw_path = null
+        }
         if (verb === 'screen_record.studio_event') result = { last_event: route.request().postDataJSON().event }
         if (verb === 'screen_record.polish') result = { placed: true, clip_id: `clip-${take}` }
         if (verb === 'screen_record.pending') result = { recordings: [] }
@@ -105,6 +113,9 @@ test('the delivery notice belongs to one open project session', { timeout: 120_0
             throw new Error(await page.locator('[data-cut-panel="record"]').innerText(), { cause: error })
           })
           await banner.getByText(bannerText, { exact: true }).waitFor()
+          assert.equal(await banner.getAttribute('role'), 'status')
+          assert.equal(await banner.getAttribute('data-ds-notice'), 'success')
+          assert.match(await banner.getAttribute('class'), /ds-notice--banner/)
         }
         const open = async id => {
           await page.getByRole('tab', { name: 'Projects', exact: true }).click()
@@ -114,12 +125,49 @@ test('the delivery notice belongs to one open project session', { timeout: 120_0
         }
         await open('a')
         await record()
+        const dismiss = page.locator('[data-cut-action="record-session-dismiss"]')
+        if (!opens.length) {
+          await dismiss.press('Enter')
+          await banner.waitFor({ state: 'detached' })
+          assert.equal(await app.getAttribute('data-cut-recording-banner'), null)
+          // Record still owns its result, and returning to Edit keeps this confirmation hidden.
+          await page.locator('[data-cut-mode="record"]').click()
+          await page.locator('[data-cut-action="record-open-edit"]').click()
+          await app.locator('[data-cut-panel="preview"]').waitFor()
+          assert.equal(await banner.count(), 0)
+        }
         for (const id of opens) {
           await open(id)
           assert.equal(await banner.count(), 0, `stale delivery notice after opening project ${id}`)
         }
         assert.equal(openCount, opens.length + 1)
         await record(true)
+        await dismiss.waitFor()
+        if (!opens.length) {
+          await dismiss.click()
+          await page.clock.install()
+          for (const outcome of ['warning', 'input', 'error']) {
+            // Separate F9 presses beyond the recording toggle's 400 ms deduplication window.
+            await page.clock.fastForward(500)
+            await page.keyboard.press('F9')
+            await page.locator('[data-cut-recording-session="recording"]').waitFor()
+            assert.equal(await page.locator('[data-cut-recording-session="recording"]').getAttribute('data-ds-notice'), 'live')
+            assert.equal(await dismiss.count(), 0)
+            const stop = page.locator('[data-cut-action="record-session-stop"]')
+            stopOutcome = 'retry'
+            await stop.click()
+            await page.locator('[data-cut-recording-session="recovery"]').waitFor()
+            assert.equal(await page.locator('[data-cut-recording-session="recovery"]').getAttribute('data-ds-notice'), 'warning')
+            assert.equal(await dismiss.count(), 0)
+            stopOutcome = outcome
+            await stop.click()
+            if (outcome === 'warning') await banner.getByText(/Check the sound/).waitFor()
+            else if (outcome === 'input') await banner.locator('[data-cut-rec-input-hook-warning]').waitFor()
+            else await page.locator('[data-cut-recording-session="error"][data-ds-notice="error"]').waitFor()
+            if (outcome !== 'error') assert.equal(await banner.getAttribute('data-ds-notice'), 'warning')
+            assert.equal(await dismiss.count(), 0)
+          }
+        }
         assert.deepEqual(errors, [])
       } finally {
         await page.close()

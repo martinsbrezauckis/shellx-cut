@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb } from '../../lib/client'
 import { withAuthorizedOutputPath } from '../../lib/exportDestination'
 import { RECORDING_EXPORT_FAILURE_NOTICE } from './recordingUiModel'
+import { useRecordingJobPolling, type RecordingJobStatus } from './useRecordingJobPolling'
 
 export interface FinishedRecording { source: string; plan: string }
 export interface RecordingExportJob {
@@ -49,8 +50,6 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
   const admittedRef = useRef<RecordingExportJob | null>(null)
   const pendingRef = useRef(false)
   const cancelRef = useRef(false)
-  const statusInFlightRef = useRef<Promise<unknown> | null>(null)
-  const wakeRef = useRef<(() => void) | null>(null)
   const liveRef = useRef(true)
   const ownerRef = useRef<DeliveryOwner>({ ownerKey, projectKey })
   if (ownerRef.current.ownerKey !== ownerKey || ownerRef.current.projectKey !== projectKey) {
@@ -71,82 +70,32 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
       && job.projectKey === currentOwner.projectKey) setNotice({ owner: currentOwner, text })
   }, [])
 
-  useEffect(() => {
-    if (!job || job.projectKey !== projectKey) return
-    let stale = false
-    let timer: number | null = null
-    let inFlight = false
-    let wakeRequested = false
-    let failures = 0
-    const current = () => !stale && liveRef.current && admittedRef.current === job
-      && job.projectKey === ownerRef.current.projectKey
-    const unknown = () => {
-      failures += 1
+  const isCurrent = useCallback((job: RecordingExportJob) => liveRef.current && admittedRef.current === job
+      && job.projectKey === ownerRef.current.projectKey, [])
+  const onStatus = useCallback((job: RecordingExportJob, status: RecordingJobStatus) => {
+    if (status === 'mismatch') return
+    if (status === 'unknown') {
       showJobNote(job, 'Export status unknown; checking again…')
+      return
     }
-    const poll = async () => {
-      if (!current() || inFlight) return
-      const prior = statusInFlightRef.current
-      if (prior) {
-        try { await prior } catch { /* the prior effect reports its own failure */ }
-        if (!current() || inFlight) return
-      }
-      inFlight = true
-      let request: ReturnType<typeof callVerb<'jobs.status'>> | null = null
-      try {
-        request = callVerb('jobs.status', { job_id: job.id, expected_origin_path_sha256: job.projectKey })
-        statusInFlightRef.current = request
-        const response = await request
-        if (!current()) return
-        const status = response.result
-        if (!response.ok || !status) unknown()
-        else if (status.job_id !== job.id || status.kind !== 'screen_record_export'
-          || !['queued', 'running', 'done', 'failed'].includes(status.state)) failures += 1
-        else {
-          failures = 0
-          if (status.state === 'done' || status.state === 'failed') {
-            if (status.state === 'done') {
-              const result = status.result as { elapsed_ms?: number } | undefined
-              const duration = typeof result?.elapsed_ms === 'number' ? ` (${(result.elapsed_ms / 1000).toFixed(1)}s)` : ''
-              showJobNote(job, `Saved ${job.format.toUpperCase()}.${duration}`)
-            } else if (status.outcome === 'cancelled' || status.error?.code === 'job_cancelled' || status.error?.code === 'render_cancelled') {
-              showJobNote(job, `Export canceled after ${elapsed(job.startedAt)}.`)
-            } else showJobNote(job, RECORDING_EXPORT_FAILURE_NOTICE)
-            admittedRef.current = null
-            setJob(null)
-            return
-          }
-          const verb = status.state === 'queued' ? 'Queued' : 'Rendering'
-          const phase = typeof status.message === 'string' && status.message.trim()
-            ? status.message.trim() : `${verb} ${job.format.toUpperCase()}…`
-          showJobNote(job, `${phase} · ${elapsed(job.startedAt)}`)
-        }
-      } catch {
-        if (current()) unknown()
-      } finally {
-        if (statusInFlightRef.current === request) statusInFlightRef.current = null
-        inFlight = false
-        if (current()) {
-          const delay = wakeRequested ? 0 : failures ? Math.min(3_000, 500 * 2 ** failures) : 500
-          wakeRequested = false
-          timer = window.setTimeout(() => { void poll() }, delay)
-        }
-      }
+    if (status.state === 'done' || status.state === 'failed') {
+      if (status.state === 'done') {
+        const result = status.result as { elapsed_ms?: number } | undefined
+        const duration = typeof result?.elapsed_ms === 'number' ? ` (${(result.elapsed_ms / 1000).toFixed(1)}s)` : ''
+        showJobNote(job, `Saved ${job.format.toUpperCase()}.${duration}`)
+      } else if (status.outcome === 'cancelled' || status.error?.code === 'job_cancelled' || status.error?.code === 'render_cancelled') {
+        showJobNote(job, `Export canceled after ${elapsed(job.startedAt)}.`)
+      } else showJobNote(job, RECORDING_EXPORT_FAILURE_NOTICE)
+      admittedRef.current = null
+      setJob(null)
+      return
     }
-    wakeRef.current = () => {
-      if (!current()) return
-      if (inFlight) { wakeRequested = true; return }
-      if (timer !== null) window.clearTimeout(timer)
-      timer = null
-      void poll()
-    }
-    void poll()
-    return () => {
-      stale = true
-      if (timer !== null) window.clearTimeout(timer)
-      wakeRef.current = null
-    }
-  }, [job, projectKey, showJobNote])
+    const verb = status.state === 'queued' ? 'Queued' : 'Rendering'
+    const phase = typeof status.message === 'string' && status.message.trim()
+      ? status.message.trim() : `${verb} ${job.format.toUpperCase()}…`
+    showJobNote(job, `${phase} · ${elapsed(job.startedAt)}`)
+  }, [showJobNote])
+  const wakeRef = useRecordingJobPolling({ job, projectKey, kind: 'screen_record_export', isCurrent, onStatus })
 
   const exportClip = useCallback(async () => {
     if (!capture || !ownerKey || !projectKey || pendingRef.current || admittedRef.current) return

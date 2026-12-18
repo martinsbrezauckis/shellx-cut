@@ -9,8 +9,7 @@ fn actor() -> Actor {
     }
 }
 
-#[tokio::test]
-async fn timeline_fix_count_uses_real_dispatch_operations() {
+async fn timeline_fixture() -> (tempfile::TempDir, AppState, String) {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::new();
     let created = dispatch(
@@ -36,7 +35,14 @@ async fn timeline_fix_count_uses_real_dispatch_operations() {
     assert!(inserted.ok, "edit.insert: {:?}", inserted.error);
     let clip = inserted.result.as_ref().unwrap()["clip_id"]
         .as_str()
-        .unwrap();
+        .unwrap()
+        .to_owned();
+    (dir, state, clip)
+}
+
+#[tokio::test]
+async fn timeline_fix_count_uses_real_dispatch_operations() {
+    let (_dir, state, clip) = timeline_fixture().await;
 
     // Without a transcript trim_edges is refused with the reason (it is no
     // longer an ok that reads like "no dead air"), and is not a fix either.
@@ -161,4 +167,105 @@ fn autopilot_summary_requires_passing_checks_and_distinguishes_not_measured() {
         ..base
     })
     .contains("not measured"));
+}
+
+#[tokio::test]
+async fn autopilot_trim_edges_requires_a_real_cut_and_restores_both_edges() {
+    let (dir, state, _) = timeline_fixture().await;
+    let failed = |name: &str| {
+        cut_core::fix_action(&cut_core::CheckResult {
+            name: name.into(),
+            pass: false,
+            details: json!({}),
+            evidence: json!({}),
+        })
+        .unwrap()
+    };
+    let mut actions = [failed("lufs"), failed("silence_at_edges")];
+    assert!(
+        !actions[1].auto_fixable,
+        "a measurement alone is insufficient"
+    );
+    plan_autopilot_edge_trim(&state, &mut actions).await;
+    assert!(actions[0].auto_fixable);
+    assert_eq!(actions[0].fix_args["normalize_loudness"], -16);
+    assert!(!actions[1].auto_fixable);
+    assert!(actions[1].rationale.contains("transcript"));
+
+    let receipts = dir.path().join("autopilot-noop.cutproj/receipts");
+    std::fs::create_dir_all(&receipts).unwrap();
+    let path = receipts.join("a1.words.json");
+    update_asset(&state, "a1", |a| {
+        a.transcript = Some("receipts/a1.words.json".into())
+    })
+    .await
+    .unwrap();
+    // A malformed or empty transcript, speech outside the clip, and less
+    // than 250 ms left after padding must all stay manual.
+    let word =
+        |start: u64, end: u64| json!([{"idx":0,"word":"hello","start_ms":start,"end_ms":end}]);
+    for (words, can_trim) in [
+        (Value::Null, false),
+        (json!([]), false),
+        (word(5500, 6200), false),
+        (word(449, 4551), false),
+        (word(450, 4551), true),
+        (word(1000, 4000), true),
+    ] {
+        std::fs::write(
+            &path,
+            json!({"asset":"a1","model":"test","words":words}).to_string(),
+        )
+        .unwrap();
+        plan_autopilot_edge_trim(&state, &mut actions).await;
+        assert_eq!(actions[1].auto_fixable, can_trim, "{words}");
+        if !actions[1].auto_fixable {
+            assert!(actions[1].rationale.contains("manually"));
+        }
+    }
+
+    let before = dispatch(&state, "project.state", json!({}), actor())
+        .await
+        .result
+        .unwrap();
+    let cp = dispatch(
+        &state,
+        "project.checkpoint",
+        json!({"name":"autopilot-start"}),
+        actor(),
+    )
+    .await
+    .result
+    .unwrap();
+    let trimmed = dispatch(
+        &state,
+        &actions[1].fix_verb,
+        actions[1].fix_args.clone(),
+        actor(),
+    )
+    .await;
+    assert!(
+        autopilot_timeline_fix_applied(&trimmed),
+        "{:?}",
+        trimmed.error
+    );
+    assert_eq!(trimmed.op_ids.unwrap().len(), 2);
+    let result = trimmed.result.unwrap();
+    assert_eq!(result["leading_trimmed_ms"], 800);
+    assert_eq!(result["trailing_trimmed_ms"], 800);
+    plan_autopilot_edge_trim(&state, &mut actions).await;
+    assert!(!actions[1].auto_fixable, "already trimmed");
+    let reverted = dispatch(
+        &state,
+        "project.revert",
+        json!({"to": cp["checkpoint"]["id"]}),
+        actor(),
+    )
+    .await;
+    assert!(reverted.ok, "{:?}", reverted.error);
+    let restored = dispatch(&state, "project.state", json!({}), actor())
+        .await
+        .result
+        .unwrap();
+    assert_eq!(restored["tracks"], before["tracks"]);
 }

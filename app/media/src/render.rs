@@ -76,6 +76,8 @@ mod draft_preview;
 pub use audio_mix::{audio_mix_status, AudioMixState, AudioMixStatus};
 mod frame_budget;
 mod frame_window;
+mod freeze;
+use freeze::freeze_chain;
 mod gpu_chain;
 mod gpu_choice;
 mod gpu_vram;
@@ -95,7 +97,6 @@ pub use gpu_choice::{gpu_render_refusal, gpu_render_requested};
 pub use keyframe_cmd::{MAX_AUDIO_CMD_TIMESTAMPS, MAX_RENDER_CMD_BYTES};
 pub use keyframe_limit::{check_audio_command_budget, check_command_budget};
 pub use reverse_memory::{reverse_part_bytes, reverse_refusal};
-mod segment_trust;
 mod source_facts;
 pub use source_facts::{measured_for_reverse, measured_reverse_part_bytes};
 pub mod hdr;
@@ -114,6 +115,7 @@ use graph_inputs::bake_mask_png_atomic;
 use graph_inputs::{
     collect_graph_inputs, mask_alpha_path, mask_input_key, matte_alpha_path, matte_input_key,
     preview_geometry, segment_video_track_visible, window_alpha_path, window_input_key, GraphInput,
+    RenderGeometry,
 };
 pub use options::{
     apply_bitrate, format_codec_args, format_codec_args_for_color, parse_bitrate_kbps,
@@ -756,8 +758,7 @@ pub fn prepare_stabilization(
 /// at the PROJECT geometry so the overlay conform is a 1:1 no-op and the alpha
 /// survives `format=yuva420p` — the existing overlay pipeline then composites it
 /// like any video clip, so motion titles need ZERO renderer changes. Frames
-/// come from the pure resvg `title::render_frame`; we stream them as raw RGBA
-/// through one temp file into ffmpeg (one input, no PNG round-trip).
+/// stream as raw RGBA directly from the prepared title to ffmpeg stdin.
 pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Result<(), CutError> {
     encode_title_overlay_with_limits(spec, out, &crate::title::TitleLimits::STRICT)
 }
@@ -767,7 +768,6 @@ pub fn encode_title_overlay_with_limits(
     out: &Path,
     limits: &crate::title::TitleLimits,
 ) -> Result<(), CutError> {
-    use std::io::Write as _;
     let parent = out.parent().ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
@@ -783,11 +783,7 @@ pub fn encode_title_overlay_with_limits(
     let prepared = crate::title::PreparedTitle::new_with_limits(spec, limits)
         .map_err(crate::title::title_error_to_cut_error)?;
     let n = crate::title::frame_count(spec);
-    // Backstop against a pathological spec (the verb layer caps duration at 10 min,
-    // but ANY caller that builds a TitleSpec directly is bounded here too): each
-    // frame writes W·H·4 raw bytes to the temp file, so an unbounded frame count
-    // would fill the disk + never return. 100k frames is far past any real overlay
-    // (10 min @ 120 fps) and keeps the temp file finite.
+    // Keep direct callers bounded even when they bypass the verb's duration limit.
     const MAX_OVERLAY_FRAMES: u32 = 100_000;
     if n > MAX_OVERLAY_FRAMES {
         return Err(CutError::new(
@@ -799,53 +795,8 @@ pub fn encode_title_overlay_with_limits(
             "Shorten the title or lower the project frame rate, then try again.",
         ));
     }
-    let raw = tempfile::Builder::new()
-        .suffix(".rgba")
-        .tempfile()
-        .map_err(|e| {
-            CutError::new(
-                error_codes::IO,
-                "A temporary title file could not be created",
-                e.to_string(),
-            )
-            .with_outside_cause()
-            .with_suggested_action(
-                "Check access and free space in the temporary folder, then try again.",
-            )
-        })?;
-    {
-        let mut w = std::io::BufWriter::new(raw.as_file());
-        for i in 0..n {
-            let frame = prepared
-                .render_frame(i)
-                .map_err(crate::title::title_error_to_cut_error)?;
-            w.write_all(&frame).map_err(|e| {
-                CutError::new(
-                    error_codes::IO,
-                    "A title frame could not be saved",
-                    e.to_string(),
-                )
-                .with_outside_cause()
-                .with_suggested_action(
-                    "Check access and free space in the temporary folder, then try again.",
-                )
-            })?;
-        }
-        w.flush().map_err(|e| {
-            CutError::new(
-                error_codes::IO,
-                "The title could not be saved",
-                e.to_string(),
-            )
-            .with_outside_cause()
-            .with_suggested_action(
-                "Check access and free space in the temporary folder, then try again.",
-            )
-        })?;
-    }
     let size = format!("{}x{}", spec.width, spec.height);
     let fps = spec.fps.to_string();
-    let inpath = raw.path().to_string_lossy().into_owned();
     let outpath = out.to_string_lossy().into_owned();
     let args = vec![
         "-f".to_string(),
@@ -857,13 +808,17 @@ pub fn encode_title_overlay_with_limits(
         "-r".into(),
         fps,
         "-i".into(),
-        inpath,
+        "pipe:0".into(),
         "-c:v".into(),
         "qtrle".into(),
         outpath,
     ];
-    crate::ffmpeg::run_ffmpeg_atomic_output(&args, out)?;
-    Ok(())
+    let frames = (0..n).map(|i| {
+        prepared
+            .render_frame(i)
+            .map_err(crate::title::title_error_to_cut_error)
+    });
+    crate::ffmpeg::run_ffmpeg_frames_atomic_output(&args, out, frames)
 }
 
 /// Format a speed/tempo factor cleanly for filter syntax: integers without a
@@ -889,46 +844,6 @@ fn video_setpts(speed: f64) -> String {
         "setpts=PTS-STARTPTS".into()
     } else {
         format!("setpts=(PTS-STARTPTS)/{}", fnum(speed))
-    }
-}
-
-/// The trim/setpts/tpad pieces for ONE video segment, accounting for edit.freeze.
-/// Returns `(trim_start_s, trim_end_s, setpts, tpad_suffix)`:
-/// - FROZEN clip → a single source frame at Tf (offset `at_ms` into
-///   [src_in,src_out), clamped to the last frame) + `tpad=stop_mode=clone` cloning
-///   it to the slot's frame count, with a PLAIN setpts (a held frame has no speed).
-/// - normal clip → `(secs(src_in), secs(src_out), video_setpts(speed), "")`.
-/// The caller emits `trim=start={s}:end={e},{setpts}{tpad}...`, so freeze stays a
-/// pure source-space splice (crop/conform/grade/effects follow as usual).
-fn freeze_chain(
-    freeze: Option<&cut_core::ClipFreeze>,
-    speed: f64,
-    src_in: u64,
-    src_out: u64,
-    seg_dur: u64,
-    fps: f64,
-) -> (String, String, String, String) {
-    match freeze {
-        Some(fz) => {
-            let one = 1.0 / fps; // one frame, seconds
-            let lo = src_in as f64 / 1000.0;
-            let hi = (src_out as f64 / 1000.0 - one).max(lo);
-            let tf = (lo + fz.at_ms as f64 / 1000.0).clamp(lo, hi);
-            // Frame count of the slot (the held frame fills the existing duration).
-            let nf = ((seg_dur as f64 / 1000.0) * fps).round().max(1.0) as i64;
-            (
-                format!("{tf:.3}"),
-                format!("{:.3}", tf + one),
-                "setpts=PTS-STARTPTS".to_string(),
-                format!(",tpad=stop_mode=clone:stop={}", nf - 1),
-            )
-        }
-        None => (
-            secs(src_in),
-            secs(src_out),
-            video_setpts(speed),
-            String::new(),
-        ),
     }
 }
 
@@ -1453,6 +1368,12 @@ fn build_graph(
     opts: RenderOptions,
     preview_height: Option<u32>,
 ) -> Result<Graph, CutError> {
+    let mut geometry = RenderGeometry::resolve(project, edl, &opts);
+    if let Some(ph) = preview_height {
+        let (w, h) = geometry.output;
+        geometry.output = preview_geometry(w, h, ph);
+        geometry.picture = geometry.output;
+    }
     build_graph_with_hdr(
         project,
         edl,
@@ -1461,7 +1382,8 @@ fn build_graph(
         with_audio,
         with_video,
         opts,
-        preview_height,
+        geometry,
+        preview_height.is_some(),
         None,
     )
 }
@@ -1475,35 +1397,21 @@ fn build_graph_with_hdr(
     with_audio: bool,
     with_video: bool,
     opts: RenderOptions,
-    preview_height: Option<u32>,
+    geometry: RenderGeometry,
+    use_proxy: bool,
     hdr_target_override: Option<source_color::Hdr>,
 ) -> Result<Graph, CutError> {
     let gc = hdr::GraphColor::resolve_with(project, edl, opts.color, hdr_target_override);
     keyframe_limit::check_command_budget_for(project, edl, with_video, with_audio, false)?;
     let mut cmd_files: Vec<tempfile::TempPath> = Vec::new();
     let s = &project.settings;
-    // Output geometry: project settings by default, or the largest source
-    // (match_source). fps/audio_rate always come from project settings. The
-    // Fit mode selects the conform stage (contain pad vs cover crop).
-    // Preview frames use reduced geometry and proxies. Keep this out of
-    // RenderOptions so export replay determinism and full geometry stay unchanged.
-    let (w, h) = opts.output_geometry(project, edl);
-    let (w, h) = match preview_height {
-        Some(ph) => preview_geometry(w, h, ph),
-        None => (w, h),
-    };
+    // Transforms, masks, overlays, and captions all use the same picture.
+    let (w, h) = geometry.picture;
     let (fps, rate) = (fps_str(s.fps), s.audio_rate);
 
     // --- inputs: one -i per distinct asset used by any media segment -------
-    let (inputs, input_idx) = collect_graph_inputs(
-        project,
-        edl,
-        project_dir,
-        preview_height.is_some(),
-        with_video,
-        w,
-        h,
-    )?;
+    let (inputs, input_idx) =
+        collect_graph_inputs(project, edl, project_dir, use_proxy, with_video, w, h)?;
 
     let mut f = String::new();
     // Mark where the VIDEO chains begin so an audio-only build (export.audio,
@@ -1560,9 +1468,10 @@ fn build_graph_with_hdr(
                         // removed before they reach the rendered frame.
                         let vcrop = crop_filter(seg.crop.as_ref());
                         let asset_meta = project.assets.get(asset);
+                        let proxy_color = inputs[input_idx[asset.as_str()]].proxy_color.as_ref();
                         // Raw probe dimensions cannot elide scaling of a selected proxy.
                         let conform = asset_meta
-                            .filter(|_| !inputs[input_idx[asset.as_str()]].proxy)
+                            .filter(|_| proxy_color.is_none())
                             .map(|a| conform_filter_for_asset(a, seg.crop.as_ref(), w, h, opts.fit))
                             .unwrap_or_else(|| conform_filter(w, h, opts.fit));
                         let vfps = asset_meta
@@ -1574,7 +1483,7 @@ fn build_graph_with_hdr(
                         // Speed retime (edit.speed): the setpts reset divides by the clip's speed so the trimmed source span plays in its
                         // (shorter/longer) timeline slot. Identity at 1.0.
                         // Freeze (edit.freeze) rewrites the trim into a single held
-                        // frame + tpad clone (and forces a plain setpts); a normal clip
+                        // frame + tpad clone (ignoring speed); a normal clip
                         // gets the speed setpts and the full trim. Source-space splice.
                         let (trim_in, trim_out, vsetpts, vfreeze) = freeze_chain(
                             seg.freeze.as_ref(),
@@ -1584,7 +1493,7 @@ fn build_graph_with_hdr(
                             seg_dur,
                             s.fps,
                         );
-                        // Row 194: a window part keeps the whole clip's frames.
+                        // A window part keeps the whole clip's frames.
                         let (trim_in, trim_out, vsetpts, vfps) = window_part::apply(
                             project,
                             seg,
@@ -1626,22 +1535,20 @@ fn build_graph_with_hdr(
                         });
                         // Color grade (edit.grade): per-pixel, AFTER conform.
                         let vgrade = grade_stack_filter(seg.grade.as_ref(), &seg.grade_stack);
-                        // Color management (project.color + edit.color_space): convert the
-                        // clip INPUT → WORKING → OUTPUT space as the FINAL per-clip pixel
-                        // stage. "" when default (rec709 all round, no input tag) → the
-                        // chain is byte-identical to a pre-color-management render.
-                        // An HDR source is tone-mapped to SDR BT.709 first (source_color).
-                        // PREP: an HDR or BT.601 source becomes BT.709 right after the
-                        // conform, before animation/grade/effects (source_prep).
+                        // PREP converts HDR or BT.601 to BT.709 before animation,
+                        // grade and effects, unless the proxy already did so.
+                        // The final input → working → output hops still use the
+                        // clip's original color policy (identity by default).
                         let sdr_fb = gc.keep_hdr() && !hdr::clip_sdr_only_features(seg).is_empty();
                         let vprep = source_prep::clip_source_prep_for(
-                            project.assets.get(asset),
+                            asset_meta,
+                            proxy_color,
                             seg.input_color_space.as_ref(),
                             gc.hdr,
                             sdr_fb,
                         );
                         let vcolor = source_color::clip_color_chain_for(
-                            project.assets.get(asset),
+                            asset_meta,
                             seg.input_color_space.as_ref(),
                             &s.color,
                             gc.hdr,
@@ -1936,7 +1843,7 @@ fn build_graph_with_hdr(
             }
         }
     }
-    // Row 194: each base stream carries exactly its slot's frames (frame_budget).
+    // Each base stream carries exactly its slot's frames (frame_budget).
     if let Some(plan) = video_tracks.first() {
         let spans = frame_budget::base_spans(project, edl, plan.id, plan.visible, s.fps);
         frame_budget::lock_base(&mut f, &mut vsegs, &spans, s.fps);
@@ -2032,15 +1939,15 @@ fn build_graph_with_hdr(
                 h,
                 keyframe_window::offset(seg, s.fps),
             )?;
-            let radius = keyframe_window::points(seg, cut_core::KfParam::CornerRadius, s.fps);
             let shape_filter = overlay_shape::mask_filter_for(
                 &t,
                 ow,
                 &format!("sh{ti}_{}", olabels.len()),
                 gc.keep_hdr(),
-                radius
+                &fps,
+                keyframe_window::points(seg, cut_core::KfParam::CornerRadius, s.fps)
                     .as_ref()
-                    .map(|(points, interp)| (points.as_slice(), *interp, fps.as_str())),
+                    .map(|(points, interp)| (points.as_slice(), *interp)),
             );
             let vopac = keyframe_window::opacity_cmd(
                 seg,
@@ -2074,15 +1981,14 @@ fn build_graph_with_hdr(
             // (crop → conform → transform). An overlay clip can be both
             // cropped (remove its own bands) and PiP-placed.
             let vcrop = crop_filter(seg.crop.as_ref());
-            // Rectangles follow source aspect, independently of canvas fit.
             let asset_meta = project.assets.get(asset);
-            let conform = if t.shape.is_rect() {
-                format!("scale={ow}:{oh},setsar=1")
-            } else {
-                format!(
-                    "scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh},setsar=1"
-                )
-            };
+            let options = sdr_color::overlay_scale_options(
+                asset_meta,
+                seg.input_color_space,
+                &s.color,
+                gc.keep_hdr(),
+            );
+            let conform = overlay_shape::conform_filter(&t, ow, oh, options);
             // Speed/freeze (edit.speed/edit.freeze) apply to overlays too.
             let (trim_in, trim_out, vsetpts, vfreeze) = freeze_chain(
                 seg.freeze.as_ref(),
@@ -2130,6 +2036,7 @@ fn build_graph_with_hdr(
             let sdr_fb_ov = gc.keep_hdr() && !hdr::clip_sdr_only_features(seg).is_empty();
             let vprep = source_prep::clip_source_prep_for(
                 asset_meta,
+                inputs[input_idx[asset.as_str()]].proxy_color.as_ref(),
                 seg.input_color_space.as_ref(),
                 gc.hdr,
                 sdr_fb_ov,
@@ -2175,9 +2082,8 @@ fn build_graph_with_hdr(
             // (RVM) instead of the clip's own opaque alpha. `remove` preserves the
             // established lower-track reveal. `replace` composites that subject over
             // a declared color/asset plate before it becomes this overlay stream.
-            // The matte is a PARALLEL gray input trimmed/conformed IDENTICALLY to
-            // the clip (so it stays frame-aligned); the alpha skips color stages but
-            // keeps every GEOMETRY stage. Software path only (GPU excludes matte).
+            // Trim the gray matte in sync with the clip and apply the same geometry.
+            // Only the foreground gets color conversion. The GPU path excludes mattes.
             let matte_alpha_idx = seg
                 .matte
                 .as_ref()
@@ -2197,6 +2103,7 @@ fn build_graph_with_hdr(
             if let (Some(am), Some(background)) = (matte_alpha_idx, matte_replace) {
                 let fgpre = format!("ofp{ti}_{}", olabels.len());
                 let amatte = format!("oam{ti}_{}", olabels.len());
+                let gray_conform = overlay_shape::conform_filter(&t, ow, oh, "");
                 let subject = format!("osub{ti}_{}", olabels.len());
                 let bg = format!("obg{ti}_{}", olabels.len());
                 let replacement = format!("orepl{ti}_{}", olabels.len());
@@ -2205,7 +2112,7 @@ fn build_graph_with_hdr(
                     "[{idx}:v]trim=start={trim_in}:end={trim_out},{vsetpts}{vstab}{vreverse}{vfreeze}{vcrop},\
                      {conform}{vprep}{vanim}{vgrade}{veffects}{vcolor},{vfps},format={afmt}[{fgpre}];\n\
                      [{am}:v]trim=start={trim_in}:end={trim_out},{vsetpts}{vstab}{vreverse}{vfreeze}{vcrop},\
-                     {conform}{vanim},{vfps},format=gray[{amatte}];",
+                     {gray_conform}{vanim},{vfps},format=gray[{amatte}];",
                     idx = input_idx[asset.as_str()],
                     afmt = gc.alpha,
                 )
@@ -2270,6 +2177,7 @@ fn build_graph_with_hdr(
             } else if let Some(am) = matte_alpha_idx {
                 let fgpre = format!("ofp{ti}_{}", olabels.len());
                 let amatte = format!("oam{ti}_{}", olabels.len());
+                let gray_conform = overlay_shape::conform_filter(&t, ow, oh, "");
                 let alpha_merge_fmt = if gc.keep_hdr() {
                     ",format=yuva420p10le"
                 } else {
@@ -2282,7 +2190,7 @@ fn build_graph_with_hdr(
                     "[{idx}:v]trim=start={trim_in}:end={trim_out},{vsetpts}{vstab}{vreverse}{vfreeze}{vcrop},\
                      {conform}{vprep}{vanim}{vgrade}{veffects}{vcolor},{vfps},format={afmt}[{fgpre}];\n\
                      [{am}:v]trim=start={trim_in}:end={trim_out},{vsetpts}{vstab}{vreverse}{vfreeze}{vcrop},\
-                     {conform}{vanim},{vfps},format=gray[{amatte}];\n\
+                     {gray_conform}{vanim},{vfps},format=gray[{amatte}];\n\
                      [{fgpre}][{amatte}]alphamerge{alpha_merge_fmt}[omerge{ti}_{}];",
                     olabels.len(),
                     idx = input_idx[asset.as_str()],
@@ -2501,7 +2409,7 @@ fn build_graph_with_hdr(
 
     // --- captions: burn in via libass when any caption clip exists ---------
     let has_captions = edl.segments.iter().any(|s| s.caption_text.is_some());
-    let (video_out, ass_dir) = if with_captions && has_captions {
+    let (mut video_out, ass_dir) = if with_captions && has_captions {
         // Captions come from the EDL (which Edl::window has already rebased for
         // a windowed render), so segmented renders burn the right captions
         // in-pass. A full EDL reproduces the project's caption times verbatim →
@@ -2527,6 +2435,7 @@ fn build_graph_with_hdr(
     // empty above, so mask/window/matte alpha inputs are not baked just to be
     // discarded here.
     let (video_out, ass_dir) = if with_video {
+        geometry.pad(&mut f, &mut video_out);
         (video_out, ass_dir)
     } else {
         f.truncate(video_start);
@@ -2991,7 +2900,11 @@ fn gpu_gate_refusal(project: &Project, edl: &Edl, opts: &RenderOptions) -> Optio
     // CUDA filter in v1). Require a probed, aspect-matching geometry for every
     // BASE-track VIDEO media segment. (Overlays use the CPU conform = scale+pad,
     // which handles any source aspect, so they are NOT aspect-constrained.)
-    let (ow, oh) = opts.output_geometry(project, edl);
+    let geometry = RenderGeometry::resolve(project, edl, opts);
+    if geometry.picture != geometry.output {
+        return Some("the project picture needs padding to fit the output");
+    }
+    let (ow, oh) = geometry.output;
     if ow == 0 || oh == 0 {
         return Some("the output size is unknown");
     }
@@ -3124,7 +3037,7 @@ fn build_graph_gpu(
                         // NVDEC frames -> trim -> retime -> scale_cuda to exact WxH ->
                         // the project rate. The rate filters only move timestamps or
                         // clone frames, so they run on CUDA hwframes. Same timing as
-                        // the software base chain (row 194: gpu_chain).
+                        // the software base chain (see `gpu_chain`).
                         let t = gpu_chain::timing(project, seg, s.fps, src_in, src_out);
                         writeln!(
                             f,
@@ -3733,8 +3646,8 @@ fn plan_windows(edl: &Edl, target_ms: u64, fps: f64) -> Vec<(u64, u64)> {
 fn window_segment_key(
     project: &Project,
     wedl: &Edl,
-    gw: u32,
-    gh: u32,
+    geometry: RenderGeometry,
+    fit: Fit,
     fps: f64,
     preset: &RenderPreset,
     color: RenderColorMode,
@@ -3743,7 +3656,9 @@ fn window_segment_key(
     let mut h = Sha256::new();
     h.update(serde_json::to_vec(wedl).unwrap_or_default());
     clip_identity::update(&mut h, project, wedl);
-    h.update(format!("{gw}x{gh}@{fps}").as_bytes());
+    let (gw, gh) = geometry.output;
+    let (pw, ph) = geometry.picture;
+    h.update(format!("{gw}x{gh}@{fps}/{pw}x{ph}/{}", fit.as_str()).as_bytes());
     h.update(color.as_str().as_bytes());
     if let Some(t) = hdr_target {
         h.update(t.zscale_transfer().as_bytes());
@@ -3767,7 +3682,7 @@ fn window_segment_key(
 }
 
 /// Render ONE window's VIDEO (captions burned, overlays composited, NO audio) to
-/// `seg_path`, governed (cgroup MemoryHigh). `opts` already pins explicit
+/// `seg_path`, governed (cgroup MemoryHigh). `geometry` already pins explicit
 /// geometry so every window encodes identically (the concat demuxer needs it).
 #[allow(clippy::too_many_arguments)]
 fn render_window_video(
@@ -3777,6 +3692,7 @@ fn render_window_video(
     seg_path: &Path,
     preset: &RenderPreset,
     opts: RenderOptions,
+    geometry: RenderGeometry,
     caps: WindowCaps,
     w0: u64,
     hdr_plan: Option<&hdr::HdrPlan>,
@@ -3795,12 +3711,13 @@ fn render_window_video(
         false,
         true,
         opts,
-        None,
+        geometry,
+        false,
         hdr_plan.map(|p| p.target),
     )?;
     let mut args = graph_args(&graph, &graph.video_out, None)?;
     args.extend(preset.video_args.iter().cloned());
-    let (ww, wh) = opts.output_geometry(project, wedl);
+    let (ww, wh) = geometry.output;
     args.extend(resources::encoder_thread_args(&preset.video_args, ww, wh));
     // Tag each segmented-render window with the project output color space so the
     // concat (stream-copy) carries it into the final file.
@@ -3861,46 +3778,17 @@ fn per_window_mem_mb(window_ms: u64, gw: u32, gh: u32, overlays: usize) -> f64 {
 ///
 /// So parallelism is OPT-IN for users with an idle big box who want the modest
 /// gain: `SHELLX_CUT_RENDER_PARALLEL=N` (explicit count) or
-/// `SHELLX_CUT_RENDER_RAM_PCT=P` (size N to ~P% of RAM). Bounding each window
-/// (its own cgroup cap = budget/N) is what keeps the opt-in path SAFE. Linux only
-/// (needs the cgroup soft-limit to bound the collective); else serial.
+/// `SHELLX_CUT_RENDER_RAM_PCT=P` (size N to ~P% of RAM). Only the percentage
+/// option requires Linux cgroup limits to bound the windows' combined memory.
 fn plan_seg_resources(
     window_ms: u64,
     gw: u32,
     gh: u32,
     overlays: usize,
 ) -> Result<(usize, WindowCaps), CutError> {
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    let per_window_mb = per_window_mem_mb(window_ms, gw, gh, overlays).max(256.0);
-    let ram = crate::ffmpeg::total_ram_bytes();
+    let cores = resources::threads::logical_cores() as usize;
     let governed = crate::ffmpeg::cgroup_governance_available()?;
-
-    let env_par = std::env::var("SHELLX_CUT_RENDER_PARALLEL")
-        .ok()
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .filter(|n| *n >= 1);
-    let env_pct = std::env::var("SHELLX_CUT_RENDER_RAM_PCT")
-        .ok()
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .filter(|n| (10.0..=90.0).contains(n));
-
-    let parallelism = if let Some(p) = env_par {
-        p.min(cores).max(1)
-    } else if let Some(pct) = env_pct {
-        // Opt-in: size the fan-out to ~pct% of RAM (Linux + cgroup only).
-        if ram == 0 || !governed {
-            1
-        } else {
-            let budget_mb = (ram as f64 / (1024.0 * 1024.0)) * (pct / 100.0);
-            let by_ram = (budget_mb / per_window_mb).floor() as usize;
-            by_ram.clamp(1, cores.min(8))
-        }
-    } else {
-        1 // DEFAULT: serial — the bounded render. Parallelism is opt-in (see doc).
-    };
-
+    let parallelism = resources::parallel_windows(window_ms, gw, gh, overlays, cores, governed);
     let threads = (cores / parallelism).max(1) as u32;
     Ok((
         parallelism,
@@ -3948,15 +3836,11 @@ pub fn render_segmented(
     // window encodes at identical w×h (match_source must not pick a different
     // size per window — that would break concat). Loudness is dropped here and
     // applied on the single audio pass instead.
-    let (gw, gh) = opts.output_geometry(project, edl);
+    let geometry = RenderGeometry::resolve(project, edl, &opts);
+    let (gw, gh) = geometry.output;
     let win_opts = RenderOptions {
-        fit: opts.fit,
-        resolution: Resolution::Explicit {
-            width: gw,
-            height: gh,
-        },
         loudness_target: None,
-        color: opts.color,
+        ..opts
     };
     let hdr_plan = hdr::analyze_hdr_plan(project, edl);
 
@@ -3982,8 +3866,8 @@ pub fn render_segmented(
             let key = window_segment_key(
                 project,
                 &wedl,
-                gw,
-                gh,
+                geometry,
+                opts.fit,
                 fps,
                 preset,
                 opts.color,
@@ -4001,9 +3885,9 @@ pub fn render_segmented(
     for path in &seg_files {
         plain_internal_file_exists(path)?;
     }
-    // Item 139: reuse only windows this engine encoded (segment_trust).
+    // Item 139: reuse only windows this engine encoded (cache_trust).
     let todo: Vec<usize> = (0..windows.len())
-        .filter(|&i| !seg_files[i].exists() || !segment_trust::trusted(&seg_files[i]))
+        .filter(|&i| !seg_files[i].exists() || !crate::cache_trust::trusted(&seg_files[i]))
         .collect();
 
     // Fan out independent capped windows; collect the first error after all scoped workers stop.
@@ -4035,6 +3919,7 @@ pub fn render_segmented(
                         &seg_files[i],
                         preset,
                         win_opts,
+                        geometry,
                         caps,
                         w0,
                         hdr_plan.as_ref(),
@@ -4046,7 +3931,7 @@ pub fn render_segmented(
                             }
                         },
                     ) {
-                        Ok(()) => segment_trust::remember(&seg_files[i]),
+                        Ok(()) => crate::cache_trust::remember(&seg_files[i]),
                         Err(e) => errors.lock().unwrap().push(e),
                     }
                     let d = done.fetch_add(1, SeqCst) + 1;
@@ -4522,8 +4407,8 @@ pub fn plan_scrub_frame(
     if !base_visible {
         return None;
     }
-    // The base-track media segment holding the export frame at at_ms (row 194:
-    // the frame grid decides, not the millisecond).
+    // The base-track media segment holding the export frame at `at_ms` (use
+    // the frame grid to resolve cuts within a millisecond).
     let fps = project.settings.fps;
     let k = frame_window::frame_index(at_ms, fps, edl.duration_ms);
     let seg = edl.track_segments(base).find(|s| {
@@ -4795,7 +4680,7 @@ pub fn render_range(
     // Trim the composed video (+ audio) to the window, resetting PTS so the
     // output starts at 0.
     let v = graph.video_out.clone();
-    // Row 194: the range's frames on the timeline grid, as the full export has them.
+    // The range's frames on the timeline grid, as the full export has them.
     let fps = project.settings.fps;
     let (f0, f1) = (
         frame_budget::frame_at(in_ms, fps),

@@ -135,14 +135,6 @@ export function restoredOpIds(ops: OpRecord[]): Set<string> {
   return out
 }
 
-/** True when an op record IS a rebase-mode restore (vs a tip restore). The
- * mode rides on the op's args (`mode:"rebase"`) — server truth, set by
- * rebase_out. Tip restores omit it. */
-export function isRebaseOp(op: OpRecord): boolean {
-  const args = objectFrom(op.args)
-  return op.verb === 'edit.restore' && args !== null && stringField(args, 'mode') === 'rebase'
-}
-
 /**
  * Word ranges currently CUT (struck-through in the transcript): every applied
  * transcript-domain op that addresses words (args.word_range, or word_range on

@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 
 pub(super) fn update(hash: &mut Sha256, project: &Project, edl: &Edl) {
     hash.update(b"clip-records-v4-source-rect");
+    crate::mask::update_render_cache_key(hash, edl);
     let mut ids: Vec<_> = edl
         .segments
         .iter()

@@ -60,7 +60,7 @@ const MOTION_IMPORT_PLAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) struct MotionTemplateRequest {
     pub template: String,
     pub params: Map<String, Value>,
-    pub policy: MotionTemplatePolicy,
+    pub policy: MotionPolicy,
     pub out_dir: PathBuf,
     pub at_ms: u64,
     pub track: String,
@@ -76,7 +76,7 @@ pub(crate) struct MotionTemplateRequest {
 pub(crate) struct MotionScriptRequest {
     pub script: Option<Value>,
     pub script_path: Option<PathBuf>,
-    pub policy: MotionScriptPolicy,
+    pub policy: MotionPolicy,
     pub out_dir: PathBuf,
     pub at_ms: u64,
     pub track: String,
@@ -126,15 +126,28 @@ struct MotionRenderedMediaOperation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MotionTemplatePolicy {
+pub(crate) enum MotionPolicy {
     Preview,
     Insert,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MotionScriptPolicy {
-    Preview,
-    Insert,
+impl MotionPolicy {
+    fn dry_run_render(self, requested: Option<bool>) -> bool {
+        self == Self::Preview || requested.unwrap_or(false)
+    }
+
+    fn parse(verb: &str, value: Option<&str>) -> Result<Self, CutError> {
+        match value.unwrap_or("insert") {
+            "preview" => Ok(Self::Preview),
+            "insert" => Ok(Self::Insert),
+            _ => Err(invalid_choice_error(verb, "policy", &["preview", "insert"])),
+        }
+    }
+}
+
+enum MotionSource<'a> {
+    Template(&'a str),
+    Script(&'a str),
 }
 
 /// Public verb: motion.map_import.
@@ -802,54 +815,39 @@ pub(crate) fn parse_motion_import_request(
     })
 }
 
-async fn default_motion_out_dir(
+async fn motion_output_paths(
     state: &AppState,
-    template: &str,
-    policy: MotionTemplatePolicy,
-) -> PathBuf {
-    let safe = safe_fragment(template);
-    let leaf = match policy {
-        MotionTemplatePolicy::Preview => "preview",
-        MotionTemplatePolicy::Insert => "insert",
-    };
-    let project_dir = {
-        let guard = state.project.read().await;
-        guard.as_ref().map(|store| store.dir.clone())
-    };
-    project_dir
-        .unwrap_or_else(|| std::env::temp_dir().join("shellx-cut"))
-        .join("motion")
-        .join(leaf)
-        .join(safe)
-}
-
-async fn default_motion_script_out_dir(
-    state: &AppState,
-    script_id: &str,
-    policy: MotionScriptPolicy,
-) -> PathBuf {
-    let leaf = match policy {
-        MotionScriptPolicy::Preview => "preview",
-        MotionScriptPolicy::Insert => "insert",
-    };
-    let project_dir = {
-        let guard = state.project.read().await;
-        guard.as_ref().map(|store| store.dir.clone())
-    };
-    project_dir
-        .unwrap_or_else(|| std::env::temp_dir().join("shellx-cut"))
-        .join("motion")
-        .join("script-to-cut")
-        .join(leaf)
-        .join(safe_fragment(script_id))
-}
-
-async fn motion_caller_scope(state: &AppState, fallback: &Path) -> PathBuf {
-    let guard = state.project.read().await;
-    guard
+    requested: Option<String>,
+    source: MotionSource<'_>,
+    policy: MotionPolicy,
+) -> (PathBuf, PathBuf) {
+    // Use the same project snapshot for the output and the connector caller.
+    let project = state
+        .project
+        .read()
+        .await
         .as_ref()
-        .map(|store| store.dir.clone())
-        .unwrap_or_else(|| fallback.to_path_buf())
+        .map(|store| store.dir.clone());
+    let out_dir = requested
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let root = project
+                .clone()
+                .unwrap_or_else(|| std::env::temp_dir().join("shellx-cut"))
+                .join("motion");
+            let (root, id) = match source {
+                MotionSource::Template(id) => (root, id),
+                MotionSource::Script(id) => (root.join("script-to-cut"), id),
+            };
+            let folder = match policy {
+                MotionPolicy::Preview => "preview",
+                MotionPolicy::Insert => "insert",
+            };
+            root.join(folder).join(safe_fragment(id))
+        });
+    let caller_scope = project.unwrap_or_else(|| out_dir.clone());
+    (out_dir, caller_scope)
 }
 
 async fn materialize_motion_script(request: &MotionScriptRequest) -> Result<PathBuf, CutError> {

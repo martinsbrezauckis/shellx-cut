@@ -1,6 +1,6 @@
 /* panels/Timeline/timeline-clips.css — the clip layer: clips, badges, handles, seams,
    fades, crossfade wedge, duck and volume lanes, gaps, ghosts, gesture HUD, snap
-   guide, markers and comment pins, marquee and the trim-tool cursors.
+   guide and marker lines, marquee and the trim-tool cursors.
    Part of the former timeline.css; imported after timeline-chrome.css. */
 
 /* --- Clips ---------------------------------------------------------------- */
@@ -8,15 +8,16 @@
   position: absolute; top: 3px; bottom: 3px; z-index: var(--z-clip);
   background: var(--surface-2); border: 1px solid var(--hairline-2);
   border-radius: var(--radius-xs); overflow: hidden; cursor: default;
-  display: flex; align-items: center; gap: var(--space-1_5); padding: 0 var(--space-1_5) 0 9px; /* ds-allow: spacing 9px = 6px + the 3px kind strip */
+  display: flex; align-items: center; gap: var(--space-1_5);
+  padding: 0 var(--space-1_5) 0 calc(var(--space-1_5) + var(--clip-strip-width));
   transition: background var(--motion-fast) ease, border-color var(--motion-fast) ease;
   user-select: none;
   /* the veil over film strips so the name stays legible: the clip's own surface in the theme's colour */
   --tl-film-shade: color-mix(in srgb, var(--surface) 50%, transparent);
 }
-/* 3px left edge kind tint */
+/* Left edge kind tint */
 .tl-clip::before {
-  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: var(--clip-strip-width);
 }
 .tl-clip--video::before { background: var(--clip-strip-video); }
 .tl-clip--audio::before { background: var(--clip-strip-audio); }
@@ -246,6 +247,7 @@
    Default = quiet hairline diamond; with a crossfade set = filled blue;
    selected = bright + ring. Sits centered on the boundary, full lane height. */
 .tl-seam {
+  all: unset; box-sizing: border-box;
   position: absolute; top: 3px; bottom: 3px; width: 7px; z-index: var(--z-playhead);
   transform: translateX(-3.5px); cursor: pointer;
   display: flex; align-items: center; justify-content: center;
@@ -308,7 +310,8 @@
   content: ''; position: absolute; inset: 7px; transform: rotate(45deg);
   border: 1px solid var(--accent-ink); border-radius: var(--radius-xs); background: var(--accent);
 }
-.tl-volume-lane__point:focus-visible { outline: 2px solid var(--ink); outline-offset: 0; border-radius: var(--radius-round); }
+.tl-volume-lane__point:focus-visible { border-radius: var(--radius-round); }
+.tl-volume-lane__point:hover:not([aria-disabled="true"])::before { background: var(--accent-hover); }
 .tl-volume-lane--dragging .tl-volume-lane__point { cursor: grabbing; }
 .tl-volume-lane--readonly .tl-volume-lane__point { cursor: default; }
 .tl-volume-lane__status {
@@ -331,6 +334,9 @@
 }
 .tl-trim--l::after { left: 3px; }
 .tl-trim--r::after { right: 3px; }
+/* Clip focus owns both edges. A pressed edge stays visible beyond its hit area. */
+.tl-clip:focus-visible .tl-trim::after,
+.tl-trim:active::after,
 .tl-trim:hover::after { opacity: 1; }
 
 /* Gaps: recessed diagonal hatch — content, not absence. */
@@ -390,58 +396,7 @@
   background: var(--accent); opacity: .7; /* ds-allow: opacity the snap guide line, an overlay mark */ pointer-events: none;
 }
 
-/* Markers: orange triangle on ruler + 35% drop line through tracks.
-   Draggable — the triangle starts an edit.move_marker gesture;
-   grab cursor signals it. Per-class tint distinguishes beat / capture / plain
-   WITHOUT inventing a new status color (markers stay orange-family):
-     plain   = solid orange (user/agent edit.add_marker)
-     beat    = hollow orange outline (audio.add_music beat grid — many, quiet)
-     capture = amber fill (capture-manifest event claims — a distinct provenance) */
-.tl-marker-tri {
-  position: absolute; bottom: 0; width: 0; height: 0; z-index: var(--z-marker);
-  border-left: 5px solid transparent; border-right: 5px solid transparent;
-  border-top: 8px solid var(--orange); transform: translateX(-5px);
-  cursor: grab;
-}
-.tl-marker-tri:hover { filter: brightness(1.25); }
-.tl-marker-tri--dragging { cursor: grabbing; filter: brightness(1.4); }
-/* derived markers (beat / capture) are a read-only visualization — not draggable */
-.tl-marker-tri--fixed { cursor: default; }
-/* beat markers: smaller + hollow-looking (lower-opacity) so a dense beat grid
-   doesn't shout over user markers. */
-.tl-marker-tri--beat {
-  border-left-width: 4px; border-right-width: 4px;
-  border-top: 7px solid var(--orange); opacity: .55; /* ds-allow: opacity a beat marker is meant to sit quieter than a user marker */ transform: translateX(-4px);
-}
-.tl-marker-tri--beat:hover { opacity: 1; }
-/* Review-comment pins — a blue dot at the TOP of the ruler (with a --surface
-   halo so it reads over ticks), separate from the orange edit markers at the
-   bottom. Open = solid blue, addressed = green. Click seeks + opens the rail. */
-.tl-comment-pin {
-  all: unset; box-sizing: border-box;
-  position: absolute; top: 2px; z-index: var(--z-hud);
-  width: 8px; height: 8px; transform: translateX(-4px);
-  cursor: pointer; border-radius: var(--radius-round);
-  background: var(--cut-ink);
-  border: 1.5px solid var(--surface);
-  transition: transform var(--motion-fast) ease, background var(--motion-fast) ease;
-}
-.tl-comment-pin:hover { background: var(--on-fill); transform: translateX(-4px) scale(1.35); }
-.tl-comment-pin--addressed { background: var(--green); }
-.tl-comment-pin--anchor-stale {
-  background: var(--amber);
-  border-color: var(--surface);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--amber) 22%, transparent);
-}
-/* capture markers: amber (review/claim semantics — capture manifest events are
-   confidence-tagged CLAIMS, not measured facts; amber = "pending/needs review"). */
-.tl-marker-tri--capture { border-top-color: var(--amber); }
-/* Marker drag ghost: a hollow blue triangle at the proposed at_ms. */
-.tl-marker-ghost {
-  position: absolute; bottom: 0; width: 0; height: 0; z-index: var(--z-hud); pointer-events: none;
-  border-left: 5px solid transparent; border-right: 5px solid transparent;
-  border-top: 8px solid var(--cut-ink); transform: translateX(-5px); opacity: .85; /* ds-allow: opacity a marker drag ghost */
-}
+/* The vertical guide extends from the shared ruler marker through the tracks. */
 .tl-marker-line {
   position: absolute; top: 0; bottom: 0; width: 1px; z-index: var(--z-handle);
   background: var(--orange); opacity: .35; /* ds-allow: opacity a hairline guide through the lane, a soft decoration */ pointer-events: none;

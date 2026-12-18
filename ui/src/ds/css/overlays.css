@@ -1,10 +1,10 @@
 /* overlays.css -- the overlays family of the shared components: Menu and Context menu (ds-menu), Popover (ds-pop),
    Dialog (ds-dialog), Drawer (ds-drawer), Command palette (ds-cmdk), Highlight (ds-hl), the close button (ds-close) and
    the scrims they sit on (ds-scrim). Tooltip is in base.css, Toast in feedback.css.
-   Owned by the overlays lane only. Builds on base.css: .ds-focusable (focus ring), .ds-greyable (greyed paint), the
+   Builds on base.css: .ds-focusable (focus ring), .ds-greyable (greyed paint), the
    .ds-layer classes (z-order, the gap and window margin the placement reads), .ds-sr-only. Hover and pressed rules are
    written  .ds-x:hover:not([aria-disabled="true"])  so the greyed paint is never overridden. Tokens only: the few raw
-   lengths are the component widths of the design contract (dialog 400 / 560 / 760, drawer 420 / 520, palette 600,
+   lengths are the component widths of the design contract (dialog 400 / 560 / 760, drawer 420 / 520 / 1040, palette 600,
    popover 240 / 280 / 360, menu 192 to 360) that no token names.
    A label that does not fit is CUT with an ellipsis and its full text is the element's title (menu items, close buttons'
    tooltips); a reason or a description WRAPS. Nothing leaves its box: every surface limits its own height to the window
@@ -15,6 +15,7 @@
 /* ---------- scrims: the dark layer behind a dialog, a drawer, the palette ---------- */
 .ds-scrim { box-sizing: border-box; width: 100%; height: 100%; display: flex; background: var(--scrim); }
 .ds-scrim--center { align-items: center; justify-content: center; padding: var(--space-4); }
+.ds-scrim--contained { position: absolute; }
 .ds-scrim--top { align-items: flex-start; justify-content: center; padding: 13vh var(--space-4) var(--space-4); }
 .ds-scrim--drawer { top: var(--topbar-h); height: calc(100% - var(--topbar-h)); justify-content: flex-end; align-items: stretch; }
 /* a docked drawer: nothing behind it is covered or blocked */
@@ -132,6 +133,13 @@
 }
 .ds-dialog--sm { width: 400px; }
 .ds-dialog--lg { width: 760px; }
+.ds-dialog--contained { width: 100%; height: 100%; animation: none; }
+.ds-dialog--contained .ds-dialog__head { padding: var(--space-2) var(--space-3); align-items: center; }
+.ds-dialog--contained .ds-dialog__body { padding: 0; gap: var(--space-2); }
+.ds-dialog--contained .ds-dialog__description { padding-inline: var(--space-3); font: var(--type-caption); }
+@media (max-width: 640px) {
+  .ds-dialog--contained .ds-dialog__head [data-cut-part="close"] { min-width: 44px; min-height: 44px; }
+}
 .ds-dialog__head { flex: none; display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-2) var(--space-5); }
 .ds-dialog__title { flex: 1 1 auto; min-width: 0; margin: 0; font: var(--type-title); overflow-wrap: anywhere; }
 .ds-dialog__body { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-2) var(--space-5) var(--space-4); font: var(--type-ui); color: var(--ink-2); }
@@ -158,6 +166,30 @@
 .ds-drawer__head-actions { flex: none; display: flex; align-items: center; gap: var(--space-2); }
 .ds-drawer__body { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-4); }
 .ds-drawer__foot { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--hairline); background: var(--surface); }
+/* The split needs a 220px rail alongside a full page. Use the available width of the
+   layer, since the panel itself stops growing before the navigation switch. */
+.ds-scrim--drawer:has(> .ds-drawer--split) { container: drawer / inline-size; }
+.ds-drawer--split { width: min(1040px, 100%); }
+.ds-drawer--split > .ds-drawer__body { padding: 0; gap: 0; overflow: hidden; }
+.ds-drawer__split { min-height: 0; flex: 1 1 auto; display: grid; grid-template-columns: 220px minmax(0, 1fr); }
+.ds-drawer__compact { display: none; }
+.ds-drawer__rail {
+  min-height: 0; padding: var(--space-3) var(--space-2);
+  border-right: 1px solid var(--hairline); background: var(--surface-2);
+}
+.ds-drawer__page {
+  min-width: 0; min-height: 0; padding: clamp(18px, 3vw, 34px);
+  scroll-padding-block: var(--space-5); background: var(--surface);
+}
+@container drawer (max-width: 1120px) {
+  .ds-drawer__split { display: flex; flex-direction: column; overflow: hidden; }
+  .ds-drawer__compact {
+    display: block; padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--hairline); background: var(--surface-2);
+  }
+  .ds-drawer__rail { display: none; }
+  .ds-drawer__page { flex: 1 1 auto; padding: var(--space-4); }
+}
 @keyframes ds-drawer-in { from { transform: translateX(var(--space-3)); } to { transform: translateX(0); } }
 
 /* ---------- command palette: the menu item's grammar in a combobox ---------- */

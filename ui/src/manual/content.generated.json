@@ -1,6 +1,6 @@
 {
   "schema": "shellx-cut/manual-content@1",
-  "appVersion": "0.6.206",
+  "appVersion": "0.6.207",
   "featureCount": 206,
   "features": [
     {
@@ -48,20 +48,20 @@
       "label": "Install a CLI agent",
       "group": "setup",
       "title": "Install a CLI agent",
-      "where": "Settings",
-      "description": "Use your installed Claude Code, Codex, Grok, or Antigravity CLI for AI planning, prompt Generate, storyboard Generate, or review assistance. Keep the selected CLI current; Cut checks the capabilities required by each route rather than pinning a provider version.",
-      "requirement": "Requires the selected CLI tool installed and signed in outside Cut.",
-      "api": "system.doctor, system.mcp_test"
+      "where": "Outside Cut, then Chat",
+      "description": "Install and sign in to a CLI outside Cut. Open the Chat agent picker to check readiness for Claude Code, Codex, Grok or Antigravity. Generate uses Claude Code, Codex or Grok for prompts and storyboards. Model applies to Chat and media generation. Prompt and storyboard planning use the selected CLI directly.",
+      "requirement": "Use a CLI that supports the features required by the chosen workflow.",
+      "api": "system.doctor, agent.chat"
     },
     {
       "id": "cut.setup.cli_connect",
-      "label": "Connect agent in Settings",
+      "label": "Connect an MCP client",
       "group": "setup",
-      "title": "Connect agent in Settings",
-      "where": "Settings",
-      "description": "After installing and signing in to the CLI outside Cut, connect it in Settings so Generate, chat, and review workflows can call it. Leave the optional Model field empty to use that CLI's configured default; a supplied model name goes only to the selected provider.",
-      "requirement": "Requires a working CLI agent command.",
-      "api": "system.doctor, system.mcp_test, agent.chat"
+      "title": "Connect an MCP client",
+      "where": "Settings → Agent control",
+      "description": "Leave Cut open and choose Copy MCP setup. Add the configuration in your external client. Run Test MCP to check the proxy connection to this engine. To use Chat inside Cut, sign in to a supported CLI outside Cut, then open the Chat agent picker.",
+      "requirement": "Requires a running Cut engine. Test MCP does not install a CLI or check your provider login.",
+      "api": "GET /api/agent, system.mcp_test"
     },
     {
       "id": "cut.record.open",
@@ -121,7 +121,7 @@
       "where": "Header tools",
       "description": "Add title cards, lower thirds, or styled text overlays at the current playhead.",
       "requirement": "Requires an open project; title templates are optional.",
-      "api": "title.add, title.templates, title.update"
+      "api": "title.add, title.update"
     },
     {
       "id": "cut.header.shape",
@@ -251,7 +251,7 @@
       "where": "Title menu",
       "description": "Choose a saved or built-in title style before inserting text.",
       "requirement": "Requires an open project.",
-      "api": "title.templates"
+      "api": "UI template picker. Use title.add or title.update with template."
     },
     {
       "id": "cut.header.title.lower_third",
@@ -275,11 +275,11 @@
     },
     {
       "id": "cut.header.shape.circle",
-      "label": "Shape: circle",
+      "label": "Shape: ellipse",
       "group": "header",
-      "title": "Circle shape",
+      "title": "Ellipse shape",
       "where": "Shape menu",
-      "description": "Insert a circular overlay or callout shape.",
+      "description": "Choose Ellipse to add an oval overlay or callout.",
       "requirement": "Requires an open project.",
       "api": "edit.add_shape, shape.update"
     },
@@ -591,7 +591,7 @@
       "where": "Assemble (AI) menu",
       "description": "Choose imported source footage for the reviewed plan, or find and place footage in a B-roll slot. Local B-roll folders use the desktop folder picker.",
       "requirement": "Requires imported media.",
-      "api": "assemble.broll, media.search"
+      "api": "project.state, assemble.broll"
     },
     {
       "id": "cut.header.assemble.draft",
@@ -659,7 +659,7 @@
       "group": "header",
       "title": "Make changes",
       "where": "Comments menu",
-      "description": "Route this comment and its exact timeline target to Agent Chat. The target is checked again before Chat runs.",
+      "description": "Send the comment and its exact timing to Agent Chat. If your selection differs, choose Use comment or Cancel. Chat checks the target before it runs.",
       "requirement": "Requires an existing comment, an open project, and a configured CLI agent.",
       "api": "agent.chat {target}"
     },
@@ -699,7 +699,7 @@
       "group": "top",
       "title": "Open project",
       "where": "Projects",
-      "description": "Choose Open project folder, then select an existing .cutproj project directory. Portable copies can be opened here too.",
+      "description": "Choose Open project folder, then select an existing .cutproj project directory. If a copy is missing from Projects search, select its .cutproj folder here. Opening it adds it to the list.",
       "requirement": "Requires an open project.",
       "api": "project.open"
     },
@@ -719,7 +719,7 @@
       "group": "top",
       "title": "Save a project package",
       "where": "Projects",
-      "description": "Choose Save project package and a destination. Preview the media used in your edit, the estimated disk space needed, and any recording edits that cannot travel. A take with recorded typed keys keeps its playable clips, but its editable recording details are left out. Media from a project received from someone else needs a local import or relink before Cut can package it; verified members of a received package can travel with it. Cut checks the copied media and saves one .cutpackage file. If Cut cannot prepare or write the copy, choose a writable destination with enough free space and try again. Open project package restores an editable copy. Make a copy still creates a .cutproj folder.",
+      "description": "Choose Save project package and a destination. Preview the media used in your edit, the estimated disk space needed, and any recording edits that cannot travel. A take with recorded typed keys keeps its playable clips, but its editable recording details are left out. Media from a project received from someone else needs a local import or relink before Cut can package it; verified members of a received package can travel with it. Cut checks the copied media and saves one .cutpackage file. If Cut cannot prepare or write the copy, choose a writable destination with enough free space and try again. Open project package restores an editable copy. Make a copy creates a .cutproj folder. Choose Open the copy when it finishes, or use Projects → Open project folder later and select that folder. Copies saved outside the default projects folder appear in Projects search after you first open them.",
       "requirement": "Saving requires an open project and the desktop folder picker.",
       "api": "project.package_plan, project.package_create, project.package_unpack, jobs.status, project.open"
     },
@@ -795,12 +795,12 @@
     },
     {
       "id": "cut.top.export.archive",
-      "label": "Export: project archive",
+      "label": "Projects: save a package",
       "group": "top",
-      "title": "Keeping a copy of a project",
-      "where": "Export menu",
+      "title": "Save a project package",
+      "where": "Projects",
       "description": "To send an editable Cut project with its used media, choose Projects and Save project package. Use Interchange (OTIO, EDL, XML) to hand the edit to another tool.",
-      "requirement": "Requires an open project.",
+      "requirement": "Open a project in the desktop app to save a package.",
       "api": "project.package_plan, project.package_create, export.otio, export.xml, export.edl"
     },
     {
@@ -901,7 +901,7 @@
       "where": "Assets tab",
       "description": "Filter imported media by kind, unused state, 4K, missing or changed sources, recent changes, or clips that need action.",
       "requirement": "Requires imported media.",
-      "api": "media.search, media.bin_list, media.check"
+      "api": "UI filters. For saved bins and source status use media.bin_list, media.check"
     },
     {
       "id": "cut.left.asset_needs_action",
@@ -931,7 +931,7 @@
       "where": "Assets tab",
       "description": "Turn proxy generation on for future imports when editing 4K, phone, or camera files that preview roughly from source media. Opening a project also checks its proxies and makes the missing ones in the background.",
       "requirement": "Requires FFmpeg and newly imported video files.",
-      "api": "media.import {proxy:true}, media.filmstrip"
+      "api": "media.import {proxy:true}, jobs.status"
     },
     {
       "id": "cut.left.import",
@@ -941,7 +941,7 @@
       "where": "Assets tab",
       "description": "Bring video, audio, and image files into the current project. The first import requested on an empty timeline is placed on it; later ones wait in Assets. Only files are imported: dropped folders and unsupported files are named in a notice, and a file Cut cannot read is not kept. Use self-contained local media; playlist files are unsupported.",
       "requirement": "Requires readable local media and FFmpeg for probe/proxy work.",
-      "api": "media.import, media.probe"
+      "api": "media.import, jobs.status, media.check"
     },
     {
       "id": "cut.left.add_at_playhead",
@@ -960,7 +960,7 @@
       "title": "Generate tab",
       "where": "Left sidebar",
       "description": "Create prompt plans, storyboard material, generated inserts, and reusable generated assets.",
-      "requirement": "Prompt and storyboard planning need a configured CLI agent.",
+      "requirement": "Choose a specific planner to send the brief to only one provider. Automatic selection can try another after a failure.",
       "api": "generate.list, generate.preview, generate.insert, generate.from_prompt, generate.storyboard"
     },
     {
@@ -1069,7 +1069,7 @@
       "group": "preview",
       "title": "Preview setup notice",
       "where": "Preview monitor",
-      "description": "When FFmpeg is missing, Preview shows a clear setup notice with an Install action that opens the Video processing card. A connected agent can point to it with ui.highlight; see the Debug API example.",
+      "description": "When FFmpeg is missing, choose Open Settings in Preview or Settings in the FFmpeg needed notice on the top bar. The Video processing card shows how to install FFmpeg or choose an existing copy. A connected agent can point to the card with ui.highlight.",
       "requirement": "Requires the system doctor to confirm FFmpeg is missing.",
       "api": "system.doctor, system.fetch_tool, ui.highlight"
     },
@@ -1111,7 +1111,7 @@
       "where": "Preview controls",
       "description": "Toggle and monitor preview audio while checking cuts, sync, and narration.",
       "requirement": "Requires audio in the timeline for level movement.",
-      "api": "media.waveform, edit.gain"
+      "api": "ui.view {preview_sound} for monitoring. edit.gain changes the mix."
     },
     {
       "id": "cut.preview.composed",
@@ -1440,7 +1440,7 @@
       "title": "Using context menus",
       "where": "Assets, Library, Projects, Preview, and Timeline",
       "description": "Right-click the exact item you want to work on. Cut keeps that target through the menu action instead of applying it to a similarly named or merely selected item. Commands that need an open project, compatible media, an unlocked track, or copied clip stay visible but explain why they are unavailable.",
-      "requirement": "For a focused Library item or folder, timeline clip, marker, or track header, press the Context Menu key or Shift+F10. Once open, use Arrow keys, Home, or End to move between enabled commands; Escape or an outside click closes the menu.",
+      "requirement": "Focus a Library item or folder, timeline clip, marker, or track header and press the Context Menu key or Shift+F10. Use the Up and Down arrows to move between commands. Home and End jump to the first and last commands. You can focus an unavailable command to read the reason or hear it with a screen reader. Enter and Space cannot run it. Press Escape or click outside to close the menu.",
       "api": "UI menu; its enabled actions dispatch the corresponding Cut operation"
     },
     {
@@ -1449,7 +1449,7 @@
       "group": "context",
       "title": "Asset item menu",
       "where": "Assets card",
-      "description": "Right-click an asset card or use its More actions button. Video, audio, and still-image assets can open in Source Monitor; audio-bearing sources show a seekable waveform with amber In/Out marks and a white current-position line, while All uses remains UI-only navigation over exact per-asset Sequence Index rows. A still shows an image preview with a bounded duration and an unlocked video target or Off; it has no pretend transport, source marks, range insert, or audio destination. Source Monitor can reveal that registered asset in Project Assets or Library, or ask the installed desktop shell to reveal its local source file; browser and unavailable-source cases explain why they refuse. An online asset can be added at the playhead; an offline asset gets Relink source. Remove from project is disabled while the asset still has timeline clips, and does not delete the original source file.",
+      "description": "Right-click an asset card or use its More actions button. Video, audio, and still-image assets can open in Source Monitor; audio-bearing sources show a seekable waveform with amber In/Out marks and a white current-position line, while All uses remains UI-only navigation over exact per-asset Sequence Index rows. Cut draws titles and shapes on the timeline. Source Monitor shows a composed frame from a visible track in the current sequence. Choose All uses to find a clip for editing. A still shows an image preview with a bounded duration and an unlocked video target or Off; it has no pretend transport, source marks, range insert, or audio destination. Source Monitor can reveal that registered asset in Project Assets or Library, or ask the installed desktop shell to reveal its local source file; browser and unavailable-source cases explain why they refuse. An online asset can be added at the playhead; an offline asset gets Relink source. Remove from project is disabled while timeline clips use the asset. It keeps external originals. Removing the last reference to a project-generated file can also delete that file and its provenance record. This cannot be undone.",
       "requirement": "Requires an imported asset. Waveform seeking requires audio. The exact actions vary by media kind, offline state, and whether Cut is already updating that asset.",
       "api": "UI menu; exact asset target"
     },
@@ -1659,9 +1659,9 @@
       "group": "review",
       "title": "Render history & checks, Quality checks, Scopes, Compare edits",
       "where": "Review panel",
-      "description": "Switch review tabs to inspect render history and checks, quality checks, video scopes, and edit comparisons before delivery.",
+      "description": "Switch review tabs to inspect render history and checks, quality checks, video scopes, and edit comparisons before delivery. Quality checks can include an optional visual review with a ready provider.",
       "requirement": "Some tabs depend on completed review, render, or scope-check jobs.",
-      "api": "project.diff, verify.checks, verify.scopes, ui.open"
+      "api": "project.diff, verify.checks, verify.scopes, verify.judge, ui.open"
     },
     {
       "id": "cut.review.scopes",
@@ -1719,8 +1719,8 @@
       "group": "record",
       "title": "Pause and resume",
       "where": "Record workspace",
-      "description": "Pause to change the display, window, area, camera, microphone, or system sound. Resume checks the sources and starts at the first new frame. The cut stays in one recording and keeps the original picture size.",
-      "requirement": "If Resume cannot continue, Cut says why and keeps the take paused. Choose another source, continue with camera only when offered, or Stop and save. Escape leaves the take paused. A rehearsal cannot be paused. A camera must have been selected at Start to change it at a cut. Turning it off ends its clip. Microphone and system sound can be switched on or off at a cut.",
+      "description": "During a recording, choose Pause. Where supported, you can then change the display, window, area, camera, microphone or computer sound. Resume checks the sources and starts at the first new frame. The cut stays in one recording and keeps the original picture size.",
+      "requirement": "If Resume cannot continue, Cut says why and keeps the take paused. Choose another source, continue with camera only when offered, or Stop and save. Escape leaves the take paused. A rehearsal cannot be paused. A camera must have been selected at Start to change it at a cut. Turning it off ends its clip. On Linux, check whether changing settings while paused is available.",
       "api": "screen_record.doctor pause, screen_record.status, screen_record.pause, screen_record.configure_paused, screen_record.resume, screen_record.stop"
     },
     {
@@ -1789,7 +1789,7 @@
       "group": "record",
       "title": "Raw streams",
       "where": "Record workspace",
-      "description": "After a capture, Cut reports the raw screen, optional camera, microphone, system audio, and Studio metadata so you can diagnose or reuse exactly what was finalized. New polished recordings put the camera on a visible Camera track by default. With Edit the camera later (own track) turned off on the Record page, the bubble is baked in instead. On Windows 10 build 20348 or newer, system audio uses endpoint-independent process loopback; if security software blocks it, screen, camera, and microphone capture can still finish separately.",
+      "description": "After a capture, Cut reports the raw screen, optional camera, microphone, computer sound, and Studio metadata so you can diagnose or reuse exactly what was finalized. New polished recordings put the camera on a visible Camera track by default. With Edit the camera later (own track) turned off on the Record page, the bubble is baked in instead. On Windows 10 build 20348 or newer, computer sound uses endpoint-independent process loopback; if security software blocks it, screen, camera, and microphone capture can still finish separately.",
       "requirement": "Requires a completed capture. A new Windows build may need one audio-capture approval from security software.",
       "api": "screen_record.stop raw_streams, camera_artifact"
     },
@@ -1890,7 +1890,7 @@
       "title": "Prompt and storyboard Generate",
       "where": "Generate tab",
       "description": "Use prompt and storyboard flows to create planned inserts, generated assets, and template-backed material.",
-      "requirement": "Requires a configured CLI agent for planning flows.",
+      "requirement": "Automatic planning may send the brief to another available CLI after failure. Choose one provider to limit sharing.",
       "api": "generate.from_prompt, generate.storyboard, generate.insert"
     },
     {
@@ -1940,7 +1940,7 @@
       "title": "Record, save, and export",
       "where": "Record workspace and status bar",
       "description": "In Record, choose a real source, check readiness and native preview, select Raw MP4 or Polished clip, then Start. Both modes save the unchanged MP4 in the default export folder; Polished adds an editable project clip with cursor, blue click rings, and smooth zoom up to 2× when valid pointer and click positions are available. If no project is open, Start or global F9 creates a new recording project automatically; an open project is used as-is. During capture, the preview shows frames from that take. On Windows and macOS, the picture keeps moving between saved parts. On Windows, Stop responds at once while the file finishes saving in the background; wait for the saved-file confirmation. Known Windows recording limits: about half a second at the start of a take can repeat the first picture. Short, separate system sounds can drift out of sync with the picture. If Stop fails, Cut offers Retry Stop only when the take is still recording; if it cannot tell, it says so. Closing or quitting Cut during a recording saves it first; a recording interrupted by a crash or power loss is offered at the next start with Add to timeline. Export or Save a copy chooses optional destinations after Stop.",
-      "requirement": "Requires desktop capture permission and FFmpeg; camera and system audio are optional. F9 from another app needs operating-system support; otherwise it works while Cut has focus. Camera and audio options depend on current devices and permissions.",
+      "requirement": "Requires desktop capture permission and FFmpeg; camera and computer sound are optional. F9 from another app needs operating-system support; otherwise it works while Cut has focus. Camera and audio options depend on current devices and permissions.",
       "api": "project.create, screen_record.preview_start, screen_record.live_frame, screen_record.start, screen_record.status, screen_record.stop, screen_record.polish, screen_record.export, screen_record.copy_raw"
     },
     {

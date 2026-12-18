@@ -21,7 +21,9 @@ pub(super) fn lacking(store: &ProjectStore, dir: &Path, held: &[(String, String)
     let mut missing = Vec::new();
     let mut unprobed = Vec::new();
     for (id, asset) in &store.project.assets {
-        if crate::dispatch::edit_tools::is_drawn_overlay(dir, &asset.path) {
+        if store.project.is_portable_overlay(id)
+            || crate::dispatch::edit_tools::is_drawn_overlay(dir, &asset.path)
+        {
             continue; // a title or shape movie plays as drawn
         }
         let source = asset_source_path(dir, asset);

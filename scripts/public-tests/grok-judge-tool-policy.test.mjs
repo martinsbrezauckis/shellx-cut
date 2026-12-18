@@ -141,6 +141,10 @@ expect(unsupported_ladder["auto_selected"] is None and unsupported_grok["judge_r
        repr(unsupported_ladder))
 expect("grok: found but unavailable (policy missing)" in ladder_judge.skip_reason_block(unsupported_ladder),
        ladder_judge.skip_reason_block(unsupported_ladder))
+for restriction, detail in [("read unavailable", "read unavailable"), (None, "unsupported capability")]:
+    rung = dict(unsupported_grok, availability_reason=None, restricted_read_reason=restriction)
+    reason = ladder_judge.skip_reason_block({"rungs": [rung]})
+    expect(f"grok: found but unavailable ({detail})" in reason, reason)
 
 # Unsupported admission must not create an image prompt or invoke a model under
 # weaker flags. This is the no-broader-retry boundary.

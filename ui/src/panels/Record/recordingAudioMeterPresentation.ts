@@ -1,7 +1,8 @@
-import { recordingNotice } from './recordingUiModel'
+import { recordCardLabel, recordingNotice } from './recordingUiModel'
 import type { ScreenRecordAudioMeter, ScreenRecordAudioMeterState } from '../../lib/clientResults'
 
 export interface RecordingAudioMeterPresentation {
+  selector: string
   label: string
   state: ScreenRecordAudioMeterState
   detail: string
@@ -38,18 +39,22 @@ function stateDetail(state: ScreenRecordAudioMeterState, detail?: string): strin
  * malformed reading always becomes a zero-fill non-live presentation.
  */
 export function recordingAudioMeterPresentation(
-  label: string,
+  source: 'microphone' | 'system_audio',
   meter: ScreenRecordAudioMeter,
 ): RecordingAudioMeterPresentation {
   const rmsDbfs = finiteDbfs(meter.rms_dbfs)
   const live = meter.state === 'live' && !meter.stale && rmsDbfs !== null
   const state = live ? 'live' : meter.state === 'live' ? 'stale' : meter.state
+  // Fresh packets can carry silence. Use the same peak floor as Test computer sound.
+  const quiet = live && source === 'system_audio' && meter.peak_dbfs !== null && Number.isFinite(meter.peak_dbfs)
+    && meter.peak_dbfs < DBFS_FLOOR
   const fillPercent = live ? Math.round(((rmsDbfs - DBFS_FLOOR) / -DBFS_FLOOR) * 100) : 0
   return {
-    label,
+    selector: source === 'system_audio' ? 'system audio' : 'microphone',
+    label: recordCardLabel(source),
     state,
-    detail: stateDetail(state, meter.detail),
-    levelText: live ? `${Math.round(rmsDbfs)} dBFS` : null,
+    detail: quiet ? 'Silent or very quiet right now.' : stateDetail(state, meter.detail),
+    levelText: quiet ? `< ${DBFS_FLOOR} dBFS` : live ? `${Math.round(rmsDbfs)} dBFS` : null,
     fillPercent,
     levelDbfs: live ? rmsDbfs : null,
     live,

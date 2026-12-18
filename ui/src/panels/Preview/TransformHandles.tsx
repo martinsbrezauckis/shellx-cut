@@ -18,12 +18,12 @@
 // Callers: Preview/index.tsx (one per selected, currently-visible overlay).
 // Deps: lib/client (ClipTransform).
 
-import { useRef, type PointerEvent as RPointerEvent, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type PointerEvent as RPointerEvent, type RefObject } from 'react'
+import { TransformGrips, type TransformMode as Mode } from '../../ds/inputs/TransformGrips'
+import { greyAnswer } from '../../lib/availability/greyRules'
 import type { ClipTransform } from '../../lib/client'
 
 type T = (ClipTransform & { opacity: number })
-type Corner = 'tl' | 'tr' | 'bl' | 'br'
-type Mode = 'move' | Corner
 
 const MIN_SCALE = 0.05
 
@@ -58,11 +58,13 @@ export function TransformHandles({
   onCommit,
   pinResizePosition = false,
   sourceAspect,
+  locked = false,
   onCancel,
 }: {
   clipId: string
   transform: T
   sourceAspect?: number
+  locked?: boolean
   stageRef: RefObject<HTMLDivElement | null>
   onLive: (t: T) => void
   onCommit: (t: T, resize: boolean) => void
@@ -71,28 +73,72 @@ export function TransformHandles({
   onCancel?: () => void
 }) {
   const drag = useRef<DragState | null>(null)
+  const [dragging, setDragging] = useState<Mode>()
+  const cancelDrag = useRef<(() => void) | null>(null)
+  const keyEdit = useRef<{ next: T; resize: boolean } | null>(null)
+  useLayoutEffect(() => () => {
+    cancelDrag.current?.()
+    if (keyEdit.current) {
+      keyEdit.current = null
+      onCancel?.()
+    }
+  }, [locked, clipId])
 
-  const begin = (mode: Mode) => (e: RPointerEvent) => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    e.stopPropagation()
+  const aspectOf = (s: T, rect: DOMRect) => s.shape && s.shape !== 'rect' ? rect.width / rect.height
+    : sourceAspect ? rect.width / rect.height / sourceAspect : 1
+
+  // Keep the opposite corner fixed unless the camera is pinned to its recorded position.
+  const resize = (s: T, mode: Mode, size: number, aspect: number) => {
+    const scale = Math.min(1, Math.max(MIN_SCALE, size))
+    const x = !pinResizePosition && mode.endsWith('l') ? s.x + s.scale - scale : s.x
+    const y = !pinResizePosition && mode.startsWith('t') ? s.y + s.scale * aspect - scale * aspect : s.y
+    return clampT({ ...s, x, y, scale }, aspect)
+  }
+
+  // Match PositionPad's 1% / Shift 10% steps. Auto-repeat previews live and
+  // produces just one edit when the key is released or focus leaves the grip.
+  const step = (mode: Mode, key: string, shift: boolean) => {
+    const rect = stageRef.current?.getBoundingClientRect()
+    if (drag.current || !rect || !rect.width || !rect.height) return
+    const s = keyEdit.current?.next ?? transform
+    const aspect = aspectOf(s, rect)
+    const delta = shift ? 0.1 : 0.01
+    const dx = key === 'ArrowLeft' ? -delta : key === 'ArrowRight' ? delta : 0
+    const dy = key === 'ArrowUp' ? -delta : key === 'ArrowDown' ? delta : 0
+    const next = mode === 'move'
+      ? clampT({ ...s, x: s.x + dx, y: s.y + dy }, aspect)
+      : resize(s, mode, s.scale + (dx || -dy), aspect)
+    if (next.x === s.x && next.y === s.y && next.scale === s.scale) return
+    keyEdit.current = { next, resize: mode !== 'move' }
+    onLive(next)
+  }
+  const endStep = () => {
+    const edit = keyEdit.current
+    keyEdit.current = null
+    if (edit) onCommit(edit.next, edit.resize)
+  }
+
+  const begin = (mode: Mode, e: RPointerEvent) => {
+    if (drag.current || keyEdit.current) return
+    setDragging(mode)
+    const { pointerId } = e
     const start = transform
     drag.current = { mode, startX: e.clientX, startY: e.clientY, start, last: start }
     // Pointer capture keeps the drag alive if the cursor leaves the grip; guard
     // it (a synthetic/edge pointer can make setPointerCapture throw).
     try {
-      ;(e.target as Element).setPointerCapture?.(e.pointerId)
+      e.currentTarget.setPointerCapture?.(pointerId)
     } catch {
       /* no active pointer to capture — window listeners below still track it */
     }
 
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return
       const d = drag.current
       const rect = stageRef.current?.getBoundingClientRect()
       if (!d || !rect || rect.width <= 0 || rect.height <= 0) return
       const s = d.start
-      const aspect = s.shape && s.shape !== 'rect' ? rect.width / rect.height
-        : sourceAspect ? rect.width / rect.height / sourceAspect : 1
+      const aspect = aspectOf(s, rect)
       let next: T
       if (d.mode === 'move') {
         const dxN = (ev.clientX - d.startX) / rect.width
@@ -108,27 +154,31 @@ export function TransformHandles({
         const anchorY = d.mode === 'tl' || d.mode === 'tr' ? s.y + s.scale * aspect : s.y
         const cx = (ev.clientX - rect.left) / rect.width
         const cy = (ev.clientY - rect.top) / rect.height
-        let scale = Math.max(Math.abs(cx - anchorX), Math.abs(cy - anchorY) / aspect)
-        scale = Math.min(1, Math.max(MIN_SCALE, scale))
-        const nx = d.mode === 'tl' || d.mode === 'bl' ? anchorX - scale : anchorX
-        const ny = d.mode === 'tl' || d.mode === 'tr' ? anchorY - scale * aspect : anchorY
-        next = clampT({ ...s, x: pinResizePosition ? s.x : nx, y: pinResizePosition ? s.y : ny, scale }, aspect)
+        const size = Math.max(Math.abs(cx - anchorX), Math.abs(cy - anchorY) / aspect)
+        next = resize(s, d.mode, size, aspect)
       }
       d.last = next
       onLive(next)
     }
-    const onUp = () => {
+    const finish = (ev?: PointerEvent) => {
+      if (ev && ev.pointerId !== pointerId) return
       window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
       const d = drag.current
       drag.current = null
+      cancelDrag.current = null
+      setDragging(undefined)
+      if (ev?.type !== 'pointerup') { onCancel?.(); return }
       // Clicking a keyed bubble must not turn into a hand placement.
       if (d && (d.last.x !== d.start.x || d.last.y !== d.start.y || d.last.scale !== d.start.scale)) {
         onCommit(d.last, d.mode !== 'move')
       } else onCancel?.()
     }
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+    cancelDrag.current = finish
   }
 
   // The box geometry IS the normalized transform as % of the stage.
@@ -141,30 +191,10 @@ export function TransformHandles({
       : sourceAspect ? { height: 'auto', aspectRatio: String(sourceAspect) }
         : { height: `${(transform.scale * 100).toFixed(3)}%` }),
   }
-  const corners: { c: Corner; cursor: string; style: React.CSSProperties }[] = [
-    { c: 'tl', cursor: 'nwse-resize', style: { left: 0, top: 0 } },
-    { c: 'tr', cursor: 'nesw-resize', style: { right: 0, top: 0 } },
-    { c: 'bl', cursor: 'nesw-resize', style: { left: 0, bottom: 0 } },
-    { c: 'br', cursor: 'nwse-resize', style: { right: 0, bottom: 0 } },
-  ]
 
   return (
-    <div
-      className="pv-xform"
-      data-cut-xform
-      data-cut-xform-clip={clipId}
-      style={box}
-      onPointerDown={begin('move')}
-    >
-      {corners.map(({ c, cursor, style }) => (
-        <div
-          key={c}
-          className="pv-xform-handle"
-          data-cut-xform-handle={c}
-          style={{ ...style, cursor }}
-          onPointerDown={begin(c)}
-        />
-      ))}
-    </div>
+    <TransformGrips data-cut-xform clipId={clipId} className="pv-xform" style={box} transform={transform}
+      availability={greyAnswer({ 'track.locked': locked })} dragging={dragging}
+      onStart={begin} onStep={step} onEndStep={endStep} />
   )
 }

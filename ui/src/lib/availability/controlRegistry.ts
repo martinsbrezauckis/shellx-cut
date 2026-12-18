@@ -82,9 +82,8 @@ const defaultAnnouncer: Announcer = (reason, answer) => {
 }
 let announcer: Announcer = defaultAnnouncer
 
-/** TEMPORARY rendering hook point: today a greyed control's activation shows
- * its reason in the shared action notice. The shared Tooltip/Toast (WP01/WP02)
- * replace this by opening the control's own tooltip. Tests inject a recorder. */
+/** Override the shared action notice for unavailable controls.
+ * The returned function restores the previous announcer. */
 export function setReasonAnnouncer(next: Announcer): () => void {
   const previous = announcer
   announcer = next

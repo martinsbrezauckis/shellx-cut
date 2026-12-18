@@ -66,6 +66,47 @@ pub(crate) fn applies() -> bool {
     std::env::var_os("SHELLX_CUT_HOME").is_none_or(|home| home.is_empty())
 }
 
+/// The Mac plugin forwards ordinary launches, but socket errors let startup
+/// continue. Forced launches can also share an isolated home that skips the
+/// plugin. Lock the discovery directory itself, so alternate spellings of a
+/// home agree and no stale lock file needs removal. Tauri has initialized
+/// plugins at build time, but creates windows and runs setup only in run().
+#[cfg(target_os = "macos")]
+pub(crate) fn claim_desktop_home() -> Option<std::fs::File> {
+    let discovery = crate::engine_stop::discovery_path();
+    let Some(home) = discovery.as_deref().and_then(Path::parent) else {
+        eprintln!("[shellx-cut] cannot identify the desktop state folder");
+        return None;
+    };
+    match lock_desktop_home(home) {
+        Ok(owner) => Some(owner),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            eprintln!("[shellx-cut] another window owns this desktop state folder");
+            None
+        }
+        Err(error) => {
+            eprintln!("[shellx-cut] cannot lock the desktop state folder: {error}");
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn lock_desktop_home(home: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(home)?;
+    let owner = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(home)?;
+    owner.try_lock()?;
+    Ok(owner)
+}
+
 /// The one shared path that asks the system to restore, show, and focus the
 /// main window without moving, resizing, or closing anything.
 pub(crate) fn ask_window_to_front<R: Runtime>(window: &tauri::WebviewWindow<R>) {
@@ -343,6 +384,58 @@ mod tests {
         let missing = vec!["shellx-cut".to_string(), "Gone.cutproj".to_string()];
         assert_eq!(second_launch_project(&missing, b.to_str().unwrap()), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_forced_launch_respects_the_engine_home() {
+        const CASE: &str = "CUT_TEST_DESKTOP_HOME_CLAIM";
+        if let Ok(case) = std::env::var(CASE) {
+            assert_eq!(claim_desktop_home().is_some(), case == "owner");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("cut-home-{}", std::process::id()));
+        let normal = root.join("Library/Application Support/ShellX Cut");
+        let isolated = root.join("portable");
+        std::fs::create_dir_all(&isolated).unwrap();
+        let launch = |home: &Path, expect: &str| {
+            let output = crate::spawn_gate::output(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "single_instance::tests::macos_forced_launch_respects_the_engine_home",
+                        "--nocapture",
+                    ])
+                    .env("HOME", &root)
+                    .env("SHELLX_CUT_HOME", home)
+                    .env(CASE, expect),
+            )
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr).contains("another window owns"),
+                expect == "duplicate"
+            );
+        };
+        let owner = lock_desktop_home(&normal).unwrap();
+        launch(Path::new(""), "duplicate");
+        launch(&normal, "duplicate");
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(normal.parent().unwrap(), &alias).unwrap();
+        launch(&alias.join("ShellX Cut"), "duplicate");
+        launch(&isolated, "owner");
+        let portable = lock_desktop_home(&isolated).unwrap();
+        launch(&isolated, "duplicate");
+        owner.unlock().unwrap();
+        launch(Path::new(""), "owner");
+        drop(portable);
+        launch(&isolated, "owner");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     struct StubWindowOps {

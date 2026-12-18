@@ -85,8 +85,9 @@
    reported overlap bug). A flow strip reserves its own height; the ruler now
    starts cleanly below it. */
 .tl-toolbar {
-  flex: none; display: flex; align-items: center; gap: 8px;
-  height: 34px; padding: 0 10px;
+  --tl-toolbar-inset: calc(var(--space-2) + var(--space-0_5));
+  flex: none; display: flex; align-items: center; gap: var(--space-2);
+  height: 34px; padding: 0 var(--tl-toolbar-inset);
   border-bottom: 1px solid var(--hairline);
   position: relative; z-index: calc(var(--z-sticky) + 4);
 }
@@ -94,7 +95,7 @@
    in the toolbar so right-edge controls remain clickable until the outside
    pointer-down closes the rail. */
 .app__middle[data-cut-overlay-rail-open='true'] .tl-toolbar {
-  padding-right: calc(var(--cut-overlay-rail-width, 340px) + 10px);
+  padding-right: calc(var(--cut-overlay-rail-width) + var(--tl-toolbar-inset));
 }
 
 /* Time readout: a shared Button (secondary, sm) that keeps the monospace face of a timecode.
@@ -108,7 +109,7 @@
   background: var(--surface-3);
 }
 .tl-tc-chip[data-cut-time-display='frames'] .tl-tc-mode,
-.tl-tc-chip[data-cut-time-display='smpte'] .tl-tc-mode { color: var(--accent, var(--ink-2)); }
+.tl-tc-chip[data-cut-time-display='smpte'] .tl-tc-mode { color: var(--accent); }
 
 /* Zoom chip — right of the toolbar, +/- hint. */
 .tl-zoom-chip {
@@ -262,10 +263,6 @@
   font: var(--type-mono-micro); color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
-/* Header controls are the shared IconButton, drawn compact (20 x 18) because the rail is
-   sticky and fixed-width. Mute, Solo, Lock and Visibility show their pressed state with the
-   shared selected look. */
-.tl-track-head .ds-iconbtn { width: 20px; height: 18px; min-width: 0; padding: 0; flex: none; }
 .tl-order-controls { display: inline-flex; align-items: center; gap: 0; flex: none; }
 /* Pan and Level are the shared Select and NumberField at size xs (20 px): no override of the shared controls lives here. */
 /* Per-track "Listen" (audition) — a play/stop button right after Mute. Accent

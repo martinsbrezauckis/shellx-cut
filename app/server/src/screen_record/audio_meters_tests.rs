@@ -37,6 +37,22 @@ fn admitted_meter_is_live_only_for_current_native_packets() {
     assert!(!lost.microphone.clipping);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn system_audio_live_packets_can_be_silent() {
+    let meters = CaptureAudioMeters::new(false, true);
+    let system = meters.system_audio_meter().unwrap();
+    system.observe_i16(&[0, 1, -1]);
+    let quiet = meters.status().system_audio;
+    assert_eq!(quiet.state, "live");
+    assert_eq!(quiet.detail, Some("Silent or very quiet right now."));
+    let mut paused = meters.status();
+    paused.mask_paused();
+    assert!(paused.system_audio.detail.is_none());
+    system.observe_i16(&[4_000, -4_000]);
+    assert!(meters.status().system_audio.detail.is_none());
+}
+
 #[test]
 fn terminalization_closes_native_handles_without_erasing_device_loss() {
     let meters = CaptureAudioMeters::new(true, true);

@@ -158,7 +158,6 @@ pub enum Key {
     Sleep,
     Separator,
     Unknown(u32),
-    // TODO: Under what circumstances does RawKey get sent?
     RawKey(RawKey),
 }
 
@@ -265,11 +264,11 @@ pub struct Event {
     ///
     /// Keyboard keys are assumed to be QWERTY layout.
     pub event_type: EventType,
-    // TODO: doc the following fields
-    // Linux: keysym
-    // WIndows: vkcod
+    /// Native event code. Keyboard events carry the platform's key code.
     pub platform_code: u32,
+    /// Windows scan code, Linux event code or zero on macOS.
     pub position_code: u32,
+    /// Reserved. The passive listeners supply zero.
     pub usb_hid: u32,
     #[cfg(target_os = "windows")]
     pub extra_data: winapi::shared::basetsd::ULONG_PTR,
@@ -291,7 +290,4 @@ pub trait KeyboardState {
     /// really hit the OS here, which might come handy to test what should happen
     /// if we were to hit said key.
     fn add(&mut self, event_type: &EventType) -> Option<UnicodeInfo>;
-
-    // Resets the keyboard state as if we never touched it (no shift, caps_lock and so on)
-    // fn reset(&mut self);
 }

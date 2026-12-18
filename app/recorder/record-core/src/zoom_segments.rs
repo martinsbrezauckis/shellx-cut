@@ -150,10 +150,35 @@ pub fn keys_to_segments(track: &ZoomTrack) -> Result<Vec<ZoomSegment>> {
     Ok(result)
 }
 
-/// Rebuild canonical keys. The duration adds the engine's final neutral key;
-/// it does not truncate ramps extending beyond the final source frame.
+/// Older automatic plans could extend the final hold and return past the take.
+/// Repair only their editable view. Keep the original file and manual edits intact.
+pub fn fit_automatic_segments(segments: &mut Vec<ZoomSegment>, duration_ms: u64) {
+    segments.retain_mut(|s| {
+        if s.origin != ZoomOrigin::Auto || s.end_ms <= duration_ms {
+            return true;
+        }
+        let length = duration_ms.saturating_sub(s.start_ms);
+        if length < 3 {
+            return false;
+        }
+        // Preserve the peak and hold timestamps where possible, reserving
+        // one millisecond each for the hold and return to neutral.
+        let hold = s.end_ms.saturating_sub(s.ramp_out_ms);
+        s.end_ms = duration_ms;
+        s.ramp_in_ms = s.ramp_in_ms.min(length - 2);
+        s.ramp_out_ms = duration_ms
+            .saturating_sub(hold)
+            .clamp(1, length - s.ramp_in_ms - 1);
+        true
+    });
+}
+
+/// Rebuild canonical keys, rejecting edits outside the source clock.
 pub fn segments_to_keys(segments: &[ZoomSegment], duration_ms: u64) -> Result<ZoomTrack> {
     let segments = normalize_segments(segments)?;
+    if segments.last().is_some_and(|s| s.end_ms > duration_ms) {
+        return Err(bad("zoom extends beyond the recording"));
+    }
     if segments.is_empty() {
         return Ok(ZoomTrack::default());
     }

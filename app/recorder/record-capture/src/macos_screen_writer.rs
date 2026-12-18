@@ -115,7 +115,7 @@ struct State {
     pause_gate: Option<PauseGate>,
     pending_startup: Vec<CMSampleBuffer>,
     pending_startup_bytes: usize,
-    /// FX-01: between `install_after_pause` and the owner's verdict on the
+    /// Between `install_after_pause` and the owner's verdict on the
     /// Resume edge, the first picture is kept here and never reaches the file.
     holding_resume_picture: bool,
     held_resume_picture: Option<CMSampleBuffer>,

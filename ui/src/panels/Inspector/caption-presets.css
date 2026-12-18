@@ -1,9 +1,0 @@
-.insp__caption-presets { display: inline-flex; align-items: center; gap: 4px; }
-.insp__caption-preset {
-  width: 28px; height: 28px; padding: 0; border-radius: var(--radius-sm); cursor: pointer;
-  border: 1px solid var(--hairline-2);
-}
-.insp__caption-preset:hover { border-color: var(--ink-2); }
-.insp__caption-preset[aria-pressed='true'] { outline: var(--focus-width) solid var(--cut); outline-offset: 1px; }
-.insp__caption-preset:focus-visible { outline: var(--focus-width) solid var(--focus); outline-offset: var(--focus-offset); }
-.insp__caption-preset:disabled { cursor: default; opacity: var(--opacity-disabled); }

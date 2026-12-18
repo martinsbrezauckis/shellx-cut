@@ -10,7 +10,7 @@ use crate::manifest::{
     is_plain_regular_file, staging_name, ManifestOwner,
 };
 use crate::settings_cut::SettingsCut;
-use crate::staging::PrivateStaging;
+use crate::staging::{PrivateStaging, PrivateStagingGuard, SharedPrivateStaging};
 use crate::stitch::plan::MAX_TAKE_MS;
 
 impl ManifestOwner {
@@ -110,7 +110,7 @@ impl ManifestOwner {
             start_ms: at_ms,
         });
         let path = staging.path().to_path_buf();
-        self.staging = Some(staging);
+        self.staging = Some(PrivateStagingGuard::new(staging));
         Ok(path)
     }
 
@@ -135,8 +135,14 @@ impl ManifestOwner {
             start_ms,
         });
         let path = staging.path().to_path_buf();
-        self.staging = Some(staging);
+        self.staging = Some(PrivateStagingGuard::new(staging));
         Ok(path)
+    }
+
+    /// Share ownership of the currently open private staging directory so a
+    /// timed-out native writer can retain it in a background reaper.
+    pub fn active_staging(&self) -> Option<SharedPrivateStaging> {
+        self.staging.as_ref().map(PrivateStagingGuard::share)
     }
 
     fn ensure_can_begin(&self, sequence: u64, start_ms: u64) -> Result<(), ManifestError> {
@@ -198,7 +204,7 @@ impl ManifestOwner {
         &mut self,
         sequence: u64,
     ) -> Result<Option<std::path::PathBuf>, ManifestError> {
-        let Some(stage) = self.staging.take() else {
+        let Some(stage) = self.staging.take().and_then(|guard| guard.take()) else {
             // Publication may have moved the file before a later journal error.
             return Ok(None);
         };
@@ -268,7 +274,12 @@ impl ManifestOwner {
                 "checkpoint facts or sequence are invalid".into(),
             ));
         }
-        if self.staging.as_ref().map(PrivateStaging::path) != Some(staging)
+        if self
+            .staging
+            .as_ref()
+            .and_then(PrivateStagingGuard::path)
+            .as_deref()
+            != Some(staging)
             || !is_plain_regular_file(staging)?
         {
             return Err(ManifestError::Invalid(

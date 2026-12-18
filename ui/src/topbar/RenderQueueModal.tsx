@@ -209,6 +209,9 @@ export function RenderQueueContent({ onClose, onPreflight, owner, videoToolsMiss
       setStopping(false)
     }
   }
+  const doneButton = (
+    <Button variant="primary" data-cut-render-queue-done-close onClick={() => { owner.acknowledge(); onClose() }}>Done</Button>
+  )
   const phaseWords = phase === 'done' ? 'Queue complete' : phase === 'status_unknown' ? 'Checking the render queue again…'
     : phase === 'submitting' ? 'Starting the render queue…' : 'Rendering deliveries…'
 
@@ -292,9 +295,16 @@ export function RenderQueueContent({ onClose, onPreflight, owner, videoToolsMiss
           {phase === 'done' && (
             <div className="rq-actions">
               <span className="rq-count" data-cut-render-queue-done>View finished exports in Review &gt; Render history &amp; checks.</span>
-              <Button variant="primary" data-cut-render-queue-done-close onClick={() => { owner.acknowledge(); onClose() }}>Done</Button>
+              {doneButton}
             </div>
           )}
+        </div>
+      )}
+
+      {!owner.foreign && phase === 'cancelled' && (
+        <div className="rq-progress" data-cut-render-queue-progress={phase}>
+          <Notice tone="neutral">Render queue cancelled.</Notice>
+          <div className="rq-actions">{doneButton}</div>
         </div>
       )}
 

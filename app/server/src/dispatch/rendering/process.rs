@@ -1,5 +1,6 @@
 //! Server-to-media bridge for one cancellable final-render operation.
 
+use super::{AppState, FrameResourceClass};
 use crate::jobs::JobCancellation;
 use cut_core::CutError;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,6 +18,48 @@ pub(super) fn autopilot_wait_timeout(render_job: &str) -> CutError {
         format!("Auto-fix stopped waiting; export {render_job} may still be running"),
         format!("Auto-fix stopped waiting after 180 seconds without canceling export job {render_job}."),
     ).with_suggested_action(format!("Wait for export {render_job} to finish, or stop it from the status bar before starting Auto-fix again."))
+}
+
+/// Scrub frame bytes with the fast proxy-seek path + LRU cache.
+///
+/// `height` scales the output (preview size; `?h=`). `compose` forces the EXACT
+/// composed frame (captions + overlays, project geometry — the agent's verify
+/// eyes); the default (false) takes the FAST path when the position is eligible
+/// (`plan_scrub_frame`) and silently falls back to the composed path otherwise
+/// (never a wrong frame). Returns `(bytes, used_fast)` so the caller can report
+/// which path served the frame (latency-table evidence / UI hinting).
+pub(crate) async fn scrub_frame_bytes(
+    state: &AppState,
+    at_ms: u64,
+    height: u32,
+    compose: bool,
+) -> Result<(Vec<u8>, bool), CutError> {
+    crate::state::PendingFrameReads::during_frame(super::scrub_frame_bytes_with_class(
+        state,
+        at_ms,
+        height,
+        compose,
+        FrameResourceClass::Preview,
+    ))
+    .await
+}
+
+/// Full-resolution still export is not a scrub-preview request. It shares the
+/// subprocess admission/cache controls but keeps the explicit export contract.
+pub(super) async fn scrub_frame_bytes_for_export(
+    state: &AppState,
+    at_ms: u64,
+    height: u32,
+    compose: bool,
+) -> Result<(Vec<u8>, bool), CutError> {
+    crate::state::PendingFrameReads::during_frame(super::scrub_frame_bytes_with_class(
+        state,
+        at_ms,
+        height,
+        compose,
+        FrameResourceClass::Export,
+    ))
+    .await
 }
 
 struct CancelOnDrop(Arc<AtomicBool>);
@@ -55,7 +98,13 @@ pub(in crate::dispatch) async fn run_frame<T: Send + 'static>(
     let timeout = FOREGROUND_FRAME_TIMEOUT;
     #[cfg(test)]
     let timeout = state.frame_timeout_override.unwrap_or(timeout);
+    #[cfg(test)]
+    let before_decode = state.frame_before_decode.clone();
     let result = super::run_blocking(what, move || {
+        #[cfg(test)]
+        if let Some(hold) = before_decode {
+            hold();
+        }
         run_frame_with_control(shutdown, abandoned, generation, expected, timeout, render)
     })
     .await;

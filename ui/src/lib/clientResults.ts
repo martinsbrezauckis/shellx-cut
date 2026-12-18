@@ -1,13 +1,10 @@
-// clientResults.ts — typed result payloads for verb client responses.
-//
-// Role: result-side contracts for non-trivial verb payloads. Keep these out of
+// Keep result contracts for non-trivial verb payloads out of
 // client.ts so the verb client stays focused on args, transport, and public
 // compatibility re-exports.
 
 import type {
   BrandKit, CheckResult, ClipTransform, CutError, Keyframe,
-  JobRecord,
-  OpRecord,
+  JobRecord, OpRecord,
   Project,
   RenderReceipt, SequenceSummary,
   TimelineTranscript,
@@ -31,6 +28,7 @@ import type {
   AgentChatPatchResult,
 } from './chatConversationModel'
 
+/** A zoom spans start_ms to end_ms in the original recording. */
 export interface RecordingZoomSegment {
   id: string
   start_ms: number
@@ -47,6 +45,7 @@ export interface RecordingZoomListResult {
   take: string
   source: { w: number; h: number }
   duration_ms: number
+  /** The projected timeline span is null when no moving part of this clip overlaps the zoom. */
   segments: (RecordingZoomSegment & { timeline: { start_ms: number; end_ms: number } | null })[]
   stale: boolean
   applied_plan: string
@@ -1929,6 +1928,7 @@ export interface VerbResults {
   'media.waveform': Waveform
   'media.transcribe': { job_id: string }
   'media.check': MediaCheckResult
+  'media.remove': { removed: true; asset: string; source_deleted: boolean; source_kept: string | null; freed: string[] }
   'project.health': ProjectHealthResult
   'screen_record.system_audio_probe': ScreenRecordSystemAudioProbeResult
   'screen_record.preview_capability': ScreenRecordSourcePreviewCapability

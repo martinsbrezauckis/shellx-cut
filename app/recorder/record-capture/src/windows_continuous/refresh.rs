@@ -16,14 +16,13 @@ pub(super) enum RefreshOutcome {
 pub(super) struct PreparedRefresh {
     // Native owner drops before its private output path.
     control: LiveWgcControl,
-    stage: PrivateStaging,
+    stage: PrivateStagingGuard,
     timing: WgcTimingRecorder,
 }
 
 impl PreparedRefresh {
     pub(super) fn is_ready(&self) -> bool {
-        !self.control.source_closed.load(Ordering::Acquire)
-            && !self.control.capture_halted.load(Ordering::Acquire)
+        live(&self.control)
     }
 }
 
@@ -37,18 +36,50 @@ pub(super) fn prepare_refresh(
         u64,
         bool,
         Option<&crate::ResumeScreenSelection>,
+        Option<SharedPrivateStaging>,
     ) -> Result<(LiveWgcControl, WgcTimingRecorder)>,
 ) -> std::result::Result<PreparedRefresh, &'static str> {
-    let stage = PrivateStaging::create_windows_wgc(&PathBuf::from(&cfg.out_dir)).map_err(|_| {
-        "The resumed screen writer could not be created. Check the recording folder and try again."
-    })?;
+    let stage = PrivateStagingGuard::new(
+        PrivateStaging::create_windows_wgc(&PathBuf::from(&cfg.out_dir)).map_err(|_| {
+            "The resumed screen writer could not be created. Check the recording folder and try again."
+        })?,
+    );
+    let stage_path = stage.path().ok_or(RESTART_FAILURE)?;
     let (control, timing) =
-        start_control(stage.path(), resume_ms, true, selection).map_err(|_| RESTART_FAILURE)?;
+        start_control(&stage_path, resume_ms, true, selection, Some(stage.share()))
+            .map_err(|_| RESTART_FAILURE)?;
     Ok(PreparedRefresh {
         control,
         stage,
         timing,
     })
+}
+
+/// Let the existing capture loop poll an unchanged source for up to two
+/// 30 fps periods. Starting another native session can block the owner while
+/// the original callback already holds a picture and sound is still gated.
+/// Use the private opening, never the poll time, as the start of this budget.
+pub(super) fn resume_opening(
+    gate: &PauseGate,
+    control: &LiveWgcControl,
+    active: &Option<ActiveWriter>,
+    force_replacement: bool,
+) -> Option<Instant> {
+    let opened = gate.screen_active_since()?;
+    if force_replacement {
+        return Some(opened);
+    }
+    if !live(control) {
+        // Leave the original close or halt visible to the refusal path.
+        return None;
+    }
+    let empty = active
+        .as_ref()
+        .is_some_and(|writer| writer.timing.accepted_frames() == 0);
+    if empty && opened.elapsed() < Duration::from_millis(67) {
+        return None;
+    }
+    Some(opened)
 }
 
 /// Start once after the gate opens so even a static source yields a fresh frame.
@@ -69,6 +100,7 @@ pub(super) fn activate_after_resume(
         u64,
         bool,
         Option<&crate::ResumeScreenSelection>,
+        Option<SharedPrivateStaging>,
     ) -> Result<(LiveWgcControl, WgcTimingRecorder)>,
 ) -> Result<RefreshOutcome> {
     if stop.load(Ordering::Acquire)
@@ -124,9 +156,13 @@ pub(super) fn activate_after_resume(
     )
 }
 
-fn original_ready(control: &LiveWgcControl, active: &Option<ActiveWriter>) -> bool {
+fn live(control: &LiveWgcControl) -> bool {
     !control.source_closed.load(Ordering::Acquire)
         && !control.capture_halted.load(Ordering::Acquire)
+}
+
+fn original_ready(control: &LiveWgcControl, active: &Option<ActiveWriter>) -> bool {
+    live(control)
         && active
             .as_ref()
             .is_some_and(|writer| writer.timing.accepted_frames() > 0)
@@ -242,6 +278,8 @@ pub(super) fn refresh_empty_after_resume(
 }
 
 fn unused_refresh(mut prepared: PreparedRefresh) -> RefreshOutcome {
+    // No new private pictures while another stream is still preparing.
+    prepared.control.suspend_picture(true);
     RefreshOutcome::Complete(Some(Box::new(move || {
         prepared.control.close_at(Instant::now()).err().map(|_| {
             "The unused screen refresh could not close cleanly (native capture close error).".into()

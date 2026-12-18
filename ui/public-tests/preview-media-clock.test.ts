@@ -2,200 +2,12 @@ import assert from 'node:assert/strict'
 import { activeVideo } from '../src/panels/Preview/model'
 import { runFreeRunClock, type FreeRunState, type FreeRunVideo } from '../src/panels/Preview/freeRunClock'
 import { overlayResyncDriftS, nextPlaybackBoundaryMs, PlaybackSeekTracker, PlaybackSessionClock, playbackVideoKey, playbackBindingKey } from '../src/panels/Preview/playbackClock'
+import { FakeVideo, Sim, clip, project, play, slowRecovery, slowOriginal, type Outcome } from './lib/previewMediaSimulation'
 
 // Forward playback of a clip whose <video> element was just mounted, driven
 // through the media event orders observed on the three desktop webviews. The
 // timeline clock must keep advancing, never rewind and never jump ahead, even
 // when the element stops delivering progress.
-
-const clip = (id: string, a: number, b: number) => ({ id, asset: 'a', src_in_ms: a, src_out_ms: b })
-const project: any = { assets: { a: { proxy: '/a.mp4' } }, tracks: [
-  { id: 'v1', kind: 'video', clips: [clip('first', 0, 30000), { kind: 'gap', duration_ms: 30000 }, clip('last', 60000, 90000)] },
-  { id: 'v2', kind: 'video', clips: [{ kind: 'gap', duration_ms: 30000 }, clip('middle', 30000, 60000)] },
-] }
-
-interface Behaviour {
-  /** Delay from mount until metadata, data and canplay arrive together. */
-  loadMs?: number
-  /** Seek latency; null makes that seek never complete. `reloads` counts load() calls. */
-  seekMs?: (seekIndex: number, reloads: number) => number | null
-  /** Frame callbacks with mediaTime (WKWebView/WebView2); none on WebKitGTK here. */
-  frameCallbacks?: boolean
-  /** Report a frame from the element's initial position before the start seek. */
-  staleInitialFrame?: boolean
-  /** Media time (s) at which the element stops advancing without any event. */
-  freezeAtS?: number
-  /** Like freezeAtS, but the element stays frozen through seeks until it is reloaded. */
-  freezeUntilReloadAtS?: number
-  /** Media time (s) at which the element fails with this MediaError code. */
-  errorAt?: { s: number; code: number }
-  /** Media time (s) at which the element's position jumps forward unasked. */
-  jumpAt?: { s: number; toS: number }
-  /** Already loaded and paused at this media time when the clock starts (the base deck parked it). */
-  parkedAtS?: number
-  /** Already loaded and PLAYING at this media time (a cut inside one recording). */
-  playingAtS?: number
-  /** Delay between play() and the first advancing media frame. */
-  playDelayMs?: number
-}
-
-class FakeVideo implements FreeRunVideo {
-  readyState = 0
-  seeking = false
-  paused = true
-  ended = false
-  playbackRate = 1
-  error: MediaError | null = null
-  seeks: number[] = []
-  reloads = 0
-  private time = 0
-  private listeners = new Map<string, Set<() => void>>()
-  private pendingSeek: { doneAt: number } | null = null
-  private loadAt: number
-  private playingAt = 0
-  private frozen = false
-  constructor(private readonly sim: Sim, readonly b: Behaviour) {
-    this.loadAt = sim.now + (b.loadMs ?? 160)
-    if (b.parkedAtS !== undefined) { this.readyState = 4; this.time = b.parkedAtS }
-    if (b.playingAtS !== undefined) { this.readyState = 4; this.time = b.playingAtS; this.paused = false }
-  }
-  get currentTime() { return this.time }
-  set currentTime(s: number) {
-    this.time = s
-    this.ended = false
-    this.seeking = true
-    const latency = (this.b.seekMs ?? (() => 12))(this.seeks.length, this.reloads)
-    this.seeks.push(s)
-    this.pendingSeek = latency === null ? null : { doneAt: this.sim.now + latency }
-    if (this.b.freezeUntilReloadAtS === undefined || this.reloads > 0) this.frozen = false
-    this.emit('seeking')
-  }
-  parkAt(s: number) { this.paused = true; this.seeking = false; this.pendingSeek = null; this.readyState = 4; this.time = s }
-  play() {
-    if (this.paused) {
-      this.playingAt = this.sim.now + (this.b.playDelayMs ?? 0)
-      this.paused = false
-      this.emit('play')
-    }
-    return Promise.resolve()
-  }
-  pause() { this.paused = true }
-  load() {
-    this.reloads += 1
-    this.frozen = false
-    this.error = null
-    this.readyState = 0
-    this.time = 0
-    this.seeking = false
-    this.pendingSeek = null
-    this.loadAt = this.sim.now + (this.b.loadMs ?? 160)
-  }
-  addEventListener(type: string, cb: () => void) {
-    if (!this.listeners.has(type)) this.listeners.set(type, new Set())
-    this.listeners.get(type)!.add(cb)
-  }
-  removeEventListener(type: string, cb: () => void) { this.listeners.get(type)?.delete(cb) }
-  emit(type: string) { for (const cb of [...(this.listeners.get(type) ?? [])]) cb() }
-  /** Advance the element by one display frame; returns true when a new frame was presented. */
-  step(dt: number): boolean {
-    if (this.readyState === 0 && !this.error && this.sim.now >= this.loadAt) {
-      this.readyState = 4
-      if (this.b.staleInitialFrame) this.sim.presentFrame(this.time)
-      for (const type of ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough']) this.emit(type)
-      return false
-    }
-    if (this.pendingSeek && this.sim.now >= this.pendingSeek.doneAt) {
-      this.pendingSeek = null
-      this.seeking = false
-      this.emit('seeked')
-    }
-    if (this.error || this.paused || this.seeking || this.readyState < 2 || this.frozen || this.sim.now < this.playingAt) return false
-    this.time += (dt / 1000) * this.playbackRate
-    const { freezeAtS, freezeUntilReloadAtS, errorAt, jumpAt } = this.b
-    if (freezeAtS !== undefined && this.time >= freezeAtS && this.seeks.length <= 1) { this.time = freezeAtS; this.frozen = true }
-    if (freezeUntilReloadAtS !== undefined && this.time >= freezeUntilReloadAtS && this.reloads === 0) { this.time = freezeUntilReloadAtS; this.frozen = true }
-    if (errorAt && this.time >= errorAt.s && this.seeks.length <= 1) {
-      this.error = { code: errorAt.code } as MediaError
-      this.time = 0
-      this.emit('error')
-      return false
-    }
-    if (jumpAt && this.time >= jumpAt.s && this.time < jumpAt.toS && this.seeks.length <= 1) this.time = jumpAt.toS
-    if (this.time >= 90) { this.time = 90; this.ended = true; this.paused = true; this.emit('ended') }
-    return true
-  }
-}
-
-class Sim {
-  now = 1000
-  private frameCbs = new Map<number, (now: number) => void>()
-  private videoCbs = new Map<number, (now: number, meta: { mediaTime: number }) => void>()
-  private nextId = 1
-  scheduler = {
-    now: () => this.now,
-    requestFrame: (cb: (now: number) => void) => { const id = this.nextId++; this.frameCbs.set(id, cb); return id },
-    cancelFrame: (id: number) => { this.frameCbs.delete(id) },
-  }
-  callbacks = {
-    request: (cb: (now: number, meta: { mediaTime: number }) => void) => { const id = this.nextId++; this.videoCbs.set(id, cb); return id },
-    cancel: (id: number) => { this.videoCbs.delete(id) },
-  }
-  presentFrame(mediaTime: number) {
-    const cbs = [...this.videoCbs.values()]
-    this.videoCbs.clear()
-    for (const cb of cbs) cb(this.now, { mediaTime })
-  }
-  runFrame(video: FakeVideo, dt: number) {
-    this.now += dt
-    const presented = video.step(dt)
-    if (presented && video.b.frameCallbacks) this.presentFrame(video.currentTime)
-    const cbs = [...this.frameCbs.values()]
-    this.frameCbs.clear()
-    for (const cb of cbs) cb(this.now)
-  }
-}
-
-interface Outcome { samples: number[]; video: FakeVideo; stopped: boolean; plateauMs: number; backMs: number; forwardMs: number }
-
-function play(b: Behaviour, startMs = 60030, durationMs = 4000, userSeek?: { atMs: number; toMs: number }): Outcome {
-  const sim = new Sim()
-  const video = new FakeVideo(sim, b)
-  let seekRevision = 0
-  const state: { current: FreeRunState } = { current: {
-    rate: 1, playheadMs: startMs, durationMs: 90000, frameMs: 1000 / 24, seekRevision, video: activeVideo(project, startMs, new Set()), voiceoverPlayback: null,
-  } }
-  const tracker = new PlaybackSeekTracker(startMs, seekRevision)
-  const expectedKey = playbackVideoKey(state.current.video)
-  let stopped = false
-  const render = (playheadMs: number) => {
-    state.current = { ...state.current, playheadMs, seekRevision, video: activeVideo(project, playheadMs, new Set()) }
-  }
-  const cleanup = runFreeRunClock({
-    video, callbacks: sim.callbacks, expectedKey, state, tracker, scheduler: sim.scheduler,
-    publish: (positionMs) => render(tracker.published(positionMs)),
-    stop: () => { stopped = true },
-  })
-  const samples: number[] = []
-  for (let elapsed = 0; elapsed < durationMs && !stopped; elapsed += 16) {
-    if (userSeek && elapsed >= userSeek.atMs && elapsed < userSeek.atMs + 16) { seekRevision += 1; render(userSeek.toMs) }
-    sim.runFrame(video, 16)
-    samples.push(state.current.playheadMs)
-    if (playbackVideoKey(state.current.video) !== expectedKey) break
-  }
-  cleanup()
-  let plateauMs = 0
-  let run = 0
-  let backMs = 0
-  let forwardMs = 0
-  for (let i = 1; i < samples.length; i += 1) {
-    const d = samples[i] - samples[i - 1]
-    run = d === 0 ? run + 16 : 0
-    plateauMs = Math.max(plateauMs, run)
-    if (-d > backMs && !(userSeek && Math.abs(samples[i] - userSeek.toMs) < 100)) backMs = -d
-    if (d > forwardMs && !(userSeek && Math.abs(samples[i] - userSeek.toMs) < 100)) forwardMs = d
-  }
-  return { samples, video, stopped, plateauMs, backMs, forwardMs }
-}
 
 const failures: string[] = []
 function expectSmooth(name: string, o: Outcome, startMs = 60030, minAdvanceMs = 3000) {
@@ -210,10 +22,85 @@ function expectSmooth(name: string, o: Outcome, startMs = 60030, minAdvanceMs = 
   else console.log(`PASS ${name} (held at most ${o.plateauMs} ms, reached ${last})`)
 }
 
-// Until frame callbacks have been seen (WebKitGTK never delivers any), a playing
+// Until frame callbacks have been seen, a playing
 // overlay tolerates 250 ms of drift before it is seeked; afterwards 60 ms.
 expectSmooth('no-frame-callback order before any callback', play({}))
 assert.equal(overlayResyncDriftS(), 0.25, 'no frame callbacks seen: tolerant overlay sync')
+// Slow recovery seeks and late seeked events with no frame callbacks at 60 fps.
+for (const [latency, delay, speed, resumeDelayMs, original] of [
+  [16, 48, 1], [240, 96, 0.5], [874, 0, 0.5, 160], [1050, 0, 0.5], [1600, 96, 0.5], [1900, 0, 0.5],
+  // Slow original footage can still be seeking after two seconds, or have
+  // landed without producing a moving frame by the next recovery attempt.
+  [1984, 0, 0.5, 800, true], [2336, 0, 0.5, 0, true], [3216, 0, 0.5, 880, true],
+] as const) {
+  const { video, state, completed, movingFrames, placement } = slowRecovery(latency, delay, speed, resumeDelayMs, original)
+  assert.equal(video.reloads, 0, `advancing video reloaded with ${latency} ms seeks and ${delay} ms event delay`)
+  if (original) {
+    assert.equal(state.current.playheadMs, 10000)
+    assert.ok(completed >= 2, 'correct persistent drift after allowing playback to resume')
+    assert.ok(movingFrames >= 60, `only ${movingFrames} moving frames with ${latency} ms seeks`)
+  } else if (speed === 1) {
+    assert.equal(video.seeks.length, 1, 'only the first stall required a seek')
+    assert.ok(Math.abs(video.currentTime * 1000 - placement.srcInMs - state.current.playheadMs) < 1)
+  } else assert.ok(completed >= 4, 'slow decoder must complete recovery seeks and keep following the timeline')
+}
+// Slow recovery must yield immediately to a user seek and still have a
+// finite deadline when a previously playing decoder never lands the seek.
+{
+  const stalled = { parkedAtS: 60, freezeAtS: 60.5, seekMs: (i: number) => i === 0 ? null : 16 }
+  const jumped = play(stalled, 60000, 4000, { atMs: 2000, toMs: 75000 })
+  assert.equal(jumped.video.seeks[1], 75, 'explicit seek supersedes pending recovery')
+  assert.ok(jumped.video.currentTime > 76.8 && jumped.video.reloads === 0)
+  const dead = play(stalled, 60000, 7000)
+  assert.equal(dead.video.reloads, 1, 'a wedged recovery must reload')
+  assert.ok(Math.abs(dead.video.currentTime * 1000 - dead.samples.at(-1)!) < 300)
+}
+// A heavy source can advance in half-second bursts between sparse video
+// callbacks. Model the media clock independently of actual presentation.
+for (const callbacks of [true, false]) {
+  const { sim, video, cleanup } = slowOriginal()
+  for (let t = 0; t < 10000; t += 16) {
+    if (!video.seeking && (t === 256 || t === 464 || t === 864 || (t >= 1312 && (t - 1312) % 496 === 0))) {
+      video.parkAt(t === 256 ? 0.033 : (t - 192) / 1000)
+      void video.play()
+      if (callbacks && t >= 1312 && (t - 1312) % 1488 === 0) sim.presentFrame(video.currentTime)
+    }
+    sim.runFrame(video, 16)
+  }
+  cleanup()
+  if (callbacks) {
+    assert.equal(video.seeks.length, 0, 'a moving original catches up between sparse presentations')
+    assert.ok(video.currentTime > 9)
+  } else assert.ok(video.seeks.length > 0, 'fallback polling cannot excuse an indefinitely frozen picture')
+}
+// A decoder that keeps presenting but falls further behind must still
+// correct excessive drift. Recent callbacks alone are insufficient.
+{
+  const { sim, video, cleanup } = slowOriginal()
+  video.b.decodeRate = 0.5
+  for (let t = 0; t < 3000 && !video.seeking; t += 16) {
+    sim.runFrame(video, 16)
+    if (t % 96 === 0) sim.presentFrame(video.currentTime)
+  }
+  cleanup()
+  assert.ok(video.seeks[0] >= 2 && video.seeks[0] < 3, 'correct growing lag after the bounded drift window')
+}
+// Under load, only the frame at a recovery target may arrive, even before
+// seeked. Keep that decoder, but still reload for stale callbacks or a wedge.
+for (const scenario of ['landed', 'stale', 'wedged', 'proxy', '4k']) {
+  const { sim, video, cleanup } = slowOriginal(scenario === '4k' ? 3840 : 7680, scenario === 'proxy' ? 'proxy' : 'source')
+  if (scenario === 'wedged') video.b.seekMs = () => null
+  for (let t = 0; t < 5800; t += 16) {
+    if (t === 3200) {
+      assert.equal(video.seeking, true)
+      sim.presentFrame(scenario === 'stale' ? 0 : video.currentTime)
+    }
+    sim.runFrame(video, 16)
+  }
+  cleanup()
+  assert.equal(video.reloads, scenario === 'landed' ? 0 : 1, scenario)
+  if (scenario === 'landed') assert.ok(video.seeks[1] > 5, 'a fresh recovery still follows the timeline')
+}
 // WKWebView / WebView2: frame callbacks, start seek completes after canplay.
 expectSmooth('frame-callback order', play({ frameCallbacks: true }))
 assert.equal(overlayResyncDriftS(), 0.06, 'frame callbacks seen: precise overlay sync as before')
@@ -231,7 +118,9 @@ else if (Math.abs(stuck.video.currentTime * 1000 - stuck.samples[stuck.samples.l
   failures.push(`start seek that never completes: picture ${stuck.video.currentTime} s does not follow the playhead`)
 }
 // WebKitGTK: a start seek that never completes, and the element never recovers.
-expectSmooth('element that never completes any seek', play({ seekMs: () => null }))
+const wedged = play({ seekMs: () => null })
+expectSmooth('element that never completes any seek', wedged)
+assert.ok(wedged.video.reloads === 1 && wedged.video.seeks.length >= 4, 'retry a stuck seek and retry again after reloading')
 // WebKitGTK: no seek completes until the element is reloaded; the picture must recover.
 const reload = play({ seekMs: (_i, reloads) => (reloads > 0 ? 12 : null) })
 expectSmooth('element whose seeks only complete after a reload', reload)
@@ -248,7 +137,9 @@ if (Math.abs(frozen.video.currentTime * 1000 - frozen.samples[frozen.samples.len
 // WebKitGTK: the element plays, then its currentTime stops without any event.
 expectSmooth('element that stops advancing while playing', play({ freezeAtS: 62.5 }))
 // WebKitGTK: MediaError after the start seek (currentTime reads 0 afterwards).
-expectSmooth('decoder error after the start seek', play({ errorAt: { s: 60.2, code: 4 } }))
+const broken = play({ errorAt: { s: 60.2, code: 4 } })
+expectSmooth('decoder error after the start seek', broken)
+assert.equal(broken.video.reloads, 1, 'a MediaError still triggers a reload')
 // WebKitGTK: the element's position jumps forward unasked.
 expectSmooth('unrequested forward media jump', play({ jumpAt: { s: 61.6, toS: 72.7 } }))
 // Base deck: the next clip's element is parked on its first frame (60.000 s)

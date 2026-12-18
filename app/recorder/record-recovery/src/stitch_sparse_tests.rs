@@ -88,7 +88,7 @@ fn still_screen_capture(root: &Path) {
 }
 
 /// RGB of the stitched frame shown at `at_ms`.
-fn color_at(path: &Path, at_ms: u64) -> [u8; 3] {
+pub(crate) fn color_at(path: &Path, at_ms: u64) -> [u8; 3] {
     let out = Command::new("ffmpeg")
         .args([
             "-v",
@@ -310,7 +310,7 @@ fn real_screencapturekit_capture_folder_stitches_on_the_capture_clock() {
     }
     let end_ms = segments.last().unwrap().facts.end_ms;
     let media = verify_media("ffmpeg", "ffprobe", &stitched.path).unwrap();
-    println!(
+    eprintln!(
         "segments={} end_ms={end_ms} stitched_ms={} frames={} rate={:?} notes={:?} took_ms={}",
         segments.len(),
         media.duration_ms,

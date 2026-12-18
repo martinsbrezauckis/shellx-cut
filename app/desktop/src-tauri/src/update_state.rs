@@ -59,9 +59,7 @@ use crate::update_install_mode::InstallMode;
 #[cfg(desktop)]
 use crate::update_retry::{verified_download_with_retry, AttemptFailure, VerifiedUpdate};
 
-/// How often the periodic re-check runs while the app stays open. Chosen so a
-/// long editing session learns about a new release the same day without
-/// polling GitHub aggressively (≤4 extra requests per 24h session).
+/// Periodic checks add at most four GitHub requests per day while Cut stays open.
 pub(crate) const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Tauri event carrying the snapshot JSON to the webview on every change.
@@ -253,6 +251,33 @@ fn check_error_message(error: &tauri_plugin_updater::Error) -> &'static str {
     }
 }
 
+#[cfg(desktop)]
+fn download_failure(
+    error: tauri_plugin_updater::Error,
+    version: &str,
+    raw_json: &serde_json::Value,
+    log: Option<&std::path::Path>,
+) -> AttemptFailure<tauri_plugin_updater::Error> {
+    // Tauri rejects a mismatched signed version before returning any bytes
+    // for Cut's identity check. Use the same refusal and fresh-offer retry.
+    if matches!(
+        error,
+        tauri_plugin_updater::Error::SignedVersionMismatch { .. }
+    ) {
+        crate::update_artifact::write_identity_failure(
+            log,
+            version,
+            tauri_plugin_updater::target().as_deref(),
+            raw_json,
+            None,
+            crate::update_artifact::IdentityCheck::VersionMismatch,
+        );
+        return AttemptFailure::Identity;
+    }
+    eprintln!("[shellx-cut] updater: {}", download_error_sentence(&error));
+    AttemptFailure::Download(error)
+}
+
 /// The sentence shown when the update download fails. It is chosen by Cut and
 /// never carries the updater's own error text (which can hold a URL or a
 /// library message): a bad signature, a tampered file and a broken connection
@@ -355,9 +380,11 @@ impl UpdateService {
         self.snapshot.lock().unwrap().to_json()
     }
 
-    /// Mutate the snapshot under the lock, then broadcast the new state to the
-    /// webview. Every state change goes through here so the UI can never miss
-    /// a transition.
+    pub(crate) fn installing(&self) -> bool {
+        self.snapshot.lock().map_or(true, |s| s.installing)
+    }
+
+    /// Broadcast every transition after releasing the snapshot lock.
     fn update_and_broadcast(&self, app: &tauri::AppHandle, f: impl FnOnce(&mut Snapshot)) {
         let payload = {
             let mut snap = self.snapshot.lock().unwrap();
@@ -637,8 +664,12 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
                 let bytes = match update.download(|_chunk, _total| {}, || {}).await {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        eprintln!("[shellx-cut] updater: {}", download_error_sentence(&error));
-                        return Err(AttemptFailure::Download(error));
+                        return Err(download_failure(
+                            error,
+                            &update.version,
+                            &update.raw_json,
+                            crate::desktop_engine_log_path().as_deref(),
+                        ));
                     }
                 };
                 crate::update_artifact::verify(&update, &bytes)
@@ -948,6 +979,61 @@ mod tests {
             Err(Some(Duration::from_secs(1)))
         );
         assert_eq!(gate.reserve(start + Duration::from_secs(60)), Ok(()));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn signed_version_mismatch_rechecks_once_then_refuses_without_installable_bytes() {
+        use std::future::ready;
+        const OFFER: &str = "0.6.207";
+        let dir = crate::engine_log::test_folder("signed-version");
+        let path = dir.join("engine.log");
+        let mut checks = 0;
+        let mut downloads = 0;
+        let result = tauri::async_runtime::block_on(verified_download_with_retry(
+            OFFER,
+            Some(OFFER),
+            |version| version,
+            || {
+                checks += 1;
+                ready(Some(OFFER))
+            },
+            |version| {
+                downloads += 1;
+                ready(Err(download_failure(
+                    tauri_plugin_updater::Error::SignedVersionMismatch {
+                        signed: "PRIVATE_MARKER".into(),
+                        announced: OFFER.into(),
+                    },
+                    version,
+                    &serde_json::Value::Null,
+                    Some(&path),
+                )))
+            },
+        ));
+        let log = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(result, Err(AttemptFailure::Identity)));
+        assert_eq!((checks, downloads), (1, 2));
+        assert_eq!(log.matches("field=version check=mismatch").count(), 2);
+        assert_eq!(log.matches("actual_sha256=unavailable").count(), 2);
+        assert!(!log.contains("PRIVATE_MARKER"));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn other_download_errors_do_not_start_an_identity_retry() {
+        use tauri_plugin_updater::Error;
+        for error in [
+            Error::Network("offline".into()),
+            Error::SignatureUtf8("invalid".into()),
+            Error::MissingSignedVersion,
+        ] {
+            assert!(matches!(
+                download_failure(error, "0.6.207", &serde_json::Value::Null, None),
+                AttemptFailure::Download(_)
+            ));
+        }
     }
 
     #[cfg(desktop)]

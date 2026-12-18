@@ -3,7 +3,7 @@ import { sourceUrl, type GeneratedAssetRecord, type Project } from '../../lib/cl
 import { AvailabilityGroup, greyAnswer, ReasonLine, useControl } from '../../lib/availability'
 import { Icon } from '../../icons'
 import { Button, Checkbox } from '../../ds/controls'
-import { Disclosure } from '../../ds/containers'
+import { Disclosure, MediaPlayer } from '../../ds/containers'
 import { nextRowIndex } from '../../ds/containers/List'
 import { Dialog } from '../../ds/overlays'
 import { Loading } from '../../ds/feedback'
@@ -287,7 +287,7 @@ export default function GenerationHistory({
               onReplace={onReplace}
             />
           )}
-          <div ref={listRef} className="gen-history__list" role="listbox" aria-label="Generated takes">
+          <div ref={listRef} className="gen-history__list" role="grid" aria-label="Generated takes">
             {items.map((item) => {
               const isSelected = selectedAssetId === item.asset_id
               const isCompared = compareIds.includes(item.asset_id)
@@ -329,15 +329,16 @@ export default function GenerationHistory({
         onClose={() => setCompareOpen(false)}
       >
         <div className="gen-compare__grid">
-          {compareItems.map((item) => (
+          {compareItems.map((item, index) => (
             <article className="gen-compare__take" key={item.asset_id} data-cut-generated-compare-take={item.asset_id}>
-              <div className="gen-compare__media">
-                {item.kind === 'video' ? (
-                  <MediaVideo src={sourceUrl(item.asset_id)} controls muted preload="metadata" aria-label="Generated video take" />
-                ) : (
-                  <MediaImage src={sourceUrl(item.asset_id)} alt="" />
-                )}
-              </div>
+              {item.kind === 'video' ? (
+                <MediaPlayer className="gen-compare__media" label={`Generated video take ${index + 1}`}
+                  failure="This take could not play. Close the comparison and try again.">
+                  <MediaVideo src={sourceUrl(item.asset_id)} muted preload="metadata" playsInline />
+                </MediaPlayer>
+              ) : (
+                <div className="gen-compare__media"><MediaImage src={sourceUrl(item.asset_id)} alt="" /></div>
+              )}
               <div className="gen-compare__details">
                 <Hint as="p" describe={false} tip={item.prompt}>{item.prompt || 'Generated media'}</Hint>
                 <small>{item.variation ?? 'Base take'} · {item.model ?? item.provider ?? 'provider default'}</small>

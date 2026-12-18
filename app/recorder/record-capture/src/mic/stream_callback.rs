@@ -152,6 +152,7 @@ mod linux_first_packet_tests {
     }
 }
 
+#[cfg(not(windows))]
 /// Keep the first native callback clock paired with an Instant that was
 /// sampled before the device could call us. Delivery delays can only make
 /// this mapping earlier, including if this thread stalls across Resume.
@@ -162,6 +163,7 @@ pub(super) struct CaptureTimestamp {
     raw_before_build: Option<u64>,
 }
 
+#[cfg(not(windows))]
 impl CaptureTimestamp {
     pub(super) fn new() -> Self {
         Self {
@@ -210,4 +212,78 @@ fn monotonic_raw_ns() -> Option<u64> {
         .ok()?
         .checked_mul(1_000_000_000)?
         .checked_add(u64::try_from(stamp.tv_nsec).ok()?)
+}
+
+#[cfg(windows)]
+pub(super) struct CaptureTimestamp(WasapiClock<cpal::StreamInstant>);
+
+#[cfg(windows)]
+impl CaptureTimestamp {
+    pub(super) fn new() -> Self {
+        Self(WasapiClock::new(Instant::now()))
+    }
+
+    pub(super) fn capture_time(
+        &mut self,
+        info: &cpal::InputCallbackInfo,
+        delivered_at: Instant,
+    ) -> Option<Instant> {
+        let stamp = info.timestamp();
+        self.0.project(
+            stamp.capture,
+            stamp.callback,
+            delivered_at,
+            cpal::StreamInstant::duration_since,
+        )
+    }
+}
+
+/// WASAPI GetBuffer timestamps the first sample. IAudioClock::GetPosition
+/// can start at zero and repeat across packets, so its lag is not a clock
+/// for placing PCM. Pair the first sample with an earlier Instant, before
+/// stream creation, so a late callback cannot advance sound across Resume.
+#[cfg(windows)]
+pub(super) struct WasapiClock<T> {
+    before_build: Instant,
+    first: Option<T>,
+    previous: Option<T>,
+}
+
+#[cfg(windows)]
+impl<T: Copy + Ord> WasapiClock<T> {
+    pub(super) fn new(before_build: Instant) -> Self {
+        Self {
+            before_build,
+            first: None,
+            previous: None,
+        }
+    }
+
+    pub(super) fn project(
+        &mut self,
+        capture: T,
+        callback: T,
+        delivered_at: Instant,
+        duration_since: impl Fn(&T, &T) -> Option<std::time::Duration>,
+    ) -> Option<Instant> {
+        // An absent capture stamp can appear as zero beside a live clock.
+        // Leave unusable packets to the gate's untimed/reopen policy.
+        if self.previous.is_some_and(|last| capture <= last)
+            || (self.first.is_none() && callback == capture)
+            || duration_since(&callback, &capture).is_some_and(|lag| {
+                lag > std::time::Duration::from_secs(super::stream::MIC_PENDING_SECONDS)
+            })
+        {
+            return None;
+        }
+        let first = self.first.get_or_insert(capture);
+        let at = self
+            .before_build
+            .checked_add(duration_since(&capture, first)?)?;
+        if at > delivered_at {
+            return None;
+        }
+        self.previous = Some(capture);
+        Some(at)
+    }
 }

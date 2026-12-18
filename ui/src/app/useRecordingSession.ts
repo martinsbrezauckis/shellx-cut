@@ -5,10 +5,9 @@ import { timelineClipSpans } from '../lib/commentAnchors'
 import { isBlockingOverlayActive, shouldIgnoreGlobalShortcut } from '../lib/dom'
 import { matchesFixedAction } from '../lib/keymap'
 import { onRecordHotkey } from '../lib/tauri'
-import { recordingStartResult } from '../panels/Record/recordingStartResult'
+import { recordingStartResult, type RecordingStartResult } from '../panels/Record/recordingStartResult'
 import { useRecordingPause } from '../panels/Record/useRecordingPause'
 import { markRecordingStartAdmissionUnknown } from '../panels/Record/recordingStartAdmission'
-import type { RecordingStartResult } from '../panels/Record/recordingStartResult'
 import type { RecordingCadence } from '../panels/Record/recordingCadence'
 import type { StudioRawStreams, CursorCorrelation, StudioEventPayload, StudioState } from '../panels/Record/studioTypes'
 import type { RecordingSourceKind } from '../panels/Record/regionPickerModel'
@@ -17,7 +16,7 @@ import { RecordingCountdownGuard, countdownRemainingSeconds, type RecordingCount
 import { recordingPolishArgs, firstUseRecordingPreset, loadRecordingPreset, normalizeRecordingPresetForStart, recordingReadinessFailure, saveRecordingPreset, sameProjectIdentity, validateRecordingPreset, type RecordingPreset } from './recordingPreset'
 import { recordingInputHook, UNOBSERVED_INPUT_HOOK, type RecordingInputHook } from '../panels/Record/recordingInputHook'
 import { recordingSessionNotice } from '../panels/Record/recordingUiModel'
-import { RecordingToggleGate, classifyStopFailure, isNothingRecorded, nothingRecordedText, refusalText, savingProgressText, stopArgs, withSavedNotes } from './recordingSessionModel'
+import { RecordingToggleGate, classifyStopFailure, isNothingRecorded, nothingRecordedText, refusalText, savedWithProblemText, savingProgressText, stopArgs, withSavedNotes } from './recordingSessionModel'
 import { waitForFirstFrame } from './recordingFirstFrame'
 import { resolveRecordingStopJob } from './recordingStopJob'
 import { recordingDoctorArgs } from './recordingDoctorArgs'
@@ -28,6 +27,7 @@ import { useActiveRecordingAdoption, type ActiveRecording } from './useActiveRec
 export type RecordingPhase = 'idle' | 'countdown' | 'starting' | 'recording' | 'finalizing' | 'recovery' | 'done' | 'error'
 export interface RecordingSessionState {
   phase: RecordingPhase
+  setupError: boolean
   captureId: string | null
   resultCaptureId: string | null
   resultProjectIdentity: Project['project_identity'] | null
@@ -35,6 +35,7 @@ export interface RecordingSessionState {
   projectName: string | null
   raw: boolean
   rawPath: string | null
+  savedWithProblem: boolean
   source: string | null
   plan: string | null
   clipId: string | null
@@ -80,8 +81,8 @@ export interface RecordingDraftView {
 }
 
 const INITIAL: RecordingSessionState = {
-  phase: 'idle', captureId: null, resultCaptureId: null, resultProjectIdentity: null, resultProjectSession: null,
-  projectName: null, raw: false, rawPath: null,
+  phase: 'idle', setupError: false, captureId: null, resultCaptureId: null, resultProjectIdentity: null, resultProjectSession: null,
+  projectName: null, raw: false, rawPath: null, savedWithProblem: false,
   source: null, plan: null, clipId: null, editExtent: null, startedAt: null, endedAt: null, message: '', indicatorWarning: null, countdownRemaining: 0,
   recoveryAction: null, initialStudioWarning: null, startResult: null, rawStreams: null, inputHook: UNOBSERVED_INPUT_HOOK, cursorCorrelation: null, cadence: null, quality: null, rawHasMic: false, rawHasSystem: false,
 }
@@ -177,6 +178,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
 
   const publish = useCallback((patch: Partial<RecordingSessionState>) => {
     const next = { ...stateRef.current, ...patch }
+    if (patch.phase) next.setupError = patch.setupError ?? false
     if (patch.message !== undefined) next.message = recordingSessionNotice(patch.message, next.phase)
     stateRef.current = next
     setState(next)
@@ -187,9 +189,8 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
   }, [state.captureId, recordingPause.clearCapture])
 
   const showSetup = useCallback((message: string) => {
-    publish({ phase: 'error', message, resultProjectSession: null })
-    // The app-level status banner owns background F9 failures. Do not switch
-    // workspace or restore a minimized window to present setup errors.
+    // Show the new failure without changing ownership of a previous take.
+    publish({ phase: 'error', message, setupError: true })
   }, [publish])
 
   const start = useCallback(async (draft?: RecordingPreset | null) => {
@@ -589,7 +590,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
         return
       }
       terminal = true
-      const result = reply.result as { capture_id?: string; raw_path?: string | null; source?: string; plan?: string; raw_streams?: StudioRawStreams; input_hook?: unknown; cursor_correlation?: CursorCorrelation; cadence?: RecordingCadence; quality?: unknown; raw_has_mic?: boolean; raw_has_system?: boolean; notes?: unknown }
+      const result = reply.result as { capture_id?: string; raw_path?: string | null; presenter_camera_missing?: boolean; source?: string; plan?: string; raw_streams?: StudioRawStreams; input_hook?: unknown; cursor_correlation?: CursorCorrelation; cadence?: RecordingCadence; quality?: unknown; raw_has_mic?: boolean; raw_has_system?: boolean; notes?: unknown }
       const notes = result.notes
       const warning = await indicator('end_recording_indicator', id)
       captureRef.current = null
@@ -602,11 +603,19 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
         publish({ phase: 'error', captureId: null, message: 'Capture ended, but no raw MP4 was confirmed.', indicatorWarning: warning })
         return
       }
-      publish({ rawPath: result.raw_path, source: result.source ?? null, plan: result.plan ?? null,
+      publish({ rawPath: result.raw_path, savedWithProblem: Boolean(savedWithProblemText(notes)), source: result.source ?? null, plan: result.plan ?? null,
         resultCaptureId: id, resultProjectSession: deliveryProjectSession, resultProjectIdentity: projectIdentityRef.current ? { ...projectIdentityRef.current } : null,
         captureId: null, recoveryAction: null, indicatorWarning: warning, endedAt: Date.now(),
         rawStreams: result.raw_streams ?? null, inputHook: recordingInputHook(result.input_hook), cursorCorrelation: result.cursor_correlation ?? null, cadence: result.cadence ?? null, quality: result.quality ?? null,
         rawHasMic: Boolean(result.raw_has_mic), rawHasSystem: Boolean(result.raw_has_system) })
+      if (result.presenter_camera_missing === true) {
+        // Offer the saved take through the existing raw actions. Leave the
+        // selected recording preset alone and never place a substitute clip.
+        const details = Array.isArray(notes) ? notes.filter(note => typeof note === 'string').join(' ') : ''
+        publish({ phase: 'error', raw: true, plan: null,
+          message: `${details || 'The Presenter camera recording is missing.'} The screen MP4 is saved. Choose Add to timeline to edit it without the camera.` })
+        return
+      }
       if (preset.raw) {
         publish({ phase: 'done', message: withSavedNotes('Raw MP4 saved to the recording project’s default export folder.', notes) })
         resultRef.current()
@@ -774,7 +783,9 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
     return () => { off(); window.removeEventListener('keydown', onKey) }
   }, [])
 
-  return { state, start, requestStart, cancelCountdown, countdownSeconds, setCountdownSeconds, stop, reset,
+  const dismissibleCaptureId = state.phase === 'done' && !state.savedWithProblem && !state.indicatorWarning
+    && state.inputHook.state !== 'unavailable' ? state.resultCaptureId : null
+  return { state, dismissibleCaptureId, start, requestStart, cancelCountdown, countdownSeconds, setCountdownSeconds, stop, reset,
     recordingPause, setPreviewRelease, setRegionConsumed, setRegionBeforeStart, setDraft, clearTransientRegionDraft, setStartGuard, refreshStopStatus,
     toggle: () => toggleRef.current(), preset: presetRef.current, draft: draftRef.current, draftView: draftViewRef.current }
 }

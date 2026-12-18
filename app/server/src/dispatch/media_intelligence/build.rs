@@ -208,7 +208,7 @@ pub(super) fn build_index(
                 receipt_path(snapshot, asset.transcript.as_deref()),
                 binding.transcript_sha256.as_deref(),
             ) {
-                match crate::vissearch::read_bounded_file(&path, MAX_EVIDENCE_RECEIPT_BYTES)
+                match cut_core::store::read_bounded_file(&path, MAX_EVIDENCE_RECEIPT_BYTES)
                     .ok()
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 {

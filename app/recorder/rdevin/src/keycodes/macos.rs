@@ -5,7 +5,6 @@ use crate::rdevin::Key;
 
 macro_rules! decl_keycodes {
     ($($key:ident, $code:ident),*) => {
-        //TODO: make const when rust lang issue #49146 is fixed
         pub fn code_from_key(key: Key) -> Option<CGKeyCode> {
             match key {
                 $(
@@ -16,7 +15,6 @@ macro_rules! decl_keycodes {
             }
         }
 
-        //TODO: make const when rust lang issue #49146 is fixed
         #[allow(dead_code)]
         pub fn key_from_code(code: CGKeyCode) -> Key {
             match code {

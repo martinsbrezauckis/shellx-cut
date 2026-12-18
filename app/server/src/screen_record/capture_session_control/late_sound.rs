@@ -14,7 +14,7 @@ pub(super) struct LateSoundState {
     microphone: Option<Arc<SwitchableMicrophoneCapture>>,
     microphone_bootstrap: Option<JoinHandle<()>>,
     microphone_requested: bool,
-    /// A device start at a paused cut runs outside this lock (CUT-203-FZ-06);
+    /// A device start at a paused cut runs outside this lock;
     /// this marks it so only one runs and Stop's save knows to wait briefly.
     starting: bool,
     #[cfg(any(windows, target_os = "linux"))]
@@ -45,10 +45,10 @@ const LATE_START_WAIT: Duration = Duration::from_secs(2);
 const RECORDING_ENDING: &str = "This recording is ending. Pause and resume are unavailable.";
 
 impl CaptureSessionControl {
-    /// Start one sound device at a paused cut without holding the late-sound
-    /// lock, so a stalled device (or its clean-up) cannot hold up Stop. The
-    /// lock is taken again only to install the result. A device that finishes
-    /// starting after Stop is discarded outside the lock and never registered.
+    /// Paused inputs hold pause_request, snapshot the timeline and release it
+    /// before locking late_sound. Open and discard devices outside late_sound.
+    /// Stop signals capture before locking the timeline. Recheck the atomic
+    /// stop flag and terminal time under late_sound before installing a device.
     pub(super) fn start_late_device<T>(
         &self,
         start: impl FnOnce(PathBuf) -> Result<T, CutError>,

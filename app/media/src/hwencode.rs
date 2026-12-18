@@ -1018,24 +1018,16 @@ pub struct FfmpegCaps {
     /// True when the FULL CUDA fast-track (hwupload → scale_cuda → overlay_cuda →
     /// h264_nvenc) actually runs on this binary — not just nvenc encode.
     pub cuda_filters: bool,
-    /// True when this binary has the libass-backed `subtitles`/`ass` filter, i.e.
-    /// it can BURN CAPTIONS. Homebrew dropped libass from plain ffmpeg 8.x, so a
-    /// HW-capable-but-libass-less build would silently lose caption burn-in — the
-    /// feature-aware selector (toolpath::ffmpeg_for) uses this to pick a caption-
-    /// capable build for caption renders even when it is not the fastest.
+    /// Can burn captions with the libass-backed subtitles filter. A faster
+    /// build can lack this or zscale, as with plain Homebrew FFmpeg 8.x.
+    /// The render selector checks the required filters before ranking.
     #[serde(default)]
     pub libass: bool,
     /// True when this binary has the `vidstabtransform`/`vidstabdetect` filters
     /// (edit.stabilize). Same selection concern as libass.
     #[serde(default)]
     pub vidstab: bool,
-    /// True when this binary has the `zscale` filter (libzimg), i.e. it can run a
-    /// COLOR-MANAGED render. A project working/output space (or a tagged clip input)
-    /// other than rec709 emits a `zscale` colorspace hop; a build without libzimg
-    /// fails that render exit-8 with "No such filter: 'zscale'". Homebrew's plain
-    /// ffmpeg 8.x dropped libzimg, so a HW-capable build can lack it — the feature-
-    /// aware selector (toolpath::ffmpeg_for) uses this to pick a zscale-capable build
-    /// for a color-managed render even when it is not the fastest.
+    /// Can use zscale for color-managed renders.
     #[serde(default)]
     pub zscale: bool,
     /// HEVC, VP9, AV1 and either stabilization filter as listed by the probe.
@@ -1145,13 +1137,9 @@ fn read_ffmpeg_version_outcome(ffmpeg: &OsStr, timeout: Duration) -> FfmpegVersi
     }
 }
 
-/// Which feature-filters this ffmpeg has, learned from `ffmpeg -filters`. A filter
-/// is listed by ffmpeg IFF its backing library was compiled in, so this is the
-/// ground truth for "can this binary burn captions / stabilize / color-manage" —
-/// the exact thing the auto-selector must respect (a HW build that dropped libass
-/// would silently lose caption burn-in; one that dropped libzimg would fail a
-/// color-managed render). Returns `(libass, vidstab, zscale)`; `(false,false,false)`
-/// if the binary does not run. One cheap spawn (no encode).
+/// Caption, stabilization and color management support from one listing.
+/// One `-filters` command, no test encodes. A failed command reports
+/// all three as unavailable.
 pub(crate) fn feature_filters_at(ffmpeg: &OsStr) -> (bool, bool, bool) {
     let raw = read_filters_raw(ffmpeg);
     raw.map(|r| (r.libass, r.vidstab_transform, r.zscale))
@@ -1251,23 +1239,35 @@ pub fn filter_listing_has(listing: &str, target: &str) -> bool {
     })
 }
 
-/// Probe ONE ffmpeg binary's capabilities (version + HW encoders + CUDA filters +
-/// libass/vidstab feature filters) by running it. The expensive part (test encodes)
-/// is skipped when the binary is not runnable or when `SHELLX_CUT_NO_HWENC=1` forces
-/// the software tier — so it stays honest with [`hw_caps`]. Unlike `hw_caps`/
-/// `gpu_filters_available` this is NOT cached: the doctor scan controls when it runs.
+/// Probe one build for ranking, including hardware when enabled. The caller
+/// owns caching so Doctor can always probe afresh. An unrunnable binary
+/// or SHELLX_CUT_NO_HWENC skips the hardware test encodes.
 pub fn probe_ffmpeg_caps(ffmpeg: &Path) -> FfmpegCaps {
-    probe_ffmpeg_internal(ffmpeg, false, true).caps
+    probe_ffmpeg_internal(ffmpeg, Probe::Ranking).caps
+}
+
+/// Render requirements only. The unmeasured hardware fields must never be
+/// used for ranking or reporting.
+pub(crate) fn probe_ffmpeg_features(ffmpeg: &Path) -> FfmpegCaps {
+    probe_ffmpeg_internal(ffmpeg, Probe::Features).caps
 }
 
 /// Complete per-binary probe for the Doctor scan: collects version outcome,
 /// filter caps, software encoder capabilities, 10-bit checks, HW encoders, and
 /// CUDA filter chain in two parallel waves instead of repeating commands per card.
 pub fn probe_ffmpeg_detailed(ffmpeg: &Path, probe_cuda: bool) -> FfmpegScanReport {
-    probe_ffmpeg_internal(ffmpeg, true, probe_cuda)
+    probe_ffmpeg_internal(ffmpeg, Probe::Doctor { probe_cuda })
 }
 
-fn probe_ffmpeg_internal(ffmpeg: &Path, include_10bit: bool, probe_cuda: bool) -> FfmpegScanReport {
+enum Probe {
+    Features,
+    Ranking,
+    Doctor { probe_cuda: bool },
+}
+
+fn probe_ffmpeg_internal(ffmpeg: &Path, probe: Probe) -> FfmpegScanReport {
+    let include_10bit = matches!(probe, Probe::Doctor { .. });
+    let probe_cuda = matches!(probe, Probe::Ranking | Probe::Doctor { probe_cuda: true });
     let osff = ffmpeg.as_os_str();
     let version_outcome = read_ffmpeg_version_outcome(osff, Duration::from_secs(8));
     let runnable = matches!(version_outcome, FfmpegVersionOutcome::Ran { .. });
@@ -1315,7 +1315,7 @@ fn probe_ffmpeg_internal(ffmpeg: &Path, include_10bit: bool, probe_cuda: bool) -
     let encoder_caps = raw_encoders.as_ref().map(|e| (e.x265, e.vp9, e.svtav1));
     let compiled_set = raw_encoders.as_ref().and_then(|e| e.compiled_set.as_ref());
 
-    let can_probe_hw = version.is_some();
+    let can_probe_hw = !matches!(probe, Probe::Features) && version.is_some();
     let need_cuda_probe = probe_cuda
         && can_probe_hw
         && !no_hw

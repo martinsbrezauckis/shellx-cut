@@ -1,6 +1,32 @@
 //! Live media references across the current and stored sequences, including nests.
 use crate::{Clip, Project, Track};
 
+/// A title or shape at the time of copying. Never grants authority to
+/// regenerate the packaged movie or to use it without media verification.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableOverlay {
+    pub asset: String,
+    /// Bound to the baseline asset on package creation and replay, before any
+    /// relinks. Older baselines carry this digest only on the asset itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
+    pub args: serde_json::Value,
+}
+
+impl Project {
+    pub fn is_portable_overlay(&self, id: &str) -> bool {
+        // An identical relink can point anywhere. The digest preserves
+        // editability only, never permission to redraw at that location.
+        let Some(digest) = self.assets.get(id).and_then(crate::Asset::portable_sha256) else {
+            return false;
+        };
+        self.portable_overlays
+            .values()
+            .any(|overlay| overlay.asset == id && overlay.source_sha256.as_deref() == Some(digest))
+    }
+}
+
 pub struct AssetReference<'a> {
     pub track: &'a Track,
     pub clip: &'a crate::MediaClip,

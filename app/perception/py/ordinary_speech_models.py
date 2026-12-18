@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepare and load ordinary installed-app speech models without a host cache.
 
-Runner-native input stays separate: when its context exists, the caller must
+A prepared runtime stays separate: when its context exists, the caller must
 use the sealed model chosen by native_runtime_models. Ordinary installed apps
 keep downloaded ONNX files below the app-data perception directory that the
 Rust sidecar provisioner owns.
@@ -23,90 +23,18 @@ import tempfile
 from urllib.request import urlopen
 
 from native_runtime_models import context_requested
-
-
-class OrdinarySpeechModelError(RuntimeError):
-    """An ordinary installed-app speech model cannot be prepared safely."""
+from ordinary_speech_paths import (
+    OrdinarySpeechModelError,
+    _check_download_space,
+    _checked_root,
+    _safe_child,
+    _safe_model_paths,
+    default_model_root,
+)
 
 
 class WhisperxVadIntegrityError(OrdinarySpeechModelError):
     """The packaged voice detector does not match the pinned publication."""
-
-
-def default_model_root() -> Path:
-    """Return Rust's appdata_sidecar_dir()/models location."""
-    if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA")
-        if not base:
-            raise OrdinarySpeechModelError("LOCALAPPDATA is required for the speech model directory")
-        return Path(base) / "ShellX Cut" / "perception" / "models"
-    if sys.platform == "darwin":
-        home = os.environ.get("HOME")
-        if not home:
-            raise OrdinarySpeechModelError("HOME is required for the speech model directory")
-        return Path(home) / "Library" / "Application Support" / "ShellX Cut" / "perception" / "models"
-    base = os.environ.get("XDG_DATA_HOME")
-    if base:
-        return Path(base) / "shellx-cut" / "perception" / "models"
-    home = os.environ.get("HOME")
-    if not home:
-        raise OrdinarySpeechModelError("HOME or XDG_DATA_HOME is required for the speech model directory")
-    return Path(home) / ".local" / "share" / "shellx-cut" / "perception" / "models"
-
-
-def _checked_root(root: Path | str | None) -> Path:
-    candidate = default_model_root() if root is None else Path(root)
-    if not candidate.is_absolute() or ".." in candidate.parts:
-        raise OrdinarySpeechModelError("speech model root must be an absolute path without parent traversal")
-    if candidate.is_symlink():
-        raise OrdinarySpeechModelError("The model folder is a link; remove the link and retry.")
-    return candidate
-
-
-def _safe_child(root: Path, path: Path) -> None:
-    """Refuse links and traversal before a preparer writes, moves or deletes."""
-    try:
-        relative = path.relative_to(root)
-        if ".." in relative.parts or root.is_symlink():
-            raise ValueError("link or parent traversal")
-        current = root
-        for part in relative.parts:
-            current = current / part
-            if current.is_symlink():
-                raise ValueError("link")
-        if not path.parent.resolve().is_relative_to(root.resolve()):
-            raise ValueError("outside model root")
-    except (OSError, ValueError) as error:
-        raise OrdinarySpeechModelError(
-            f"The model folder contains a link or path outside its safe directory: {path}; remove the link and retry."
-        ) from error
-
-
-def _safe_stage(root: Path, stage: Path) -> None:
-    _safe_child(root, stage)
-    if stage.exists() and not stage.is_dir():
-        raise OrdinarySpeechModelError("The model staging path is not a safe directory.")
-    if stage.is_dir():
-        def fail_walk(error):
-            raise error
-        try:
-            for parent, directories, files in os.walk(stage, followlinks=False, onerror=fail_walk):
-                for name in directories + files:
-                    _safe_child(root, Path(parent) / name)
-        except OSError as error:
-            raise OrdinarySpeechModelError("The model staging folder could not be checked safely; check its permissions and retry.") from error
-
-
-def _safe_model_paths(root: Path, final: Path, stage: Path, lock: Path, files: list[dict]) -> None:
-    _safe_child(root, lock)
-    _safe_child(root, final)
-    _safe_stage(root, stage)
-    for item in files:
-        relative = Path(item["path"])
-        if relative.is_absolute() or ".." in relative.parts:
-            raise OrdinarySpeechModelError("The model file path is outside its safe directory.")
-        _safe_child(root, final / relative)
-        _safe_child(root, stage / relative)
 
 
 def _checked_model(model: str) -> str:
@@ -282,6 +210,7 @@ def _record_published(root: Path, directory: Path, entry: dict, files: list[dict
 def _download_hf(entry: dict, stage: Path, missing: list[dict]) -> None:
     if not missing:
         return
+    _check_download_space(stage, missing, hub=True)
     from huggingface_hub import snapshot_download
 
     # The hub also writes private resume files below .cache. Unlink any
@@ -377,7 +306,7 @@ def _prepare_locked(model: str, root: Path, providers) -> Path:
 
 def _checked_inputs(model: str, root: Path | str | None) -> tuple[str, Path]:
     if context_requested():
-        raise OrdinarySpeechModelError("Runner native context requires its admitted speech model route")
+        raise OrdinarySpeechModelError("The prepared runtime requires its own speech model")
     return _checked_model(model), _checked_root(root)
 
 
@@ -437,7 +366,7 @@ def existing_mms_fa_dir(root: Path | str | None = None) -> Path | None:
 def prepare_mms_fa(root: Path | str | None = None) -> Path:
     """Prepare and verify torchaudio MMS_FA aligner weights without partial publishes."""
     if context_requested():
-        raise OrdinarySpeechModelError("Runner native context requires its admitted speech model route")
+        raise OrdinarySpeechModelError("The prepared runtime requires its own speech model")
     root_path = _checked_root(root)
     final_dir = mms_fa_dir(root_path)
     stage_dir = root_path / ".mms-fa.staging"
@@ -458,6 +387,7 @@ def prepare_mms_fa(root: Path | str | None = None) -> Path:
         stage_dir.mkdir(parents=True, exist_ok=True)
         staged_file = stage_dir / entry["files"][0]["path"]
         if not _file_has_size(staged_file, entry["files"][0]["size"]):
+            _check_download_space(stage_dir, entry["files"])
             staged_file.unlink(missing_ok=True)
             with urlopen(entry["url"]) as source, staged_file.open("xb") as target:
                 shutil.copyfileobj(source, target, length=1024 * 1024)
@@ -611,7 +541,7 @@ def find_prepared_whisper_aligner(language: str, root: Path | str | None = None)
 def prepare_whisper_aligner(language: str, root: Path | str | None = None) -> Path:
     """Fetch and hash-check the selected language's pinned word aligner."""
     if context_requested():
-        raise OrdinarySpeechModelError("Runner native context requires its admitted speech model route")
+        raise OrdinarySpeechModelError("The prepared runtime requires its own speech model")
     language = _aligner_language(language)
     root_path = _checked_root(root)
     final, stage, lock = _whisper_aligner_paths(language, root_path)
@@ -634,6 +564,7 @@ def prepare_whisper_aligner(language: str, root: Path | str | None = None) -> Pa
             for item in missing:
                 target = stage / item["path"]
                 if not _file_has_size(target, item["size"]):
+                    _check_download_space(stage, [item])
                     target.unlink(missing_ok=True)
                     with urlopen(entry["url"]) as source, target.open("xb") as output:
                         shutil.copyfileobj(source, output, length=1024 * 1024)
@@ -652,7 +583,7 @@ def prepare_whisper_aligner(language: str, root: Path | str | None = None) -> Pa
 def verify_whisperx_vad(root: Path | str | None = None, assets_dir: Path | None = None) -> Path:
     """Verify the packaged voice detector once without modifying the runtime."""
     if context_requested():
-        raise OrdinarySpeechModelError("Runner native context requires its admitted speech model route")
+        raise OrdinarySpeechModelError("The prepared runtime requires its own speech model")
     root_path = _checked_root(root)
     if assets_dir is None:
         import whisperx.vads.pyannote as vad

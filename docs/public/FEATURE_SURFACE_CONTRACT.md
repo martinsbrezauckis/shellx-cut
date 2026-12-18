@@ -15,13 +15,27 @@ Each verb's `ui_exposure` value uses one of these supported categories:
 | `internal` | The capability is an implementation detail, not an advertised human or agent feature. | Public references do not present it as available functionality. |
 | `rig_only` | The capability exists only for a deterministic verification rig or fixture. | Public references do not represent it as product availability. |
 
+Standalone `project.checkpoint` is agent-only. Use the direct REST API or the
+`project_checkpoint` MCP tool outside Agent Chat to name a point. Review →
+Compare edits reads existing points, including those saved automatically
+before recipe runs. Opening Recipes or previewing a plan saves no point.
+
 The agent-only `comment.list` reads comments already shown in the Comments panel.
-`media.index_status` reads legacy visual-search index data; Find moment shows
-coverage using `media.intelligence_status`. `library.use` records explicit use
-telemetry; adding an item to the project already updates that count. These
-verbs remain callable and do not represent separate editor controls.
-`screen_record.autoedit` is also agent-only as a standalone call; the recording
-workflow requests its plan through `screen_record.stop`.
+`library.use` records explicit use telemetry. Adding an item to the project
+already updates that count. `screen_record.autoedit` is agent-only as a
+standalone call. The recording workflow requests its plan through
+`screen_record.stop`.
+
+Live scene switching (`screen_record.scene_activate`) is agent-only. Use the
+direct REST API or the `screen_record_scene_activate` MCP tool outside Agent Chat.
+Record sets the initial scene before Start and locks the camera switch while
+recording. Live camera layout adjustments and the on-video timer
+(`screen_record.scene_timer`) remain editor controls.
+
+The agent-only `media.index_status` reads existing visual indexes. Find moment
+shows coverage using `media.intelligence_status`. The legacy `media.index` and
+`media.search` verbs are internal. Their MCP entries remain for compatibility.
+Use `media.intelligence_search` for cited results.
 
 ## Observable product expectations
 

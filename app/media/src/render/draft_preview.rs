@@ -21,8 +21,7 @@
 
 use super::{
     build_graph, plain_internal_file_exists, plan_seg_resources, render_window_video,
-    require_plain_internal_dir, reverse_memory, segment_trust, RenderOptions, RenderPreset,
-    Resolution,
+    require_plain_internal_dir, reverse_memory, RenderOptions, RenderPreset, Resolution,
 };
 use crate::ffmpeg::{owned_concat_file_lines, DETERMINISM_FLAGS};
 use crate::preview::PreviewResult;
@@ -156,6 +155,7 @@ fn piece_key(project: &Project, wedl: &Edl, gw: u32, gh: u32, preset: &RenderPre
     let wedl = &picture;
     let mut h = Sha256::new();
     h.update(PIECE_PREFIX.as_bytes());
+    crate::mask::update_render_cache_key(&mut h, wedl);
     let fps = project.settings.fps;
     h.update(serde_json::to_vec(&normalized_window(wedl, fps)).unwrap_or_default());
     h.update(serde_json::to_vec(&project.settings).unwrap_or_default());
@@ -237,7 +237,7 @@ pub fn render_draft(
         files.push((wedl, path, name, w0));
     }
     for (wedl, path, name, w0) in &files {
-        if plain_internal_file_exists(path)? && segment_trust::trusted(path) {
+        if plain_internal_file_exists(path)? && crate::cache_trust::trusted(path) {
             if !reused.contains(name) {
                 reused.push(name.clone());
             }
@@ -250,12 +250,16 @@ pub fn render_draft(
             path,
             preset,
             opts,
+            super::RenderGeometry {
+                output: (gw, gh),
+                picture: (gw, gh),
+            },
             caps,
             *w0,
             None,
             &|_| {},
         )?;
-        segment_trust::remember(path);
+        crate::cache_trust::remember(path);
         rendered.push(name.clone());
     }
 

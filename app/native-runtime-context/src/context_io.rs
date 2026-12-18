@@ -1,4 +1,4 @@
-//! Bounded locator reads shared by the typed Runner context consumers.
+//! Bounded locator reads shared by the typed runtime context consumers.
 
 use crate::{regular_no_link, CONTEXT_ENV, CONTEXT_MAX_BYTES};
 use serde::Deserialize;

@@ -1,5 +1,5 @@
 /* inputs.css -- the inputs family of the shared components: Field shell, Text field, Number field, Textarea, Select (own list, never native), Slider, Path field, Timecode field, Keybinding field, Drop zone, Color field, Position pad.
-   Owned by the inputs lane only. Build on base.css: .ds-focusable (focus ring), .ds-greyable (greyed paint), the
+   Build on base.css: .ds-focusable (focus ring), .ds-greyable (greyed paint), the
    .ds-layer classes (z-order), .ds-sr-only. Write hover and pressed rules as  .ds-x:hover:not([aria-disabled="true"])  so
    the greyed paint is never overridden. Tokens only. API of the base layer: ui/src/ds/base/index.ts and the comment at the top of each file there. */
 
@@ -201,10 +201,35 @@
 .ds-color__area-dot, .ds-color__hue-dot { position: absolute; width: var(--space-3); height: var(--space-3); margin: calc(var(--space-1_5) * -1) 0 0 calc(var(--space-1_5) * -1); border-radius: var(--radius-round); border: 2px solid var(--ink); box-shadow: 0 0 0 1px var(--bg-deep); pointer-events: none; }
 .ds-color__hue { position: relative; flex: none; height: var(--space-3); border-radius: var(--radius-pill); border: 1px solid var(--control-border); cursor: pointer; touch-action: none; }
 .ds-color__hue-dot { top: 50%; }
-.ds-color__presets { display: flex; flex-wrap: wrap; gap: var(--space-1_5); }
-.ds-color__preset { all: unset; box-sizing: border-box; width: var(--control-xs); height: var(--control-xs); border: 1px solid var(--control-border); border-radius: var(--radius-sm); cursor: pointer; }
-.ds-color__preset[aria-pressed="true"] { box-shadow: 0 0 0 var(--focus-width) var(--cut); }
-.ds-color__preset:focus-visible { outline: var(--focus-width) solid var(--focus); outline-offset: var(--focus-offset); }
+.ds-color__presets { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
+.ds-color__preset, .ds-color__sample {
+  all: unset; box-sizing: border-box; flex: none; width: var(--control-xs); height: var(--control-xs);
+  border: 1px solid var(--control-border); border-radius: var(--radius-sm);
+}
+.ds-color__preset { cursor: pointer; }
+.ds-color__preset--default { border: 1px dashed var(--ink-3); }
+.ds-color__preset:hover { border-color: var(--ink); }
+.ds-color__preset[aria-pressed="true"] { box-shadow: 0 0 0 var(--focus-width) var(--ink); }
+.ds-color__preset[aria-disabled="true"] { border-color: var(--disabled-line); filter: grayscale(1); }
+.ds-color__sample { width: var(--space-4); height: var(--space-4); border-radius: var(--radius-xs); }
+
+/* Grips sit above the outline and body, centered on their frame coordinates. */
+.ds-mask-grip {
+  position: absolute; z-index: calc(var(--z-playhead) + 3);
+  width: var(--space-3); height: var(--space-3); margin: calc(var(--space-1_5) * -1);
+  pointer-events: auto; touch-action: none;
+  background: var(--cut); border: 1.5px solid var(--media-focus); border-radius: var(--radius-xs);
+  box-shadow: 0 1px 3px var(--guide-shadow);
+}
+.ds-mask-grip--vertex { border-radius: var(--radius-round); cursor: grab; }
+.ds-mask-grip:is(:hover, [data-ds-hover]):not([aria-disabled]) { background: var(--cut-ink); }
+.ds-mask-grip[aria-current]:not([data-ds-dragging]) { background: var(--media-focus); border-color: var(--cut); }
+.ds-mask-grip[data-ds-dragging] { box-shadow: 0 0 0 var(--focus-width) var(--media-well); cursor: grabbing; }
+.ds-mask-grip[aria-disabled] { background: var(--media-well); border-style: dashed; }
+.ds-mask-grip:is(:focus-visible, [data-ds-focus]) {
+  outline: var(--focus-width) solid var(--media-focus); outline-offset: var(--focus-offset);
+  box-shadow: 0 0 0 calc(var(--focus-width) + var(--focus-offset) + 1px) var(--media-well);
+}
 
 /* ---------- position pad ---------- */
 .ds-pad { position: relative; flex: none; box-sizing: border-box; width: 100%; max-width: calc(var(--control-lg) * 6); aspect-ratio: 16 / 9; overflow: hidden; touch-action: none; cursor: crosshair;
@@ -222,3 +247,28 @@
 .ds-pad--readonly .ds-pad__dot { cursor: default; }
 .ds-pad[aria-disabled="true"] { border-color: var(--disabled-line); cursor: not-allowed; }
 .ds-pad[aria-disabled="true"] .ds-pad__dot { background: var(--disabled-ink); box-shadow: none; cursor: not-allowed; }
+
+/* Selected overlay. The move target and four resize targets are siblings so
+   the sliders stay separate in the accessibility tree. */
+.ds-transform {
+  position: absolute; box-sizing: border-box; border: 1.5px solid var(--cut);
+  box-shadow: 0 0 0 1px var(--scrim), inset 0 0 0 1px var(--hairline-2);
+  touch-action: none;
+}
+.ds-transform:has([aria-disabled="true"]) { border-style: dashed; border-color: var(--disabled-ink); }
+.ds-transform__body { position: absolute; inset: -1px; cursor: move; touch-action: none; }
+.ds-transform__body:focus-visible { box-shadow: inset 0 0 0 var(--space-1) var(--media-scrim); }
+.ds-transform__body[data-ds-dragging] { cursor: grabbing; background: var(--media-hover); }
+.ds-transform__corner {
+  position: absolute; width: var(--space-3); height: var(--space-3); margin: calc(var(--space-1_5) * -1);
+  background: var(--cut); border: 1.5px solid var(--on-fill); border-radius: var(--radius-xs);
+  box-shadow: 0 1px 3px var(--guide-shadow); touch-action: none;
+}
+.ds-transform__corner[data-cut-xform-handle="tl"] { left: 0; top: 0; cursor: nwse-resize; }
+.ds-transform__corner[data-cut-xform-handle="tr"] { right: 0; top: 0; cursor: nesw-resize; }
+.ds-transform__corner[data-cut-xform-handle="bl"] { left: 0; bottom: 0; cursor: nesw-resize; }
+.ds-transform__corner[data-cut-xform-handle="br"] { right: 0; bottom: 0; cursor: nwse-resize; }
+.ds-transform__corner:hover { background: var(--cut-ink); }
+.ds-transform__corner[data-ds-dragging] { background: var(--on-fill); border-color: var(--cut); }
+.ds-transform__corner[aria-disabled="true"] { background: var(--disabled-ink); cursor: not-allowed; }
+.ds-transform__corner:focus-visible { box-shadow: 0 0 0 var(--space-1) var(--media-scrim); }

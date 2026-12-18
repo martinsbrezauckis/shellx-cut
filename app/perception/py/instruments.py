@@ -1234,6 +1234,24 @@ def instrument_beats(wav16k: str) -> dict:
         return _instrument_beats_numpy(wav16k)
 
 
+def _beat_attack_ms(samples, start, frame, sr):
+    """Refine a coarse energy peak to the strongest local rise in its window."""
+    import numpy as np
+
+    # A peak compares overlapping frames. Most attacks enter in the final
+    # hop, but a sustained attack can already be in the overlap. Compare
+    # adjacent 5 ms RMS windows at every sample boundary across both parts.
+    # Peak selection excludes the first and last frames, leaving context.
+    span = max(1, round(sr * 0.005))
+    audio = samples[start - span:start + frame + span - 1]
+    power = np.cumsum(np.r_[0.0, audio * audio], dtype=np.float64)
+    level = np.sqrt((power[span:] - power[:-span]) / span)
+    rise = level[span:] - level[:-span]
+    # On a plateau (e.g. a single click), the last tied boundary is the attack.
+    offset = len(rise) - 1 - int(np.argmax(rise[::-1]))
+    return round((start + offset) * 1000 / sr)
+
+
 def _instrument_beats_numpy(wav16k: str) -> dict:
     import wave
     import numpy as np
@@ -1274,6 +1292,8 @@ def _instrument_beats_numpy(wav16k: str) -> dict:
 
     energy = np.asarray(rms, dtype=np.float32)
     onset = np.maximum(np.diff(energy, prepend=energy[:1]), 0.0)
+    if not onset.any():  # No energy rise to locate, even if the threshold is zero.
+        return {"bpm": 0.0, "beats_ms": []}
     threshold = finite_number(np.mean(onset) + 0.75 * np.std(onset))
     min_gap_frames = max(1, int(0.28 * sr / hop))
     peaks = []
@@ -1285,7 +1305,7 @@ def _instrument_beats_numpy(wav16k: str) -> dict:
             peaks.append(idx)
             last = idx
 
-    beats_ms = [int(idx * hop * 1000 / sr) for idx in peaks]
+    beats_ms = [_beat_attack_ms(samples, idx * hop, frame, sr) for idx in peaks]
     intervals = np.diff(np.asarray(beats_ms, dtype=np.float32))
     intervals = intervals[(intervals >= 250.0) & (intervals <= 2000.0)]
     bpm = round(finite_number(60000.0 / np.median(intervals)), 2) if intervals.size else 0.0

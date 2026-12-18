@@ -1,4 +1,4 @@
-//! FX-01: the first picture of a Resume stays in memory until the owner's
+//! The first picture of a Resume stays in memory until the owner's
 //! "pause ended" append has succeeded and the gate admitted it.
 
 use super::*;

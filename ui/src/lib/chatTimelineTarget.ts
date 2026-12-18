@@ -1,5 +1,6 @@
 import type { Comment, Project, ProjectIdentity } from "./clientModel";
 import { resolveCommentTime, timelineClipSpans } from "./commentAnchors";
+import { formatTemporalTime as timecode } from "./formatTemporalTime";
 export const CHAT_TIMELINE_TARGET_SCHEMA =
   "shellx-cut/chat-timeline-target/1" as const;
 export type TargetKind = "range" | "selection" | "comment" | "position";
@@ -31,7 +32,6 @@ export interface ChatTimelineTarget {
 }
 interface TimelineTargetArgs {
   project: Project | null;
-  comment: Comment;
   selectedClipIds: string[];
   selectedRange: [number, number] | null;
 }
@@ -44,11 +44,6 @@ const roundedRange = (range: readonly number[]): [number, number] => [
   Math.round(range[0]),
   Math.round(range[1]),
 ];
-const timecode = (ms: number): string => {
-  const normalized = Math.max(0, Math.round(ms));
-  const seconds = Math.floor(normalized / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}.${String(normalized % 1000).padStart(3, "0")}`;
-};
 function targetClip(
   span: ReturnType<typeof timelineClipSpans>[number],
   range: [number, number],
@@ -79,7 +74,7 @@ export function createTimelineChatTarget({
   selectedClipIds,
   selectedRange,
   positionMs,
-}: Omit<TimelineTargetArgs, "comment"> & {
+}: TimelineTargetArgs & {
   positionMs: number;
 }): ChatTimelineTarget | null {
   const identity = project?.project_identity;
@@ -141,63 +136,46 @@ export function createTimelineChatTarget({
   };
 }
 
-/**
- * Snapshot the exact context the editor shows at the moment the user asks the
- * agent. A marked timeline range wins; then explicit selected clips; otherwise
- * the comment's current anchored (or saved stale) position is used.
- */
+/** Show each conflicting editor target independently. A marked range must
+ * never hide a different clip selection when reviewing a comment. */
+export function commentTargetConflicts(
+  target: ChatTimelineTarget,
+  { project, selectedClipIds, selectedRange }: TimelineTargetArgs,
+): string[] {
+  const conflicts: string[] = [];
+  if (selectedRange && finiteRange(selectedRange) && selectedRange[1] > selectedRange[0]) {
+    const [start, end] = roundedRange(selectedRange);
+    if (start !== target.range_ms[0] || end !== target.range_ms[1])
+      conflicts.push(`Selected range ${timecode(start)}–${timecode(end)}`);
+  }
+  if (selectedClipIds.length) {
+    const selection = createTimelineChatTarget({
+      project, selectedClipIds, selectedRange: null, positionMs: target.range_ms[0],
+    });
+    // Both sets of spans use timeline order. Equal outer bounds alone can
+    // conceal another track or a partially covered clip.
+    if (selection?.kind === "selection" && (
+      selection.range_ms[0] !== target.range_ms[0] ||
+      selection.range_ms[1] !== target.range_ms[1] ||
+      selection.clips.length !== target.clips.length ||
+      selection.clips.some((clip, index) =>
+        clip.track_id !== target.clips[index].track_id ||
+        clip.clip_id !== target.clips[index].clip_id ||
+        clip.target_range_ms[0] !== target.clips[index].target_range_ms[0] ||
+        clip.target_range_ms[1] !== target.clips[index].target_range_ms[1])
+    )) conflicts.push(selection.label);
+  }
+  return conflicts;
+}
+
+/** Make changes always addresses the comment's own resolved point or range. */
 export function createCommentChatTimelineTarget({
   project,
   comment,
-  selectedClipIds,
-  selectedRange,
-}: TimelineTargetArgs): ChatTimelineTarget | null {
+}: { project: Project | null; comment: Comment }): ChatTimelineTarget | null {
   const identity = project?.project_identity;
   const revision = project?.project_revision;
   if (!project || !identity || !revision) return null;
-
-  if (
-    selectedRange &&
-    finiteRange(selectedRange) &&
-    selectedRange[1] > selectedRange[0]
-  ) {
-    const range = roundedRange(selectedRange);
-    const clips = intersectingClips(project, range);
-    return {
-      schema: CHAT_TIMELINE_TARGET_SCHEMA,
-      kind: "range",
-      project_identity: identity,
-      project_revision: revision,
-      comment_id: comment.id,
-      range_ms: range,
-      clips,
-      label: `Selected range ${timecode(range[0])}–${timecode(range[1])}${clips.length ? ` · ${clips.length} clip${clips.length === 1 ? "" : "s"}` : ""}`,
-    };
-  }
-
-  const selected = new Set(selectedClipIds);
-  const spans = timelineClipSpans(project).filter((span) =>
-    selected.has(span.clipId),
-  );
-  if (spans.length) {
-    const clips = spans.map((span) =>
-      targetClip(span, [span.startMs, span.endMs]),
-    );
-    const range: [number, number] = [
-      Math.min(...clips.map((clip) => clip.target_range_ms[0])),
-      Math.max(...clips.map((clip) => clip.target_range_ms[1])),
-    ];
-    return {
-      schema: CHAT_TIMELINE_TARGET_SCHEMA,
-      kind: "selection",
-      project_identity: identity,
-      project_revision: revision,
-      comment_id: comment.id,
-      range_ms: range,
-      clips,
-      label: `Selected ${clips.length} clip${clips.length === 1 ? "" : "s"} · ${timecode(range[0])}–${timecode(range[1])}`,
-    };
-  }
 
   const resolved = resolveCommentTime(project, comment);
   const start = Math.max(0, Math.round(resolved.atMs));
@@ -274,12 +252,7 @@ export function rebaseChatTimelineTarget(
     // Step back revision. It must never fall back to a stale saved time when
     // that anchored clip was deleted or replaced.
     if (!comment || !targetClipsRemain(true)) return null;
-    const rebased = createCommentChatTimelineTarget({
-      project,
-      comment,
-      selectedClipIds: [],
-      selectedRange: null,
-    });
+    const rebased = createCommentChatTimelineTarget({ project, comment });
     if (!rebased || !target.clips.every((requested) => rebased.clips.some((current) =>
       current.track_id === requested.track_id && current.clip_id === requested.clip_id,
     ))) return null;

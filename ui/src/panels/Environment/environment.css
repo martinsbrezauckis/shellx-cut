@@ -336,41 +336,6 @@
   gap: var(--space-1);
   padding-top: var(--space-0_5);
 }
-.env-service-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-1_5) var(--space-2);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-}
-.env-service-model {
-  display: grid;
-  gap: var(--space-0_5);
-  min-width: 0;
-  font: var(--type-control);
-  color: var(--ink-2);
-}
-.env-service-model strong {
-  color: var(--ink);
-  font-weight: var(--fw-semibold);
-}
-.env-service-model small {
-  min-width: 0;
-  color: var(--ink-3);
-  font: var(--type-mono-micro-strong);
-  overflow-wrap: anywhere;
-}
-.env-service-model em {
-  font-style: normal;
-  color: var(--ink-2);
-  font-size: var(--fs-xs);
-  line-height: var(--lh-tight);
-  overflow-wrap: anywhere;
-}
 .env-service-requirement {
   display: flex;
   flex-wrap: wrap;
@@ -446,10 +411,6 @@
 }
 
 @media (max-width: 560px) {
-  .env-service-card {
-    grid-template-columns: minmax(0, 1fr);
-    align-items: stretch;
-  }
   .env-service-metrics {
     justify-content: flex-start;
   }
@@ -580,32 +541,6 @@
   color: var(--accent-ink);
 }
 .theme-seg__btn--on:hover { color: var(--accent-ink); }
-
-/* ── status-bar environment chip ──────────────────────────────────────────── */
-.sb-env {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  font: var(--type-mono-micro);
-  color: var(--ink-3);
-  background: transparent;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-sm);
-  padding: var(--space-0_5) var(--space-2);
-  cursor: pointer;
-  transition: var(--transition-control);
-}
-.sb-env:hover { background: var(--surface-3); border-color: var(--border); }
-.sb-env-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-round);
-  flex: 0 0 auto;
-}
-.sb-env--ok .sb-env-dot { background: var(--green); }
-.sb-env--degraded .sb-env-dot { background: var(--amber); }
-.sb-env--missing .sb-env-dot { background: var(--err); }
-.sb-env--missing { color: var(--err); border-color: var(--err-line); }
 
 /* --- About + version block (Environment drawer header) ----------------------
    Compact app/version/updater summary above the tool cards. Version comes from

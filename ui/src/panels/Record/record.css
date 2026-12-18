@@ -58,71 +58,37 @@
   padding: var(--space-1_5) var(--space-5) 0;
 }
 
-.rec__readiness {
-  position: relative;
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--surface-2) 62%, transparent);
-}
-.rec__readiness:has(> [data-cut-rec-input-unavailable]) { flex: 0 1 620px; min-width: 0; flex-wrap: wrap; }
-.rec__readiness > [data-cut-rec-input-unavailable] {
-  flex: 1 0 100%; order: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere;
-}
-.rec__readiness[data-cut-rec-encoder-blocked] { flex: 0 1 620px; min-width: 0; }
-.rec__readiness[data-cut-rec-encoder-blocked] .rec__readiness-summary { flex: 1; overflow-wrap: anywhere; }
-.rec__readiness[data-cut-rec-encoder-blocked] .rec__readiness-summary p { display: block; }
-.rec__readiness-summary { min-width: 0; }
-.rec__readiness-summary .rec__eyebrow,
-.rec__readiness-summary p { display: none; }
-.rec__readiness-summary strong { color: var(--ink); font: var(--fw-semibold) var(--fs-md)/var(--lh-tight) var(--sans); }
-.rec__readiness-summary p { margin: var(--space-0_5) 0 0; color: var(--ink-3); font: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans); }
-/* A screen-capture state that needs the person's action shows its sentence and Check button. */
+.rec__readiness { position: relative; }
+.rec__readiness:has([data-cut-rec-input-unavailable]),
+.rec__readiness[data-cut-rec-encoder-blocked] { flex: 0 1 620px; }
+.rec__readiness-row { display: flex; align-items: center; gap: var(--space-3); }
+.rec__readiness-row:has(> [data-cut-rec-input-unavailable]) { flex-wrap: wrap; }
+.rec__readiness-row > [data-cut-rec-input-unavailable] { flex: 1 0 100%; order: 1; min-width: 0; }
+.rec__readiness-summary { flex: 1; min-width: 0; }
+.rec__readiness-summary p { display: none; margin: var(--space-0_5) 0 0; font: var(--type-caption); }
+.rec__readiness[data-cut-rec-encoder-blocked] .rec__readiness-summary p,
 .rec__readiness[data-cut-rec-screen-check="permission_needed"] .rec__readiness-summary p,
 .rec__readiness[data-cut-rec-screen-check="not_checked"] .rec__readiness-summary p { display: block; }
 .rec__readiness-check { margin-top: var(--space-1_5); }
-.rec__readiness[data-cut-rec-readiness-state="attention"] { border-color: var(--err-line); }
-.rec__readiness[data-cut-rec-readiness-state="pending"] { border-color: var(--amber-line); }
-.rec__readiness[data-cut-rec-readiness-state="unknown"] { border-color: color-mix(in srgb, var(--cut-ink) 50%, transparent); }
-.rec__readiness[data-cut-rec-readiness-state="ready"] { border-color: var(--green-line); }
-.rec__readiness-wrap { display: contents; }
-/* The checks are the shared Disclosure (details look): no rule line, no body padding; the opened list floats (below). */
-.rec__readiness-details { border-bottom: 0; color: var(--ink-3); }
-.rec__readiness-details .ds-disclosure__head { white-space: nowrap; }
-.rec__readiness-body { padding: 0; }
-.rec__cards:focus-visible { outline: 2px solid var(--cut-ink); outline-offset: 2px; }
-.rec__readiness-details[data-ds-open="true"] { z-index: 15; }
-/* The opened checks are a drop-down list anchored under the readiness card: one
-   check per line, never a grid, so a long reason wraps inside its own line.
-   It stays inside the window and scrolls inside itself when the list is taller
-   than the room under the card (the Record page clips anything that leaves it). */
-.rec__readiness-details[data-ds-open="true"] .rec__cards {
+.rec__readiness-wrap { flex: none; }
+/* Keep the Disclosure body under the card without pushing down the Record controls. */
+.rec__readiness-body {
   position: absolute;
-  top: calc(100% + 7px);
-  right: 0;
-  box-sizing: border-box;
-  width: min(420px, calc(100vw - 48px));
-  max-height: min(70vh, calc(100vh - 250px));
-  padding: var(--space-0_5) var(--space-3);
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  box-shadow: var(--shadow-pop);
+  top: 100%;
+  right: calc(-1 * var(--space-3));
+  width: min(440px, calc(100vw - 48px));
+  z-index: 15;
 }
 .rec__cards {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  max-height: min(70vh, calc(100vh - 286px));
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
-/* Name and state share the first line; the reason takes the full width below it.
-   Every reason wraps (this also keeps the video encoder's full sentence readable
-   when it is the degraded check that blocks recording). */
+.rec__cards:focus-visible { outline: 2px solid var(--cut-ink); outline-offset: 2px; }
+/* Name and badge share the first line. The full reason wraps below them. */
 .rec__card {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -139,27 +105,7 @@
   font: var(--fw-semibold) var(--fs-md)/var(--lh-tight) var(--sans);
   overflow-wrap: anywhere;
 }
-.rec__card-state {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  color: var(--ink-2);
-  font: var(--fw-semibold) var(--fs-xs)/var(--lh-tight) var(--sans);
-  white-space: nowrap;
-}
-/* The mark repeats the state word in colour; a ring (not filled) means not checked. */
-.rec__card-mark {
-  box-sizing: border-box;
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-round);
-  background: currentColor;
-}
-.rec__card--ok .rec__card-mark { color: var(--green); }
-.rec__card--degraded .rec__card-mark { color: var(--amber); }
-.rec__card--unknown .rec__card-mark { border: 2px solid var(--ink-3); background: transparent; }
-.rec__card--missing .rec__card-mark { color: var(--err); }
+.rec__card-state { display: flex; }
 .rec__card-detail {
   grid-column: 1 / -1;
   min-width: 0;
@@ -183,9 +129,7 @@
 }
 .rec-rehearsal__head .rec__eyebrow { margin-bottom: var(--space-1); }
 .rec-rehearsal__head strong { color: var(--ink); font: var(--fw-semibold) var(--fs-md)/var(--lh-none) var(--sans); }
-.rec-rehearsal__status,
-.rec-rehearsal__boundary { margin: 0; color: var(--ink-3); font: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans); }
-.rec-rehearsal__boundary { color: var(--ink-4); }
+.rec-rehearsal__status { margin: 0; color: var(--ink-3); font: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans); }
 .rec-rehearsal__details { margin: 0; color: var(--ink-4); }
 .rec-rehearsal__details { border-bottom: 0; }
 .rec-rehearsal__details .ds-disclosure__body { padding-inline: 0; }
@@ -326,12 +270,9 @@
 }
 .rec__advanced-body { padding-top: var(--space-4); }
 /* The source list is the shared Select (class rec__source-list on its button). */
-/* A hint is a quiet Notice: the icon and the words, no box and no stripe (errors and warnings keep theirs). */
-.rec .ds-notice--neutral { padding: var(--space-0_5) 0; border: 0; background: transparent; }
-.rec .ds-notice--neutral .ds-notice__text { color: var(--ink-3); font: var(--type-caption); }
-.rec .ds-notice--neutral .ds-notice__icon { min-width: var(--icon-sm); min-height: var(--icon-sm); }
 /* Linux/single-display source note — wraps to its own line under the field. */
-.rec__source-note { flex-basis: 100%; margin: var(--space-0_5) 0 0; color: var(--ink-4); font: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans); }
+.rec__source-note { flex-basis: 100%; margin: var(--space-0_5) 0 0; }
+span.rec__source-note { color: var(--ink-4); font: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans); }
 .rec__source-note--unavailable { color: var(--amber); }
 .rec-pause { flex: 1 1 360px; }
 .rec-pause__enable { margin: 0; }
@@ -429,6 +370,16 @@
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+/* Reserve the confirmation row under the clock, independent of the action buttons. */
+.rec-live-controls__status {
+  display: grid;
+  grid-template-rows: auto minmax(var(--control-md), auto);
+  justify-items: start;
+  align-items: end;
+  min-width: min(100%, 12rem);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .rec-live-controls__state {
   display: inline-flex;
   align-items: center;
@@ -457,7 +408,12 @@
 .rec-live-controls__state strong { font: var(--fw-bold) var(--fs-lg)/var(--lh-none) var(--sans); }
 .rec-live-controls__state small { color: var(--ink-3); font: var(--fw-semibold) var(--fs-xs)/var(--lh-none) var(--sans); }
 .rec-live-controls__actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
-.rec-live-controls__marker { min-height: 38px; }
+/* The busy spinner and Saving marker label share the same button footprint. */
+.rec-live-controls__marker { width: 22ch; min-height: 38px; }
+.rec-live-controls__marker-feedback:empty {
+  padding: 0;
+  border: 0;
+}
 .rec-live-controls__marker-feedback {
   display: inline-flex;
   align-items: center;
@@ -489,29 +445,14 @@
 .rec-pause__live-status { max-width: 240px; color: var(--ink-4); font: var(--fw-regular) var(--fs-xs)/var(--lh-tight) var(--sans); }
 .rec__done { margin: 0; color: var(--green); font: var(--fw-semibold) var(--fs-md)/var(--lh-ui) var(--sans); }
 .rec__err { margin: 0; color: var(--err); font: var(--fw-regular) var(--fs-md)/var(--lh-ui) var(--sans); }
-.rec__hint { flex: 1 1 420px; margin: 0; color: var(--ink-4); font: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans); }
+.rec__hint { flex: 1 1 420px; margin: 0; }
 
 /* Pre-capture countdown: visually focused, with Cancel as the only active
    choice. The timer has no capture id or elapsed-recording state behind it. */
 
-
-
-
-
-
-
-
 /* Region selection is a focused, future native-picker presentation. The current
    capability is explicitly unavailable, but this DOM surface keeps the later
    backed picker one-display-only, keyboard-operable, and visually inspectable. */
-
-
-
-
-
-
-
-
 
 
 
@@ -559,8 +500,7 @@
   border-color: var(--hairline-2);
   color: var(--ink-3);
 }
-.rec__export-btn--ghost:hover { background: var(--surface-2); color: var(--ink, var(--on-fill)); }
-.rec__export-note { margin: 0; color: var(--ink-3); font: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans); }
+.rec__export-btn--ghost:hover { background: var(--surface-2); color: var(--ink); }
 .rec__output-row {
   min-width: 0;
   display: flex;
@@ -950,7 +890,6 @@
   /* Leave room for the preview tools and transport in a normal 1080p app
      window. A tiny body overflow otherwise creates an unnecessary scrollbar. */
   .rec-studio-preview { height: min(33vh, 360px); min-height: 280px; }
-  .rec__readiness { padding-block: var(--space-1_5); }
   .rec__settings,
   .rec-studio-controls { gap: var(--space-1_5); padding: var(--space-3); }
   .rec__settings-primary,

@@ -37,7 +37,7 @@ def _within(child: str, parent: str) -> bool:
 
 def prepare_neutral_frames(staging: str, relatives: list[str], temporary: str,
                            forbidden_roots: list[str] | None = None) -> tuple[str, list[str]]:
-    """Copy only selected regular frames to a private OS/Runner temporary root."""
+    """Copy only selected regular frames to a private temporary root."""
     if not relatives or not os.path.isdir(temporary):
         raise ProbeError("codex_frame_staging_invalid")
     temp_root = os.path.realpath(temporary)
@@ -86,6 +86,10 @@ def prepare_neutral_frames(staging: str, relatives: list[str], temporary: str,
 
 class ProbeError(RuntimeError):
     """A fixed receipt-safe failure code, never provider-supplied text."""
+
+    def __init__(self, code: str, *, reason: str | None = None):
+        super().__init__(code)
+        self.reason = reason or code
 
 
 class FrameCleanupError(ProbeError):
@@ -185,7 +189,7 @@ def _startup() -> dict:
 
 
 class _WindowsChildJob:
-    """Terminate only this spawned CLI tree, nested under Runner's owning Job."""
+    """Terminate only this spawned CLI tree, nested under the parent Job."""
 
     def __init__(self, proc: subprocess.Popen):
         import ctypes
@@ -203,9 +207,9 @@ class _WindowsChildJob:
         self.handle = self._kernel.CreateJobObjectW(None, None)
         if not self.handle:
             raise ProbeError("codex_child_job_create_failed")
-        # CREATE_NEW_PROCESS_GROUP does not break away from Runner's inherited
+        # CREATE_NEW_PROCESS_GROUP does not break away from the inherited
         # Job. Nested association gives local timeout cleanup an exact child
-        # tree while Runner still owns cancellation of the enclosing job.
+        # tree while the parent can still cancel the enclosing job.
         if not self._kernel.AssignProcessToJobObject(self.handle, proc._handle):
             self._kernel.CloseHandle(self.handle)
             self.handle = None
@@ -475,7 +479,7 @@ def config_read(command: list[str], cwd: str, env: dict | None,
     try:
         send({"id": 1, "method": "initialize", "params": {
             "clientInfo": {"name": "shellx_cut_judge_probe",
-                           "title": "ShellX Cut Judge Probe", "version": "0.6.206"},
+                           "title": "ShellX Cut Judge Probe", "version": "0.6.207"},
             "capabilities": {"experimentalApi": True}}})
         send({"method": "initialized"})
         config = send({"id": 2, "method": "config/read", "params": {
@@ -492,8 +496,8 @@ def config_read(command: list[str], cwd: str, env: dict | None,
                 params["cursor"] = cursor
             page = send({"id": request_id, "method": "experimentalFeature/list",
                          "params": params})
-            if not isinstance(page.get("data"), list) or not isinstance(page.get("nextCursor"),
-                                                                          (str, type(None))):
+            if (not isinstance(page.get("data"), list) or "nextCursor" not in page
+                    or not isinstance(page["nextCursor"], (str, type(None)))):
                 raise ProbeError("codex_feature_inventory_shape")
             features.extend(page["data"])
             if len(features) > 1024:
@@ -603,9 +607,14 @@ def premodel_probe(command_prefix: list[str], env: dict | None, cwd: str,
     except ValueError as error:
         raise ProbeError("codex_mcp_metadata_invalid") from error
     overrides = policy.job_config_overrides(names, catalog_path)
+    transport = policy.mcp_transport_disables(baseline)
+    overrides.extend(f"features.{name}=false" for name in transport)
     effective, inventory, hooks = config_read(command_prefix + _config_argv(overrides)
                                               + ["app-server"], cwd, env, budget(),
                                               include_features=True, diagnostics=diagnostics)
+    failure = policy.effective_config_failure(effective, names, catalog_path)
+    feature_failure = policy.feature_inventory_failure(inventory)
+    hook_failure = policy.hook_inventory_failure(hooks, cwd)
     if diagnostics is not None:
         diagnostics["inventory_unadmitted_feature_names"] = (
             policy.unadmitted_enabled_feature_names(inventory))
@@ -615,12 +624,10 @@ def premodel_probe(command_prefix: list[str], env: dict | None, cwd: str,
             policy.effective_value_diagnostics(effective, names, catalog_path))
         diagnostics["disabled_feature_value_shapes"] = (
             policy.disabled_feature_value_shapes(effective))
-        diagnostics["feature_inventory_failure"] = (
-            policy.feature_inventory_failure(inventory))
+        diagnostics["feature_inventory_failure"] = feature_failure
         diagnostics["feature_inventory_shape_diagnostics"] = (
             policy.feature_inventory_shape_diagnostics(inventory))
-        diagnostics["hook_inventory_failure"] = (
-            policy.hook_inventory_failure(hooks, cwd))
+        diagnostics["hook_inventory_failure"] = hook_failure
         diagnostics["enabled_unmanaged_hook_metadata"] = (
             policy.enabled_unmanaged_hook_metadata(hooks))
         hook_rows = hooks.get("data") if isinstance(hooks, dict) else None
@@ -634,15 +641,17 @@ def premodel_probe(command_prefix: list[str], env: dict | None, cwd: str,
                 "disabled": sum(isinstance(row, dict) and row.get("enabled") is False
                                 for row in hook_rows),
             }
-    failure = policy.effective_config_failure(effective, names, catalog_path)
-    if failure is not None:
-        raise ProbeError("codex_effective_policy_" + failure)
-    feature_failure = policy.feature_inventory_failure(inventory)
-    if feature_failure is not None:
-        raise ProbeError("codex_feature_inventory_" + feature_failure)
-    hook_failure = policy.hook_inventory_failure(hooks, cwd)
-    if hook_failure is not None:
-        raise ProbeError("codex_hook_inventory_" + hook_failure)
+    code = None
+    if failure:
+        code = "codex_effective_policy_" + failure
+    elif feature_failure:
+        code = "codex_feature_inventory_" + feature_failure
+    elif hook_failure:
+        code = "codex_hook_inventory_" + hook_failure
+    elif policy.mcp_transport_failure(transport, effective, inventory):
+        code = "codex_effective_policy_mcp_transport"
+    if code:
+        raise ProbeError(code, reason=policy.review_refusal(code, effective, inventory, hook_failure))
     return {"model": model_slug, "catalog_sha256": digest,
             "mcp_server_count": len(names), "effective_policy": True,
             "local_environment_verified": True,

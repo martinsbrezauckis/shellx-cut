@@ -8,12 +8,11 @@
 
 import { useState } from 'react'
 import { IconButton } from '../../ds/controls'
-import { TextArea, TextField } from '../../ds/inputs'
+import { ColorSwatch, ColorSwatches, TextArea, TextField } from '../../ds/inputs'
 import { ContextMenu } from '../../ds/overlays'
 import { Icon } from '../../icons'
 import { formatTemporalTime } from '../../components/TemporalNavigation'
 import { MARKER_COLOR_SWATCH, type MarkerColor } from '../../lib/clientModel'
-import { Hint } from '../../components/Hint'
 
 export interface MarkerMenuState {
   x: number
@@ -104,24 +103,17 @@ export default function MarkerContextMenu({
     },
     {
       type: 'row', label: 'Marker color', render: () => (
-        <div className="tl-ctx__swatches" data-cut-marker-ctx="colors">
-          {colors.map((c) => {
-            const active = c === 'none' ? !menu.color : menu.color === c
-            return (
-              <Hint as="button"
-                key={c}
-                type="button"
-                className={`tl-ctx__swatch${c === 'none' ? ' tl-ctx__swatch--none' : ''}${active ? ' tl-ctx__swatch--active' : ''} ds-focusable`}
-                style={c === 'none' ? undefined : { background: MARKER_COLOR_SWATCH[c] }}
-                aria-label={c === 'none' ? 'Default color' : c}
-                aria-pressed={active}
-                tip={c === 'none' ? 'Default (no color)' : c}
-                data-cut-marker-color-swatch={c}
-                onClick={() => { onColor(menu.id, c); onClose() }}
-              />
-            )
-          })}
-        </div>
+        <ColorSwatches label="Marker color" data-cut-marker-ctx="colors">
+          {colors.map(c => (
+            <ColorSwatch key={c} color={c === 'none' ? null : MARKER_COLOR_SWATCH[c]}
+              label={c === 'none' ? 'Default color' : c}
+              tooltip={c === 'none' ? 'Default (no color)' : undefined}
+              pressed={c === (menu.color ?? 'none')}
+              data-cut-marker-color-swatch={c}
+              onClick={() => { onColor(menu.id, c); onClose() }}
+            />
+          ))}
+        </ColorSwatches>
       ),
     },
     {

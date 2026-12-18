@@ -223,7 +223,9 @@ fn legacy_failed_records_and_result_warnings_are_remapped_on_read() {
                 "error": {
                     "code": "io",
                     "message": "failed on C:\\Users\\secret\\out.mp4",
-                    "cause": "Access is denied. (os error 5)"
+                    "cause": "Access is denied. (os error 5)",
+                    "suggested_action": "Use the old instructions",
+                    "at_ms": 120
                 }
             }
         ],
@@ -255,6 +257,7 @@ fn legacy_failed_records_and_result_warnings_are_remapped_on_read() {
         "Sharing violation",
         "Permission denied",
         "Access is denied",
+        "Use the old instructions",
         "moov atom not found",
     ] {
         assert!(
@@ -262,6 +265,17 @@ fn legacy_failed_records_and_result_warnings_are_remapped_on_read() {
             "legacy record read leaked `{needle}`: {seen}"
         );
     }
+    let rec4 = recovered
+        .records
+        .iter()
+        .find(|r| r.job_id == "job_004")
+        .unwrap();
+    let nested = &rec4.result.as_ref().unwrap()["jobs"][0]["error"];
+    assert_eq!(nested["at_ms"], 120);
+    assert_eq!(
+        nested["suggested_action"],
+        "Check file access and free disk space, then try again."
+    );
     let rec3 = recovered
         .records
         .iter()
@@ -292,6 +306,7 @@ fn malformed_nested_error_objects_in_legacy_records_are_replaced_with_fixed_text
                 "ok": false,
                 "error": {
                     "code": "io",
+                    "suggested_action": "arbitrary malformed action",
                     "extra": "arbitrary malformed queue token /secret/queue"
                 }
             }
@@ -338,6 +353,18 @@ fn malformed_nested_error_objects_in_legacy_records_are_replaced_with_fixed_text
         .as_str()
         .is_some_and(|m| !m.is_empty()));
     assert_eq!(result["jobs"][0]["error"]["code"], "io");
+    assert_eq!(
+        result["jobs"][0]["error"]["suggested_action"],
+        "Check file access and free disk space, then try again."
+    );
+    assert_eq!(
+        result["verification_error"]["suggested_action"],
+        "Check the analysis tools in Settings, then run the analysis again."
+    );
+    assert_eq!(
+        result["checks"][0]["details"]["runtime_error"]["suggested_action"],
+        "Check that the source media plays, then try again."
+    );
     assert_eq!(
         result["checks"][0]["details"]["runtime_error"]["code"],
         "ffmpeg"

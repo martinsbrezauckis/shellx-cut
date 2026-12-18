@@ -270,3 +270,28 @@ fn craft_resources_are_reachable_through_the_json_rpc_methods() {
         .unwrap()
         .starts_with("# Pacing and rhythm"));
 }
+
+#[test]
+fn legacy_visual_tools_stay_internal_in_summaries_and_resources() {
+    let state = AppState::new();
+    let tools = crate::mcp::list_tools(&state);
+    for name in ["media.index", "media.search"] {
+        let tool_name = VerbRegistry::mcp_tool_name(name);
+        let tool = tools.iter().find(|t| t["name"] == tool_name).unwrap();
+        assert!(tool["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Internal only"));
+        let uri = format!("{VERB_URI_PREFIX}{name}");
+        let resource = read_resource(&state, &uri, false).unwrap();
+        let verb: Value =
+            serde_json::from_str(resource["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(verb["behavior"]["ui_exposure"], "internal");
+        assert_eq!(verb["behavior"]["agent_chat"], "deny");
+        assert!(verb["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Internal only"));
+        assert_eq!(read_resource(&state, &uri, true).unwrap_err().0, -32002);
+    }
+}

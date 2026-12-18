@@ -38,6 +38,7 @@ pub(crate) async fn snapshot(
     let guard = state.project.read().await;
     crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_ref().ok_or_else(no_project)?;
+    state.pending_frame_reads.pin_snapshot(store);
     let edl = cut_core::edl_from_project(&store.project);
     let at_op = store
         .log
@@ -397,33 +398,8 @@ fn cached_frame(
         .map(|bytes| (bytes, mode == crate::framecache::FrameMode::Scrub))
 }
 
-/// Scrub frame bytes with the fast proxy-seek path + LRU cache.
-///
-/// `height` scales the output (preview size; `?h=`). `compose` forces the EXACT
-/// composed frame (captions + overlays, project geometry — the agent's verify
-/// eyes); the default (false) takes the FAST path when the position is eligible
-/// (`plan_scrub_frame`) and silently falls back to the composed path otherwise
-/// (never a wrong frame). Returns `(bytes, used_fast)` so the caller can report
-/// which path served the frame (latency-table evidence / UI hinting).
-pub(crate) async fn scrub_frame_bytes(
-    state: &AppState,
-    at_ms: u64,
-    height: u32,
-    compose: bool,
-) -> Result<(Vec<u8>, bool), CutError> {
-    scrub_frame_bytes_with_class(state, at_ms, height, compose, FrameResourceClass::Preview).await
-}
-
-/// Full-resolution still export is not a scrub-preview request. It shares the
-/// subprocess admission/cache controls but keeps the explicit export contract.
-async fn scrub_frame_bytes_for_export(
-    state: &AppState,
-    at_ms: u64,
-    height: u32,
-    compose: bool,
-) -> Result<(Vec<u8>, bool), CutError> {
-    scrub_frame_bytes_with_class(state, at_ms, height, compose, FrameResourceClass::Export).await
-}
+pub(crate) use process::scrub_frame_bytes;
+use process::scrub_frame_bytes_for_export;
 
 async fn scrub_frame_bytes_with_class(
     state: &AppState,
@@ -1476,11 +1452,11 @@ pub(super) async fn render_storyboard(
         .prefix(".storyboard-")
         .suffix(".jpg")
         .tempfile_in(&frames_dir)?;
-    let tmp_out = reserved.path().to_path_buf();
-    let _temporary_path = reserved.into_temp_path();
-    let ff_args = storyboard_ffmpeg_args(scratch.path(), cols, rows, tw, th, &tmp_out);
+    let tmp_out = reserved.into_temp_path();
+    let output_path = tmp_out.to_path_buf();
+    let scratch_dir = scratch.path().to_path_buf();
     run_blocking("render.storyboard", move || {
-        cut_media::ffmpeg::run_ffmpeg_image_sequence(&ff_args)
+        cut_media::storyboard::assemble(&scratch_dir, cols, rows, tw, th, &output_path)
     })
     .await
     .map_err(storyboard_assembly_error)?;
@@ -1498,38 +1474,6 @@ pub(super) async fn render_storyboard(
         result["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&bytes));
     }
     Ok(VerbResult::ok(result))
-}
-
-fn storyboard_ffmpeg_args(
-    scratch_dir: &std::path::Path,
-    cols: usize,
-    rows: usize,
-    tw: u32,
-    th: u32,
-    out_path: &std::path::Path,
-) -> Vec<String> {
-    let pattern = std::path::Path::new(&cut_media::ffmpeg::escape_image2_pattern_dir(scratch_dir))
-        .join("f%03d.jpg");
-    let vf = format!(
-        "scale={tw}:{th}:force_original_aspect_ratio=decrease,\
-         pad={tw}:{th}:-1:-1:color=black,tile={cols}x{rows}:padding=4:color=black"
-    );
-    vec![
-        "-y".into(),
-        "-framerate".into(),
-        "1".into(),
-        "-pattern_type".into(),
-        "sequence".into(),
-        "-i".into(),
-        pattern.to_string_lossy().into_owned(),
-        "-vf".into(),
-        vf,
-        "-frames:v".into(),
-        "1".into(),
-        "-update".into(),
-        "1".into(),
-        out_path.to_string_lossy().into_owned(),
-    ]
 }
 
 #[cfg(test)]
@@ -1694,12 +1638,14 @@ mod storyboard_internal_tests {
         let tile = cut_media::render::black_frame_jpeg(32, 18).unwrap();
         std::fs::write(scratch.join("f000.jpg"), &tile).unwrap();
         std::fs::write(scratch.join("f001.jpg"), &tile).unwrap();
+        std::fs::write(scratch.join("f002.jpg"), &tile).unwrap();
 
         let out = proj_pct.join("storyboard.jpg");
-        let ff_args = storyboard_ffmpeg_args(&scratch, 2, 1, 32, 18, &out);
-        cut_media::ffmpeg::run_ffmpeg_image_sequence(&ff_args)
+        cut_media::storyboard::assemble(&scratch, 2, 2, 32, 18, &out)
             .expect("storyboard assembly must escape % in project dir and use -update 1");
-        assert!(out.is_file(), "expected storyboard at {}", out.display());
+        // The last row is incomplete. Keep both rows and the four-pixel gutters.
+        let sheet = std::fs::read(&out).unwrap();
+        assert_eq!(jpeg_dimensions(&sheet), Some((68, 40)));
         assert!(!proj_001.join("storyboard.jpg").exists());
     }
 }
@@ -4671,6 +4617,20 @@ pub(crate) fn read_receipt(
     })
 }
 
+/// A silence measurement alone cannot establish that a speech-based cut exists.
+async fn plan_autopilot_edge_trim(state: &AppState, actions: &mut [cut_core::FixAction]) {
+    for action in actions
+        .iter_mut()
+        .filter(|a| a.fix_verb == "edit.trim_edges")
+    {
+        let reason = edit_tools::edge_trim_unavailable(state).await;
+        action.auto_fixable = reason.is_none();
+        action.rationale = reason
+            .unwrap_or("Trim silent edges around the spoken words.")
+            .into();
+    }
+}
+
 /// A timeline remedy counts only when its verb appended a durable project op.
 /// A successful no-op (for example, trim_edges without speech) is not a fix.
 fn autopilot_timeline_fix_applied(result: &VerbResult) -> bool {
@@ -5071,7 +5031,7 @@ pub(super) async fn autopilot_run(
             // 2. Read the fresh receipt for THIS render id + its fix_actions.
             // Never fall back to "latest": an unverified render writes no
             // receipt, and reading an older green receipt would fake a pass.
-            let receipt = match read_receipt(&receipts_dir, Some(&render_id)) {
+            let mut receipt = match read_receipt(&receipts_dir, Some(&render_id)) {
                 Ok(r) => r,
                 Err(e) if e.code == error_codes::NOT_FOUND => {
                     unverified = Some(json!({
@@ -5100,7 +5060,7 @@ pub(super) async fn autopilot_run(
                 final_pass = true;
                 break;
             }
-            // The plan = the auto-fixable actions this receipt exposes.
+            plan_autopilot_edge_trim(&st, &mut receipt.fix_actions).await;
             last_auto_fixable_count = receipt
                 .fix_actions
                 .iter()

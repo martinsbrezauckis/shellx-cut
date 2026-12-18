@@ -32,7 +32,7 @@ import NeededFor from './NeededFor'
 import type { RequirementTool } from '../../lib/doctor'
 import { ServiceRuntimeActions, ServiceRuntimeDetail } from './ServiceRuntime'
 import { SttModelControl } from './SttModelControl'
-import { isModelAwaitingDownload, perceptionCardHint, perceptionSetupTooltip } from './perceptionCardCopy'
+import { isModelAwaitingDownload, perceptionCardHint, perceptionSetupTooltip, perceptionTierLabel } from './perceptionCardCopy'
 import { useEnvironmentSetupJob } from './useEnvironmentSetupJob'
 import { PREMIUM_LICENCE_NAME, PremiumLicencePointer } from '../../components/PremiumLicencePointer'
 import { ToolLicenceNotes } from './ToolLicenceNotes'
@@ -59,8 +59,9 @@ function statusChip(card: DoctorCard): { label: string; cls: string } {
     return { label: 'Not supported on this system', cls: 'env-st--unknown' }
   }
   if (status === 'unknown') {
+    if (card.kind === 'tool') return { label: 'Unverified', cls: 'env-st--unknown' }
     return card.kind === 'service'
-      ? { label: 'Optional', cls: 'env-st--unknown' }
+      ? { label: 'Not connected', cls: 'env-st--unknown' }
       : { label: 'Check again', cls: 'env-st--unknown' }
   }
   switch (status) {
@@ -71,7 +72,7 @@ function statusChip(card: DoctorCard): { label: string; cls: string } {
     case 'missing':
     default:
       return card.kind === 'service'
-        ? { label: 'Optional', cls: 'env-st--unknown' }
+        ? { label: 'Not connected', cls: 'env-st--unknown' }
         : { label: 'Needs setup', cls: 'env-st--missing' }
   }
 }
@@ -88,6 +89,7 @@ function compactFact(card: DoctorCard): string | null {
 
 export function compactHint(card: DoctorCard): string | null {
   const status = environmentCardStatus(card)
+  if (card.id === 'playback') return personSafeHint(card)
   const advice = ffmpegVersionAdvice(card)
   if (advice) {
     const missing = unavailableFeatures(card)
@@ -117,10 +119,10 @@ export function compactHint(card: DoctorCard): string | null {
   }
   if (card.id === 'gpu-encode') {
     if (status === 'ok' && card.details?.hardware_available === true) return null
-    if (card.details?.hardware_available === true) return 'Re-scan or choose a working video tool if faster exports are not available.'
+    if (card.details?.hardware_available === true) return 'Check again or choose a working video tool if faster exports are not available.'
     return softwareExportHint(card.details)
   }
-  if (status === 'ok' || status === 'unknown') return null
+  if (card.kind === 'service' || status === 'ok' || status === 'unknown') return null
   if (card.id === 'ffmpeg' && card.details?.download_would_not_change_selection === true) return ffmpegInstalledDownloadHint(card)
   if (card.id === 'ffmpeg' && status === 'degraded' && unavailableFeatures(card).length > 0) {
     return `Works for editing and export. Not available with this build: ${unavailableFeatures(card).join(', ')}.`
@@ -146,7 +148,8 @@ function advancedRows(card: DoctorCard): Array<[string, string]> {
   const rows: Array<[string, string]> = []
   if (card.version) rows.push(['Version', card.version])
   if (card.source && card.source !== 'missing') rows.push(['Source', card.source])
-  if (card.kind === 'perception' && card.details?.tier) rows.push(['Tier', String(card.details.tier)])
+  if (card.kind === 'perception' && card.details?.tier)
+    rows.push(['Tier', perceptionTierLabel(String(card.details.tier))])
   if (card.kind === 'service') {
     if (card.details?.model != null) rows.push(['Model', String(card.details.model)])
     rows.push(['Runner', card.details?.runner_available ? 'available' : 'not found'])
@@ -155,7 +158,6 @@ function advancedRows(card: DoctorCard): Array<[string, string]> {
   }
   if (card.id === 'perception') {
     if (card.details?.python != null) rows.push(['Runtime', displayMediaPath(String(card.details.python))])
-    if (card.details?.stt_model != null) rows.push(['Model', String(card.details.stt_model)])
   }
   const why = card.id === 'ffmpeg' ? (card.details?.selection as { text?: unknown } | undefined)?.text : undefined
   if (typeof why === 'string') rows.push(['Why this ffmpeg', why])
@@ -170,7 +172,7 @@ function advancedRows(card: DoctorCard): Array<[string, string]> {
     if (typeof card.details?.hardware_detail === 'string') rows.push(['ffmpeg said', card.details.hardware_detail])
     rows.push(...encoderSizeRows(card.details))
   }
-  const hint = personSafeHint(card)
+  const hint = card.id === 'playback' ? null : personSafeHint(card)
   if (hint) rows.push(['Diagnostic hint', hint])
   return rows
 }
@@ -200,12 +202,14 @@ export default function EnvCardRow({
   os,
   arch,
   onChanged,
+  includedInDownload = false,
   requirements = [],
 }: {
   card: DoctorCard
   os: string
   arch: string
   onChanged: () => void
+  includedInDownload?: boolean
   /** Registry entries this card reports, for its "Needed for" line. */
   requirements?: RequirementTool[]
 }) {
@@ -219,16 +223,15 @@ export default function EnvCardRow({
   const setupAction = `environment-setup-${card.id}`
   const setupAnswer = useControl(setupAction, { 'operation.running': job.busy })
   const setupAvailability = setupAnswer.state === 'ready' ? setupAnswer : { ...setupAnswer, reason: job.err ?? setupAnswer.reason }
-  const overrideSetting =
-    card.id === 'gpu-encode' ? ((card.details?.override_setting as string | null) ?? null) : null
+  const overrideSetting = card.id === 'gpu-encode' ? ((card.details?.override_setting as string | null) ?? null) : null
   const chosenMissing = card.id === 'gpu-encode' && card.details?.chosen_missing === true
   const [ffBusy, setFfBusy] = useState(false)
   const [ffNote, setFfNote] = useState<string | null>(null)
   const [serviceSetupOpen, setServiceSetupOpen] = useState(false)
-  const fetchAvailable = hasFetchAction(card, os, arch)
+  const fetchAvailable = !includedInDownload && hasFetchAction(card, os, arch)
   const offer = fetchAvailable ? ffmpegDownloadOffer(card) : null
   const fact = compactFact(card)
-  const hint = compactHint(card)
+  const hint = includedInDownload && card.status === 'missing' ? 'Included in the Video processing download.' : compactHint(card)
   const details = advancedRows(card)
   const setFfmpeg = async (path: string | null) => {
     setFfBusy(true); setFfNote(null)
@@ -249,12 +252,9 @@ export default function EnvCardRow({
     const p = await pickFfmpeg()
     if (p) await setFfmpeg(p)
   }
-  const onDownload = () =>
-    void runJob(() => fetchTool(card.id === 'vc-runtime' ? 'vc-runtime' : 'ffmpeg'), 'could not start the download')
-  const onSetupPerception = () =>
-    void runJob(() => setupPerception(), 'could not start captions install')
-  const onSetupMatte = () =>
-    void runJob(() => setupMatte(card.id === 'matte_premium' ? 'matanyone' : 'rvm'), 'could not start background-removal setup')
+  const onDownload = () => void runJob(() => fetchTool(card.id === 'vc-runtime' ? 'vc-runtime' : 'ffmpeg'), 'could not start the download')
+  const onSetupPerception = () => void runJob(() => setupPerception(), 'could not start captions install')
+  const onSetupMatte = () => void runJob(() => setupMatte(card.id === 'matte_premium' ? 'matanyone' : 'rvm'), 'could not start background-removal setup')
   const openServiceSetup = () => setServiceSetupOpen(true)
   const premiumUnsupported = card.id === 'matte_premium' && premiumMatteAvailability(card) === 'hardware-unavailable'
   const cardAvailability: ControlAnswer | undefined = premiumUnsupported
@@ -268,7 +268,7 @@ export default function EnvCardRow({
       variant={cardStatus ? 'status' : 'standard'}
       status={cardStatus}
       availability={cardAvailability}
-      className={`env-row env-row--${gpuSoftwareOnly || premiumUnsupported ? 'unknown' : presentationStatus}`}
+      className={card.kind === 'service' ? undefined : `env-row env-row--${gpuSoftwareOnly || premiumUnsupported ? 'unknown' : presentationStatus}`}
       data-cut-env-card={card.id}
       data-cut-env-status={presentationStatus}
       title={<span className="env-row-title" data-cut-env-title={card.id}>{title}</span>}
@@ -327,15 +327,15 @@ export default function EnvCardRow({
             size="sm"
             data-cut-env-rescan={card.id}
             onClick={onChanged}
-            tooltip="Re-check this dependency — the last check timed out, so it couldn't be verified"
+            tooltip="The last check timed out. Check this dependency again."
           >
-            Re-scan
+            {card.kind === 'tool' ? 'Check again' : 'Re-scan'}
           </Button>
         )}
       </div>
       )}
     >
-      {role && <span className="env-row-role">{role}</span>}
+      {role && <span className="env-row-role" data-cut-env-service-outcome={card.kind === 'service' ? card.id : undefined}>{role}</span>}
       {fact && <div className="env-row-facts"><span className="env-fact env-fact--summary" data-cut-env-fact>{fact}</span></div>}
 
       <ServiceRuntimeDetail

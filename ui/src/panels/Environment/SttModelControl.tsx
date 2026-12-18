@@ -4,7 +4,7 @@ import { Disclosure } from '../../ds/containers'
 import { Select } from '../../ds/inputs'
 import { useControl } from '../../lib/availability'
 import { sttDefaultConditions } from './settingsConditions'
-import { ToolLicencePointer } from '../../components/ToolLicencePointer'
+import { CaptionDownloadLicences } from '../../components/DownloadLicenceNotes'
 import {
   setSttModel,
   STT_DEFAULT_MODEL,
@@ -32,12 +32,10 @@ function SttModelRow({ card, onChanged }: { card: DoctorCard; onChanged: () => v
     const ok = await setSttModel(model)
     setSttBusy(false)
     if (ok) {
-      const label = model
-        ? STT_MODELS.find((entry) => entry.id === model)?.label ?? model
-        : STT_MODELS.find((entry) => entry.id === STT_DEFAULT_MODEL)?.label ?? STT_DEFAULT_MODEL
+      const label = STT_MODELS.find((entry) => entry.id === (model ?? STT_DEFAULT_MODEL))?.label ?? 'Custom model'
       setSttNote(
         `${model ? 'Caption model set to' : 'Caption model reset to'} ${label}. ` +
-        'Applies to transcripts made from now on; existing transcripts stay as they are.',
+        'This applies to new transcripts only.',
       )
       onChanged()
     } else {
@@ -65,13 +63,12 @@ function SttModelRow({ card, onChanged }: { card: DoctorCard; onChanged: () => v
             onChange={(value) => { if (!sttBusy) void changeStt(value) }}
           />
         ) : (
-          // Active model is a custom/advanced id: show it read-only (honest: the
-          // two-item list does not pretend to represent it).
+          // The picker does not include custom IDs. Keep them in Model details.
           <span className="env-ff-label" data-cut-env-stt-custom>Custom model</span>
         )}
         <Button
           size="sm"
-
+          variant="quiet"
           data-cut-action="env-stt-reset" data-cut-env-stt-reset
           availability={useDefault}
           busy={sttBusy}
@@ -82,18 +79,22 @@ function SttModelRow({ card, onChanged }: { card: DoctorCard; onChanged: () => v
         </Button>
       </div>
       <div className="env-ff-note" data-cut-env-stt-langs>
-        {sttModel?.startsWith('nemo-canary')
-          ? 'Best for smaller European languages. Downloads the speech model and word aligner for offline use.'
-          : sttModel?.startsWith('whisper')
-            ? 'Fallback for broad language coverage. Larger download and slower first run.'
-            : 'Recommended for most caption and transcript edits. Switch when the transcript language needs it.'}
+        {!sttIsRecommended
+          ? 'See Model details for the custom selection. Use default to return to Fast captions.'
+          : sttModel?.startsWith('nemo-canary')
+            ? 'Downloads the speech model and word aligner for offline use.'
+            : sttModel?.startsWith('whisper')
+              ? 'Covers more languages with a larger download and slower first run.'
+              : 'Recommended for most edits. Check Model details for supported languages.'}
       </div>
-      <ToolLicencePointer kind="mms_fa" className="env-ff-note" />
+      <CaptionDownloadLicences settings className="env-ff-note" />
       <Disclosure variant="details" keepMounted title="Model details" className="env-advanced env-advanced--nested" data-cut-env-stt-advanced-toggle containerProps={{ 'data-cut-env-stt-advanced': '' }}>
         <div className="env-advanced-note">
           {!sttIsRecommended && sttModel && <>Current custom model: <code>{sttModel}</code>. </>}
-          Fast captions uses {STT_DEFAULT_MODEL}. Smaller languages uses nemo-canary-1b-v2 with MMS_FA word
-          alignment. Compatibility fallback uses whisperx-large-v3. Fast captions covers: {STT_V3_LANGUAGES}.
+          {STT_MODELS.map(({ id, label }) => (
+            <div key={id}>{label} — <code>{id}</code>{id === 'nemo-canary-1b-v2' && ' with MMS_FA word alignment'}</div>
+          ))}
+          Fast captions covers {STT_V3_LANGUAGES}.
         </div>
       </Disclosure>
       {sttNote && <div className="env-ff-note" data-cut-env-stt-note>{sttNote}</div>}

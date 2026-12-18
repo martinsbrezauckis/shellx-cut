@@ -16,6 +16,32 @@ struct HistoryState {
     last_group: Option<String>,
 }
 
+impl HistoryState {
+    fn baseline(op: &OpRecord) -> Self {
+        Self {
+            ids: vec![op.op_id.clone()],
+            ..Self::default()
+        }
+    }
+}
+
+/// Read the same effect as portable replay. Project omits the default ID.
+pub(super) fn package_sequence(op: &OpRecord) -> Result<&str, CutError> {
+    let project = op
+        .effects
+        .iter()
+        .map(|effect| &effect.detail)
+        .find(|detail| {
+            detail.get("schema").and_then(Value::as_str) == Some(PORTABLE_SNAPSHOT_SCHEMA)
+        })
+        .and_then(|detail| detail.get("project"))
+        .ok_or_else(|| replay_corrupt(op, "portable snapshot project is missing"))?;
+    Ok(project
+        .get("active_sequence")
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_SEQUENCE_ID))
+}
+
 impl ProjectStore {
     /// Rebuild a sequence's forward-edit history and logical navigation cursor
     /// from the immutable journal.
@@ -55,16 +81,19 @@ impl ProjectStore {
                 )
                 .with_suggested_action("Restore an earlier project copy, and report the first history entry shown in this message."));
             }
-            histories.insert(
-                current.clone(),
-                HistoryState {
-                    ids: vec![first.op_id.clone()],
-                    ..HistoryState::default()
-                },
-            );
+            histories.insert(current.clone(), HistoryState::baseline(first));
         }
+        let mut packaged = false;
         for op in ops.iter().chain(appended) {
             match op.verb.as_str() {
+                "project.package_create" => {
+                    // The snapshot replaces the empty project, including its history.
+                    current = package_sequence(op)?.to_owned();
+                    histories.clear();
+                    histories.insert(current.clone(), HistoryState::baseline(op));
+                    packaged = true;
+                    continue;
+                }
                 "project.sequence_create" => {
                     let id = op
                         .effects
@@ -81,13 +110,7 @@ impl ProjectStore {
                             .with_suggested_action("Restore an earlier project copy, and report the history entry ID shown in this message.")
                         })?;
                     current = id.to_string();
-                    histories.insert(
-                        current.clone(),
-                        HistoryState {
-                            ids: vec![op.op_id.clone()],
-                            ..HistoryState::default()
-                        },
-                    );
+                    histories.insert(current.clone(), HistoryState::baseline(op));
                     continue;
                 }
                 "project.sequence_switch" => {
@@ -100,7 +123,15 @@ impl ProjectStore {
                         .with_suggested_action("Restore an earlier project copy, and report the history entry ID shown in this message.")
                     })?;
                     current = id.to_string();
-                    histories.entry(current.clone()).or_default().last_group = None;
+                    // An inactive packaged sequence first materializes at its
+                    // first switch. Replaying that prefix restores its own timeline.
+                    let entry = histories.entry(current.clone());
+                    let history = if packaged {
+                        entry.or_insert_with(|| HistoryState::baseline(op))
+                    } else {
+                        entry.or_default()
+                    };
+                    history.last_group = None;
                     continue;
                 }
                 "project.undo" | "project.redo" => {
@@ -224,6 +255,12 @@ impl ProjectStore {
     }
 
     pub(super) fn record_history_commit(&mut self, op: &OpRecord, is_history_edit: bool) {
+        if op.verb == "project.package_create" {
+            self.undo_history = vec![op.op_id.clone()];
+            self.undo_pos = 0;
+            self.tip_group = None;
+            return;
+        }
         if !is_history_edit {
             return;
         }

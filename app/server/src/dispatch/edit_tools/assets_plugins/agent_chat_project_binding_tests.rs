@@ -154,6 +154,7 @@ async fn generated_replacement_commits_in_a_before_b_can_open() {
         .unwrap()
         .to_owned();
     let gate = GeneratedPlacementGate {
+        project: a.clone(),
         clip: clip.clone(),
         before_edit: std::sync::Arc::new(tokio::sync::Notify::new()),
         resume: std::sync::Arc::new(tokio::sync::Notify::new()),
@@ -211,4 +212,155 @@ async fn generated_replacement_commits_in_a_before_b_can_open() {
     let project = state.project.read().await;
     assert_eq!(project.as_ref().unwrap().project.name, "b");
     assert!(project.as_ref().unwrap().project.assets.is_empty());
+}
+
+#[tokio::test]
+async fn replacement_keeps_pending_frame_alive_until_decoder_returns() {
+    pending_frame_race(HeldFrame::Decode).await;
+}
+
+#[tokio::test]
+async fn replacement_keeps_pending_frame_after_disconnect_until_worker_returns() {
+    pending_frame_race(HeldFrame::Disconnect).await;
+}
+
+#[tokio::test]
+async fn replacement_keeps_pending_frame_readable_for_snapshot_admission() {
+    pending_frame_race(HeldFrame::Admission).await;
+}
+
+#[derive(Clone, Copy)]
+enum HeldFrame {
+    Admission,
+    Decode,
+    Disconnect,
+}
+
+async fn pending_frame_race(held: HeldFrame) {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    let store = ProjectStore::create(root.path(), "frames", None).unwrap();
+    let dir = store.dir.clone();
+    *state.project.write().await = Some(store);
+    let source = root.path().join("replacement.png");
+    std::fs::write(
+        &source,
+        include_bytes!("../../../../../media/tests/fixtures/valid-still.png"),
+    )
+    .unwrap();
+    let imported = dispatch(
+        &state,
+        "media.import",
+        json!({"path": source, "proxy": false}),
+        Actor::system(),
+    )
+    .await
+    .result
+    .unwrap();
+    wait_for_internal_import(&state, imported["job_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    let placement = prepare_generation_placement(
+        &state,
+        Some(&GenerationPlacementArgs::Insert {
+            track: "v1".into(),
+            at_ms: 0,
+            duration_ms: 1000,
+        }),
+        "held",
+        Actor::system(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let PreparedGenerationPlacement::Insert {
+        placeholder_path, ..
+    } = &placement
+    else {
+        unreachable!()
+    };
+    let ready = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let mut reader = state.clone();
+    let reached = ready.clone();
+    let mut frame = tokio::spawn(async move {
+        if matches!(held, HeldFrame::Admission) {
+            // Pause the cheap, pre-cache probe between snapshot and admission.
+            crate::state::PendingFrameReads::during_frame(async {
+                let (project, edl, dir, _) = snapshot(&reader).await.unwrap();
+                reached.notify_one();
+                wait.await.unwrap();
+                crate::dispatch::rendering::admit_snapshot_sources(&reader, &project, &edl, &dir)
+                    .await
+                    .unwrap();
+                None
+            })
+            .await
+        } else {
+            // Stop the blocking worker after admission, just before FFmpeg.
+            let wait = std::sync::Mutex::new(Some(wait));
+            reader.frame_before_decode = Some(std::sync::Arc::new(move || {
+                reached.notify_one();
+                let _ = wait.lock().unwrap().take().unwrap().blocking_recv();
+            }));
+            Some(
+                crate::dispatch::scrub_frame_bytes(&reader, 0, 180, true)
+                    .await
+                    .unwrap(),
+            )
+        }
+    });
+    let disconnect = matches!(held, HeldFrame::Disconnect);
+    timeout(Duration::from_secs(10), ready.notified())
+        .await
+        .unwrap();
+    if disconnect {
+        frame.abort();
+        assert!((&mut frame).await.unwrap_err().is_cancelled());
+    }
+    let mut events = state.events.subscribe();
+    let replacement = apply_generated_placement(
+        &state,
+        VerbResult::ok(json!({"asset_id": imported["asset_id"]})),
+        Some(&placement),
+        "image",
+        &dir,
+        Actor::system(),
+    );
+    tokio::pin!(replacement);
+    let removed = async {
+        loop {
+            if let Event::OpApplied { op } = events.recv().await.unwrap() {
+                if op.verb == "media.remove" {
+                    return;
+                }
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        outcome = &mut replacement => panic!("cleanup finished before pending decode: {:?}", outcome.result),
+        r = timeout(Duration::from_secs(10), removed) => r.unwrap()
+    }
+    assert!(placeholder_path.is_file());
+    assert!(state.project_transition.try_lock().is_ok());
+    let current = crate::dispatch::scrub_frame_bytes(&state, 0, 180, true)
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    if !disconnect {
+        if let Some(previous) = frame.await.unwrap() {
+            assert_ne!(previous.0, current.0);
+        }
+    }
+    let placed = timeout(Duration::from_secs(10), replacement)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(placed["placement"]["cleanup"]["source_deleted"], true);
+    assert!(!placeholder_path.exists());
 }

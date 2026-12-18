@@ -35,6 +35,7 @@ import { EmptyState, Loading, Notice } from '../../ds/feedback'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { humanFailureMessage } from '../../lib/userActionFeedback'
 import { MediaDownloadLink } from '../../lib/MediaDownloadLink'
+import { timecode } from '../Timeline/layout'
 import { stepFor } from '../drawers/StartState'
 import '../drawers/drawers.css'
 import './clips.css'
@@ -272,6 +273,7 @@ function CandidateCard({ c, done, isBundling, anyBundling, label, onMake, onErro
       <div className="clip-body">
         <ClipThumb atMs={c.at_ms} />
         <div className="clip-meta">
+          <span className="clip-dur" data-cut-clip-range>Source {timecode(c.at_ms)} to {timecode(c.at_ms + c.dur_ms)}</span>
           <p className="clip-excerpt" data-cut-clip-excerpt>{c.transcript_excerpt}</p>
           <p className="clip-why" data-cut-clip-why>{c.reason}</p>
           {!done ? (

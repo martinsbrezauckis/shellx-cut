@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
 import { Button } from '../../ds/controls'
+import { Dialog } from '../../ds/overlays'
 import { Icon } from '../../icons'
 import { useControl } from '../../lib/availability'
 import { callVerb, type Project } from '../../lib/client'
@@ -77,7 +77,6 @@ export default function PreviewComparison({ project, playheadMs, revision, onPau
     setComparison(null)
     setBusy(false)
   }, [])
-  const overlay = useBlockingOverlay<HTMLElement>(close, Boolean(comparison))
   const compare = useControl('preview-compare-trigger', { 'preview.no-edit-to-compare': !!project && !revision })
 
   const open = useCallback(async () => {
@@ -165,35 +164,15 @@ export default function PreviewComparison({ project, playheadMs, revision, onPau
         <p className="pv-compare-notice" data-cut-preview-compare-notice role="status">{notice}</p>
       )}
       {comparison && (
-        <section
-          ref={overlay.dialogRef}
-          className="pv-compare"
+        <Dialog
+          size="contained"
+          title="Compare frame"
+          description={`Exact composed frames paused at ${timecode(comparison.at_ms)}`}
+          onClose={close}
+          closeProps={{ 'data-cut-action': 'close-preview-comparison', 'data-autofocus': '' }}
           data-cut-preview-comparison
           data-cut-preview-compare-at-ms={comparison.at_ms}
-          data-cut-blocking-overlay
-          data-cut-overlay-part
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Comparison at ${timecode(comparison.at_ms)}`}
-          tabIndex={-1}
-          onKeyDown={overlay.onDialogKeyDown}
         >
-          <header className="pv-compare__head">
-            <div>
-              <strong>Compare frame</strong>
-              <span>Paused at {timecode(comparison.at_ms)}</span>
-            </div>
-            <span className="pv-compare__exact">Exact composed frames</span>
-            <Button
-              size="sm"
-              className="pv-compare__close"
-              icon={<Icon name="close" size={16} />}
-              data-cut-action="close-preview-comparison"
-              onClick={close}
-            >
-              Close
-            </Button>
-          </header>
           <div className="pv-compare__frames">
             <figure className="pv-compare__frame" data-cut-preview-compare-before>
               <figcaption>
@@ -210,7 +189,7 @@ export default function PreviewComparison({ project, playheadMs, revision, onPau
               <img src={frameUrl(comparison.current.base64)} alt={`Current edit at ${timecode(comparison.at_ms)}`} />
             </figure>
           </div>
-        </section>
+        </Dialog>
       )}
     </>
   )

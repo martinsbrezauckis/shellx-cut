@@ -205,18 +205,9 @@ mod platform {
         if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
             return Err("Open the app window to take a desktop picture.".into());
         }
-        let size = window
-            .inner_size()
-            .map_err(|_| "The app window size is unavailable.")?;
         let scale = window
             .scale_factor()
             .map_err(|_| "The display scale is unavailable.")?;
-        let (width, height) = logical_size(size.width, size.height, scale)?;
-        if width.abs_diff(requested.viewport_width) > 3
-            || height.abs_diff(requested.viewport_height) > 3
-        {
-            return Err("The app window changed size. Try the picture again.".into());
-        }
         let (tx, rx) = oneshot::channel();
         window
             .with_webview(move |view| {
@@ -236,21 +227,9 @@ mod platform {
         let pixels = rx
             .await
             .map_err(|_| "The app view could not be photographed.")??;
-        tauri::async_runtime::spawn_blocking(move || encode(pixels, requested))
+        tauri::async_runtime::spawn_blocking(move || encode(pixels, requested, scale))
             .await
             .map_err(|_| "The picture could not be prepared.")?
-    }
-
-    fn logical_size(width: u32, height: u32, scale: f64) -> Result<(u32, u32), String> {
-        if !scale.is_finite() || scale <= 0.0 {
-            return Err("The display scale is unavailable.".into());
-        }
-        let w = (f64::from(width) / scale).round() as u32;
-        let h = (f64::from(height) / scale).round() as u32;
-        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
-            return Err("The app window is too large or has no visible size.".into());
-        }
-        Ok((w, h))
     }
 
     struct Pixels {
@@ -298,8 +277,19 @@ mod platform {
         })
     }
 
-    fn encode(source: Pixels, size: SnapshotSize) -> Result<Vec<u8>, String> {
+    fn encode(source: Pixels, size: SnapshotSize, scale: f64) -> Result<Vec<u8>, String> {
         let size = size.validate()?;
+        // GTK configure events on Wayland include client-side decorations in
+        // Tao's inner_size. Compare the viewport to the visible WebKit surface
+        // itself so only a real size mismatch forces the slower page capture.
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err("The display scale is unavailable.".into());
+        }
+        let width = (source.width as f64 / scale).round() as u32;
+        let height = (source.height as f64 / scale).round() as u32;
+        if width.abs_diff(size.viewport_width) > 3 || height.abs_diff(size.viewport_height) > 3 {
+            return Err("The app window changed size. Try the picture again.".into());
+        }
         let mut output = vec![0; size.width as usize * size.height as usize * 4];
         for y in 0..size.height as usize {
             for x in 0..size.width as usize {
@@ -359,11 +349,21 @@ mod platform {
         use std::io::Cursor;
 
         #[test]
-        fn display_scale_and_invalid_sizes() {
-            assert_eq!(logical_size(2400, 1600, 2.0).unwrap(), (1200, 800));
-            assert!(logical_size(0, 10, 1.0).is_err());
-            assert!(logical_size(10, 10, f64::NAN).is_err());
-            assert!(logical_size(100_000, 100_000, 1.0).is_err());
+        fn compare_webkit_pixels_with_viewport_without_window_decorations() {
+            let size = SnapshotSize {
+                width: 1440,
+                height: 900,
+                viewport_width: 1440,
+                viewport_height: 900,
+            };
+            let capture = |w, h, scale| {
+                let surface = ImageSurface::create(Format::Rgb24, w, h).unwrap();
+                encode(copy_surface(surface.as_ref().clone()).unwrap(), size, scale)
+            };
+            assert!(capture(1440, 900, 1.0).is_ok());
+            assert!(capture(2880, 1800, 2.0).is_ok());
+            assert!(capture(1492, 989, 1.0).is_err());
+            assert!(capture(1440, 900, f64::NAN).is_err());
         }
 
         #[test]
@@ -382,7 +382,7 @@ mod platform {
                 viewport_width: 2,
                 viewport_height: 2,
             };
-            let bytes = encode(source, size).unwrap();
+            let bytes = encode(source, size, 2.0).unwrap();
             let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
             let mut output = vec![0; reader.output_buffer_size()];
             let info = reader.next_frame(&mut output).unwrap();

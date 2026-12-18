@@ -108,17 +108,17 @@ fn split_projects_title_and_shape_metadata_to_independent_right_halves() {
         ),
     ];
 
-    let titles = title_clip_texts(&ops);
+    let specs = crate::dispatch::edit_tools::OverlaySpecs::fold(&ops);
     assert_eq!(
-        titles.get("title-left").map(String::as_str),
+        specs.titles["title-left"]["text"].as_str(),
         Some("ORIGINAL TITLE")
     );
     assert_eq!(
-        titles.get("title-right").map(String::as_str),
+        specs.titles["title-right"]["text"].as_str(),
         Some("RIGHT TITLE")
     );
 
-    let shapes = shape_clip_props(&ops);
+    let shapes = specs.shapes;
     assert_eq!(shapes["shape-left"]["text"], "ORIGINAL SHAPE");
     assert_eq!(shapes["shape-left"]["fill"], "#FF0000");
     assert_eq!(shapes["shape-right"]["text"], "RIGHT SHAPE");

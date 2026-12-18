@@ -13,6 +13,7 @@ mod chat_review;
 mod fetch;
 #[path = "assets_plugins/generation_workspace.rs"]
 mod generation_workspace;
+use generation_workspace::remove_generation_placeholder;
 #[path = "assets_plugins/provider_chat.rs"]
 mod provider_chat;
 
@@ -226,7 +227,7 @@ pub(in crate::dispatch) async fn media_search(
         indexed_any = true;
         let found = crate::vissearch::search(&index, &qvec, top_k, max_gap)
             .map_err(|e| CutError::new(error_codes::INVALID_ARGS, "visual search failed", e)
-                .with_suggested_action("Call media.index_status for this asset, rebuild its index with media.index if needed, then retry media.search."))?;
+                .with_suggested_action("Check media.index_status for the asset and vector dimension. Use media.intelligence_search for cited results."))?;
         for h in found {
             hits.push(json!({
                 "asset": aid, "start_ms": h.start_ms, "end_ms": h.end_ms,
@@ -241,7 +242,7 @@ pub(in crate::dispatch) async fn media_search(
             "none of the requested assets has been prepared for visual search",
         )
         .with_suggested_action(
-            "Call media.index with the asset id, then retry media.search after indexing finishes.",
+            "Check media.intelligence_status for available evidence, then use media.intelligence_search to search it.",
         ));
     }
     // Rank across assets by score desc, keep top_k.
@@ -1438,6 +1439,7 @@ enum PreparedGenerationPlacement {
         duration_ms: u64,
         placeholder_asset: String,
         placeholder_path: PathBuf,
+        _readers: crate::state::PendingReaders,
     },
     Replace {
         target_clip: String,
@@ -1538,70 +1540,8 @@ async fn wait_for_internal_import(state: &AppState, job_id: &str) -> Result<(), 
     ).with_suggested_action("Check jobs.status for the placeholder import, then retry assets.generate placement after it finishes."))
 }
 
-fn unlink_generation_placeholder(project_dir: &Path, path: &Path) -> Result<bool, String> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-        return Err("placeholder source is no longer a regular file".into());
-    }
-    let root = project_dir
-        .join("assets/placeholders")
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let source = path.canonicalize().map_err(|error| error.to_string())?;
-    if source.parent() != Some(root.as_path()) {
-        return Err("placeholder source escaped the project placeholder directory".into());
-    }
-    std::fs::remove_file(&source).map_err(|error| error.to_string())?;
-    Ok(true)
-}
-
-async fn remove_generation_placeholder(
-    state: &AppState,
-    project_dir: &Path,
-    asset: &str,
-    path: &Path,
-    actor: Actor,
-) -> (Value, Vec<String>) {
-    match media_remove(
-        state,
-        json!({
-            "asset": asset,
-            "rationale": "remove replaced generated-media placeholder",
-        }),
-        actor,
-    )
-    .await
-    {
-        Ok(removed) if removed.ok => {
-            let op_ids = removed.op_ids.unwrap_or_default();
-            match unlink_generation_placeholder(project_dir, path) {
-                Ok(true) => (json!({"removed": true, "source_deleted": true}), op_ids),
-                Ok(false) => (json!({"removed": true, "source_deleted": false}), op_ids),
-                Err(error) => (
-                    json!({"removed": true, "source_deleted": false, "warning": error}),
-                    op_ids,
-                ),
-            }
-        }
-        Ok(removed) => {
-            let warning = removed
-                .error
-                .as_ref()
-                .map(|error| error.message.as_str())
-                .unwrap_or("placeholder asset cleanup failed");
-            (
-                json!({"removed": false, "warning": warning, "error": removed.error}),
-                vec![],
-            )
-        }
-        Err(error) => (
-            json!({"removed": false, "warning": error.message, "error": error}),
-            vec![],
-        ),
-    }
-}
-
 async fn cleanup_abandoned_generation_placeholder(
+    project_transition: tokio::sync::MutexGuard<'_, ()>,
     state: &AppState,
     project_dir: &Path,
     placement: &PreparedGenerationPlacement,
@@ -1635,6 +1575,7 @@ async fn cleanup_abandoned_generation_placeholder(
         );
     }
     remove_generation_placeholder(
+        project_transition,
         state,
         project_dir,
         placeholder_asset,
@@ -1768,6 +1709,11 @@ async fn prepare_generation_placement(
                 return Err(error);
             }
             crate::output_paths::publish_output_atomic(&staged_path, &placeholder_path)?;
+            // media.import records the canonical path. Register before its
+            // write makes this source visible to any frame snapshot.
+            let readers = state
+                .pending_frame_reads
+                .track(placeholder_path.canonicalize()?);
 
             let imported: VerbResult = crate::dispatch::media::media_import_under_transition(
                 state,
@@ -1815,9 +1761,15 @@ async fn prepare_generation_placement(
                     ).with_suggested_action("Check jobs.list for the placeholder import, then retry assets.generate placement if no import job exists.")
                 })?;
             if let Err(error) = wait_for_internal_import(state, import_job).await {
-                let _ =
-                    media_remove(state, json!({"asset": placeholder_asset}), actor.clone()).await;
-                let _ = unlink_generation_placeholder(&project_dir, &placeholder_path);
+                let _ = remove_generation_placeholder(
+                    project_transition,
+                    state,
+                    &project_dir,
+                    &placeholder_asset,
+                    &placeholder_path,
+                    actor,
+                )
+                .await;
                 return Err(error);
             }
 
@@ -1836,8 +1788,15 @@ async fn prepare_generation_placement(
             let inserted = match inserted {
                 Ok(result) if result.ok => result,
                 Ok(result) => {
-                    let _ = media_remove(state, json!({"asset": placeholder_asset}), actor).await;
-                    let _ = unlink_generation_placeholder(&project_dir, &placeholder_path);
+                    let _ = remove_generation_placeholder(
+                        project_transition,
+                        state,
+                        &project_dir,
+                        &placeholder_asset,
+                        &placeholder_path,
+                        actor,
+                    )
+                    .await;
                     return Err(result.error.unwrap_or_else(|| {
                         CutError::new(
                             error_codes::IO,
@@ -1847,8 +1806,15 @@ async fn prepare_generation_placement(
                     }));
                 }
                 Err(error) => {
-                    let _ = media_remove(state, json!({"asset": placeholder_asset}), actor).await;
-                    let _ = unlink_generation_placeholder(&project_dir, &placeholder_path);
+                    let _ = remove_generation_placeholder(
+                        project_transition,
+                        state,
+                        &project_dir,
+                        &placeholder_asset,
+                        &placeholder_path,
+                        actor,
+                    )
+                    .await;
                     return Err(error);
                 }
             };
@@ -1872,6 +1838,7 @@ async fn prepare_generation_placement(
                 duration_ms: *duration_ms,
                 placeholder_asset,
                 placeholder_path,
+                _readers: readers,
             }))
         }
     }
@@ -1898,8 +1865,8 @@ async fn apply_generated_placement(
         return outcome;
     };
 
-    // Probe, replacement, and placeholder cleanup form one project-bound
-    // materialization. The expected owner check and edits share this gate.
+    // Probe, replacement and media.remove share this gate. File cleanup
+    // releases it before waiting for active frame readers.
     let project_transition = state.project_transition.lock().await;
 
     let placement_result = async {
@@ -1913,7 +1880,7 @@ async fn apply_generated_placement(
             .await?;
         }
         #[cfg(test)]
-        wait_for_generated_placement_gate(placement.target_clip()).await;
+        wait_for_generated_placement_gate(expected_project_dir, placement.target_clip()).await;
         let mut replace_args = json!({
             "target_clip": placement.target_clip(),
             "asset": asset_id,
@@ -1938,6 +1905,7 @@ async fn apply_generated_placement(
             } = placement
             {
                 let (cleanup, cleanup_ops) = remove_generation_placeholder(
+                    project_transition,
                     state,
                     expected_project_dir,
                     placeholder_asset,
@@ -1962,6 +1930,7 @@ async fn apply_generated_placement(
         }
         Ok(applied) => {
             let (cleanup, cleanup_ops) = cleanup_abandoned_generation_placeholder(
+                project_transition,
                 state,
                 expected_project_dir,
                 placement,
@@ -1983,6 +1952,7 @@ async fn apply_generated_placement(
         }
         Err(error) => {
             let (cleanup, cleanup_ops) = cleanup_abandoned_generation_placeholder(
+                project_transition,
                 state,
                 expected_project_dir,
                 placement,
@@ -2009,6 +1979,7 @@ async fn apply_generated_placement(
 #[cfg(test)]
 #[derive(Clone)]
 struct GeneratedPlacementGate {
+    project: PathBuf,
     clip: String,
     before_edit: std::sync::Arc<tokio::sync::Notify>,
     resume: std::sync::Arc<tokio::sync::Notify>,
@@ -2022,12 +1993,12 @@ fn generated_placement_gate() -> &'static std::sync::Mutex<Option<GeneratedPlace
 }
 
 #[cfg(test)]
-async fn wait_for_generated_placement_gate(clip: &str) {
+async fn wait_for_generated_placement_gate(project: &Path, clip: &str) {
     let gate = generated_placement_gate()
         .lock()
         .unwrap()
         .as_ref()
-        .filter(|gate| gate.clip == clip)
+        .filter(|gate| gate.project == project && gate.clip == clip)
         .cloned();
     if let Some(gate) = gate {
         gate.before_edit.notify_one();

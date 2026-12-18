@@ -131,6 +131,37 @@ fn bounded_cache_keeps_missing_plain_and_oversized_outcomes() {
 }
 
 #[test]
+fn bounded_file_keeps_io_errors_and_invalid_data_reasons() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("index.json");
+    let missing = read_bounded_file(&path, 2).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    let directory = read_bounded_file(temp.path(), 2).unwrap_err();
+    assert_eq!(directory.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(directory.to_string(), "not a regular file");
+
+    std::fs::write(&path, b"{}").unwrap();
+    assert_eq!(read_bounded_file(&path, 2).unwrap(), b"{}");
+    let oversized = read_bounded_file(&path, 1).unwrap_err();
+    assert_eq!(oversized.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(oversized.to_string(), "file exceeds byte limit");
+}
+
+#[test]
+fn hard_links_remain_readable_as_files_but_unavailable_as_caches() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("index.json");
+    let link = temp.path().join("second-name.json");
+    std::fs::write(&path, b"{}").unwrap();
+    std::fs::hard_link(&path, &link).unwrap();
+    assert_eq!(read_bounded_file(&link, 2).unwrap(), b"{}");
+    assert!(matches!(
+        read_bounded_cache(&link, 2),
+        BoundedCacheRead::Unavailable
+    ));
+}
+
+#[test]
 fn plain_file_state_separates_missing_plain_and_shared_files() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("report.json");
@@ -195,12 +226,15 @@ fn windows_compressed_file_is_read_as_an_ordinary_file() {
     let path = temp.path().join("report.json");
     let content = "{\"word\":\"compressible\"} ".repeat(8192).into_bytes();
     std::fs::write(&path, &content).unwrap();
-    let status = std::process::Command::new("compact.exe")
+    let output = std::process::Command::new("compact.exe")
         .args(["/C", "/EXE:XPRESS4K"])
         .arg(&path)
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success(), "compact.exe /EXE failed: {status}");
+    assert!(
+        output.status.success(),
+        "compact.exe /EXE failed: {output:?}"
+    );
     let entry = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)

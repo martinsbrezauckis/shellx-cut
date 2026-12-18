@@ -3,6 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const ATTEMPTS: u8 = 32;
 /// `StorageFile::GetFileFromPathAsync` in the WGC encoder keeps the legacy
@@ -94,6 +95,78 @@ impl PrivateStaging {
 impl Drop for PrivateStaging {
     fn drop(&mut self) {
         let _ = self.cleanup();
+    }
+}
+
+/// Shared ownership slot for a `PrivateStaging` whose native writer may
+/// outlive a bounded close deadline and move to a background reaper.
+#[derive(Clone, Default)]
+pub struct SharedPrivateStaging(Arc<Mutex<Option<PrivateStaging>>>);
+
+impl SharedPrivateStaging {
+    pub fn new(staging: PrivateStaging) -> Self {
+        Self(Arc::new(Mutex::new(Some(staging))))
+    }
+
+    pub fn path(&self) -> Option<PathBuf> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|staging| staging.path().to_path_buf())
+    }
+
+    pub fn take(&self) -> Option<PrivateStaging> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    pub fn cleanup(&self) -> io::Result<()> {
+        if let Some(staging) = self.take() {
+            staging.cleanup()
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// RAII guard for a `SharedPrivateStaging` slot. Dropping it cleans up the
+/// stage only if ownership was not already transferred to a reaper.
+pub struct PrivateStagingGuard(SharedPrivateStaging);
+
+impl PrivateStagingGuard {
+    pub fn new(staging: PrivateStaging) -> Self {
+        Self(SharedPrivateStaging::new(staging))
+    }
+
+    pub fn share(&self) -> SharedPrivateStaging {
+        self.0.clone()
+    }
+
+    pub fn path(&self) -> Option<PathBuf> {
+        self.0.path()
+    }
+
+    pub fn take(&self) -> Option<PrivateStaging> {
+        self.0.take()
+    }
+
+    pub fn cleanup(self) -> io::Result<()> {
+        self.0.cleanup()
+    }
+}
+
+impl From<PrivateStaging> for PrivateStagingGuard {
+    fn from(staging: PrivateStaging) -> Self {
+        Self::new(staging)
+    }
+}
+
+impl Drop for PrivateStagingGuard {
+    fn drop(&mut self) {
+        let _ = self.0.cleanup();
     }
 }
 

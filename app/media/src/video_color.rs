@@ -58,6 +58,40 @@ pub fn unnamed_matrix_for_size(width: u64, height: u64) -> Matrix {
     }
 }
 
+/// Color metadata for the editing proxy, before its resize changes the
+/// decoder's size-based matrix guess. Match the render's source_prep defaults
+/// for BT.601 too. Leave full-range conversions and non-SDR formats alone.
+/// Like the HDR proxy filter, a nonempty chain includes its leading comma.
+pub fn proxy_sdr_tags(probe: &Value) -> String {
+    if probe["kind"] != "video" {
+        return String::new();
+    }
+    let Some(stream) = probe["raw"]["streams"]
+        .as_array()
+        .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
+    else {
+        return String::new();
+    };
+    // The proxy maps 0:v:0. Never use another stream's facts for it.
+    let facts = ColorFacts::from_stream(stream);
+    if stream["disposition"]["attached_pic"] == 1
+        || facts.width == 0
+        || facts.height == 0
+        || facts.is_full_range()
+        || !matches!(
+            facts.matrix.as_deref(),
+            None | Some("bt709" | "bt470bg" | "smpte170m")
+        )
+    {
+        return String::new();
+    }
+    let matrix = unnamed_matrix_for_size(facts.width, facts.height);
+    facts
+        .declaration_for(matrix, true)
+        .map(|tags| format!(",{tags}"))
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Matrix {
     Bt601,
@@ -204,6 +238,10 @@ impl ColorFacts {
     /// step reads it by FFmpeg's default. `None` when nothing is missing, the
     /// picture is not YUV, or it is HDR. Named facts are never overwritten.
     pub fn declaration(&self, unnamed: Matrix) -> Option<String> {
+        self.declaration_for(unnamed, false)
+    }
+
+    fn declaration_for(&self, unnamed: Matrix, proxy: bool) -> Option<String> {
         if !self.is_yuv() || self.is_hdr() {
             return None;
         }
@@ -215,9 +253,9 @@ impl ColorFacts {
                 Matrix::Bt2020 => "colorspace=bt2020nc",
             });
         }
-        // Primaries and transfer: only beside a BT.709 or unnamed matrix, so a
-        // file naming another standard keeps its own.
-        if self.matrix.as_deref().is_none_or(|m| m == "bt709") {
+        // Render handles BT.601 in source_prep. Proxies keep the matrix,
+        // but need the same defaults when primaries or transfer are absent.
+        if proxy || self.matrix.as_deref().is_none_or(|m| m == "bt709") {
             if self.primaries.is_none() {
                 set.push("color_primaries=bt709");
             }

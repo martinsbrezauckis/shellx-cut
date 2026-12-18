@@ -1,12 +1,11 @@
 //! Capture-clock stitch workspace with local no-follow temporary artifacts.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::color::source_color;
-use crate::integrity::verified_prefix;
+use crate::integrity::{verified_prefix, VerifiedCheckpoint};
 use crate::manifest::{is_plain_dir, is_plain_regular_file, read_manifest};
-use crate::media::{bounded_status, probe_own_output, verify_media};
+use crate::media::verify_media;
 use crate::{Checkpoint, ManifestError, MediaFacts};
 
 mod cfr;
@@ -94,14 +93,57 @@ pub(crate) fn stitch_complete_with_media_bounded(
             "refusing to stitch unverified checkpoint".into(),
         ));
     }
+    stitch_verified(
+        root,
+        &usable,
+        ffmpeg,
+        ffprobe,
+        output_name,
+        max_concat_entries,
+    )
+}
+
+pub(crate) fn stitch_recovered(
+    root: &Path,
+    verified: &[VerifiedCheckpoint],
+    ffmpeg: &str,
+    ffprobe: &str,
+) -> Result<PathBuf, ManifestError> {
+    Ok(stitch_verified(
+        root,
+        verified,
+        ffmpeg,
+        ffprobe,
+        "recovered.mp4",
+        MAX_CONCAT_ENTRIES,
+    )?
+    .path)
+}
+
+fn stitch_verified(
+    root: &Path,
+    verified: &[VerifiedCheckpoint],
+    ffmpeg: &str,
+    ffprobe: &str,
+    output_name: &str,
+    max_concat_entries: u64,
+) -> Result<StitchedMedia, ManifestError> {
     // Both normal Stop and interrupted recovery consume the same durable
     // admission. Container nominal rates describe native packets, not intent.
     let manifest = read_manifest(root)?;
     let output_cadence = manifest.start.output_cadence;
     let pauses = manifest.pause_spans();
+    let usable: Vec<_> = verified
+        .iter()
+        .map(|input| input.checkpoint.clone())
+        .collect();
     let source_media = usable
         .iter()
-        .map(|segment| checkpoint_media(root, segment, ffmpeg, ffprobe))
+        .map(|segment| {
+            segment.media.clone().ok_or_else(|| {
+                ManifestError::Invalid("checkpoint has no verified media facts".into())
+            })
+        })
         .collect::<Result<Vec<_>, _>>()?;
     // Before any part is made, so that missing facts end the stitch with every
     // checkpoint kept instead of shortening the take part by part.
@@ -167,9 +209,13 @@ pub(crate) fn stitch_complete_with_media_bounded(
                 continue;
             }
             let segment = &usable[index];
-            if let Some(part) = cfr::cached_with_unit(root, segment, plan, &grid, unit_seconds) {
-                made[index] = Some((*plan, part));
-                continue;
+            let snapshot = verified[index].snapshot_path();
+            if snapshot.is_none() {
+                if let Some(part) = cfr::cached_with_unit(root, segment, plan, &grid, unit_seconds)
+                {
+                    made[index] = Some((*plan, part));
+                    continue;
+                }
             }
             let name = format!("segment-{:06}-{}", segment.sequence, plan.target_ms());
             let output = workspace.reserve(&format!("{name}.mp4"))?;
@@ -178,6 +224,7 @@ pub(crate) fn stitch_complete_with_media_bounded(
                 ffmpeg,
                 ffprobe,
                 root,
+                snapshot,
                 segment,
                 &source_media[index],
                 &colors[index],
@@ -218,34 +265,7 @@ pub(crate) fn stitch_complete_with_media_bounded(
     let (rows, expected_duration_ms, expected_frames) = concat::rows(&parts, max_concat_entries)?;
     let list = workspace.write("concat.txt", rows.as_bytes())?;
     let part = workspace.reserve("output.part.mp4")?;
-    let status = bounded_status(
-        Command::new(ffmpeg)
-            .args([
-                "-v",
-                "error",
-                "-y",
-                "-protocol_whitelist",
-                cut_media::ffmpeg::LOCAL_INPUT_PROTOCOLS,
-                "-format_whitelist",
-                "concat,mov",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-            ])
-            .arg(&list)
-            .args(["-c", "copy"])
-            .arg(&part),
-        "concat finalized checkpoints",
-    )?;
-    let final_media = status
-        .success()
-        .then(|| probe_own_output(ffprobe, &part).ok())
-        .flatten()
-        .ok_or_else(|| {
-            ManifestError::Invalid("ffmpeg could not produce a playable stitched checkpoint".into())
-        })?;
+    let final_media = concat::join(ffmpeg, ffprobe, &list, &part)?;
     notes.extend(notes::contract_mismatches(
         &final_media,
         grid.admitted,
@@ -298,25 +318,6 @@ fn cadence_duration_tolerance_ms(cadence: Option<record_core::FrameRate>) -> u64
         CONCAT_TOLERANCE_MS
             .max((1_000 * u128::from(rate.den)).div_ceil(u128::from(rate.num)) as u64)
     })
-}
-
-fn checkpoint_media(
-    root: &Path,
-    segment: &Checkpoint,
-    ffmpeg: &str,
-    ffprobe: &str,
-) -> Result<MediaFacts, ManifestError> {
-    if let Some(media) = &segment.media {
-        return Ok(media.clone());
-    }
-    if !crate::manifest::is_local_checkpoint_file(root, segment.sequence)? {
-        return Err(ManifestError::Invalid("checkpoint became unsafe".into()));
-    }
-    verify_media(
-        ffmpeg,
-        ffprobe,
-        &crate::manifest::checkpoint_path(root, segment.sequence),
-    )
 }
 
 fn existing_matches(

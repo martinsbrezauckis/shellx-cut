@@ -185,11 +185,9 @@ impl Keyboard {
 
         let mut event = xlib::XEvent { key };
 
-        // -----------------------------------------------------------------
-        // XXX: This is **OMEGA IMPORTANT** This is what enables us to receive
-        // the correct keyvalue from the utf8LookupString !!
+        // Filter the event through the X11 input method before looking up
+        // its UTF-8 text so the lookup sees the updated input state.
         // https://stackoverflow.com/questions/18246848/get-utf-8-input-with-x11-display#
-        // -----------------------------------------------------------------
         xlib::XFilterEvent(&mut event, 0);
 
         let MyXIC(xic) = *self.xic;
@@ -251,7 +249,6 @@ impl KeyboardState for Keyboard {
         match event_type {
             EventType::KeyPress(key) => {
                 let keycode = code_from_key(*key)?;
-                // let state = self.state.value();
                 let state = unsafe { self.get_current_modifiers().unwrap_or_default() };
                 // !!!: Igore Control
                 let state = state & 0xFFFB;

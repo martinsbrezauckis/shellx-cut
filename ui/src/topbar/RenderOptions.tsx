@@ -6,7 +6,7 @@
 import { Icon } from '../icons'
 import { Button, Checkbox, Segmented } from '../ds/controls/index'
 import { Select } from '../ds/inputs/index'
-import { Disclosure } from '../ds/containers/index'
+import { Disclosure, ScrollArea } from '../ds/containers/index'
 import type { Project } from '../lib/client'
 import { Availability, ReasonLine, useControl } from '../lib/availability'
 import { FPS_PRESETS, RES_PRESETS, resKey } from '../lib/formatPresets'
@@ -100,7 +100,7 @@ export function RenderOptions(p: RenderOptionsProps) {
   const hint6 = useHint(locked ? undefined : 'How many timeline frames make one second. This is timing, not a quality slider; normally keep the rate adopted from the first video.')
   const hint7 = useHint('Which subject to follow + the crop motion limits')
   return (
-    <div className="tb-render-menu-body" data-cut-render-menu>
+    <ScrollArea label="Render options" className="tb-render-menu-body" data-cut-render-menu>
       <p className="tb-render-note">
         This render uses the timeline size and frame rate. Aspect / reframe can create another output shape without changing the edit.
       </p>
@@ -185,6 +185,6 @@ export function RenderOptions(p: RenderOptionsProps) {
           </Button>
         </>
       )}
-    </div>
+    </ScrollArea>
   )
 }

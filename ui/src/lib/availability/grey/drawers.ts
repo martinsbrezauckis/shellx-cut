@@ -1,10 +1,7 @@
 import type { GreyRule } from '../types'
 
-// Greying rules of WP15 Drawers and small tool panels. Owned by that package lane; ids start with
-// 'drawers.'. A condition another package also has belongs in common.ts.
-// Read the greying contract (GREYING.md) before adding one: most conditions
-// need no rule (the control simply works, the place offers its starting
-// action, or a group sentence covers it).
+// Rules for Drawers and small tool panels use the `drawers.` prefix.
+// Rules shared with other screens live in common.ts.
 export const drawersGreyRules: readonly GreyRule[] = [
   { id: 'drawers.import-running', state: 'busy', sentence: 'Wait for the media import to finish.' },
   { id: 'drawers.stock-added', state: 'not-now', sentence: 'This media has already been added.' },
@@ -25,7 +22,7 @@ export const drawersGreyRules: readonly GreyRule[] = [
   { id: 'drawers.no-restore-point', state: 'not-now', sentence: 'This run has no saved restore point.' },
   { id: 'drawers.preview-first', state: 'not-now', sentence: 'Preview the plan first.', next: { label: 'Preview plan' } },
   { id: 'drawers.no-music', state: 'not-now', sentence: 'Import an audio file to use as music.', next: { label: 'Import audio' } },
-  // ---- wp15b: the tool panels (Color, Kinetic captions, Layer, Remove background, Shape, Title) ----
+  // ---- Tool panels (Color, Kinetic captions, Layer, Remove background, Shape, Title) ----
   { id: 'drawers.kinetic-no-captions', state: 'not-now', sentence: 'Generate captions first.', next: { label: 'Open Transcript', surface: 'transcript' } },
   { id: 'drawers.kinetic-running', state: 'busy', sentence: 'Wait for the captions to finish animating.' },
   { id: 'drawers.layer-size-unread', state: 'busy', sentence: 'Wait for the picture size to be read.' },

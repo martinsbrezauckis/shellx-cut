@@ -75,6 +75,14 @@ pub(crate) fn path_free_error(error: &CutError) -> CutError {
                 "Check the recording settings and try again.",
             ),
         }
+    } else if error.code == cut_core::error_codes::CONFLICT
+        && error.message == record_capture::WGC_REAPER_ACTIVE_MESSAGE
+    {
+        (
+            record_capture::WGC_REAPER_ACTIVE_MESSAGE,
+            record_capture::WGC_REAPER_ACTIVE_CAUSE,
+            record_capture::WGC_REAPER_ACTIVE_ACTION,
+        )
     } else {
         (
             "Recording did not start.",

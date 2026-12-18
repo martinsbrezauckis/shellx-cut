@@ -36,163 +36,59 @@
 /* ---- OPS feed -------------------------------------------------------------- */
 .rr-ops { flex: 1; overflow-y: auto; }
 
-.rr-op-group {
-  border-bottom: 1px solid var(--hairline);
-  background: var(--surface);
-}
-.rr-op-group > summary {
-  display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+.rr-op__line {
+  display: flex;
   align-items: center;
-  gap: var(--space-2);
-  min-height: 42px;
-  padding: var(--space-1_5) var(--space-3) var(--space-1_5) var(--space-3);
-  color: var(--ink-2);
-  cursor: pointer;
-  list-style: none;
-  transition: var(--transition-control);
+  flex-wrap: wrap;
+  gap: var(--space-1_5);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-.rr-op-group > summary::-webkit-details-marker { display: none; }
-.rr-op-group > summary::before {
-  content: '›';
-  color: var(--ink-4);
-  font: var(--type-title);
-  transform-origin: center;
-  transition: transform var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
-}
-.rr-op-group[open] > summary::before { transform: rotate(90deg); color: var(--cut-ink); }
-.rr-op-group > summary:hover { color: var(--ink); background: var(--surface-2); }
-.rr-op-group > summary:focus-visible {
-  outline: 2px solid var(--cut);
-  outline-offset: -2px;
-  background: var(--surface-2);
-}
-.rr-op-group__heading {
-  overflow: hidden;
-  color: var(--ink);
-  font: var(--type-control);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rr-op-group__count {
-  padding: var(--space-0_5) var(--space-2);
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-pill);
-  color: var(--ink-3);
-  font: var(--type-mono-micro-strong);
-  white-space: nowrap;
-}
-.rr-op-group__age { color: var(--ink-4); font: var(--type-mono-micro); white-space: nowrap; }
-.rr-op-group__rows {
-  margin-left: var(--space-4);
-  border-left: 1px solid var(--hairline-2);
-  background: var(--bg);
-}
-.rr-op-group__rows .rr-op:last-child { border-bottom: 0; }
-
-.rr-op {
-  position: relative;
-  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--hairline);
-  cursor: default;
-  transition: var(--transition-control);
-}
-.rr-op:hover { background: var(--surface-2); }
 .rr-op:hover .rr-op__actions,
 .rr-op--focused .rr-op__actions,
-.rr-op:focus-within .rr-op__actions { display: flex; }
+.rr-op:focus-within .rr-op__actions { visibility: visible; }
 
-/* focused (keyboard cursor): bg + 2px --cut left edge (family selected) */
-.rr-op--focused { background: var(--surface-2); box-shadow: inset 2px 0 0 0 var(--cut); }
-
-/* rejected: dim 55%, verb struck, red ✕ */
-.rr-op--rejected { opacity: var(--opacity-disabled); }
 .rr-op--rejected .rr-op__verb { text-decoration: line-through; }
-
-.rr-op__l1 { display: flex; align-items: baseline; gap: var(--space-1_5); }
-
-/* actor badges (office-suite .trust pattern) — EVERY row has one */
-
 .rr-op__via { font: var(--type-mono-micro); color: var(--ink-4); flex: none; }
 
-.rr-op__verb {
-  font: var(--type-mono);
-  color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.rr-op__verb { font: var(--type-mono); }
 
 .rr-op__age { margin-left: auto; font: var(--type-mono-micro); color: var(--ink-4); flex: none; }
 
-.rr-op__rationale { margin-top: var(--space-1); font-size: var(--fs-md); color: var(--ink-2); }
+.rr-op__rationale { overflow-wrap: anywhere; margin-top: var(--space-1); font-size: var(--fs-md); color: var(--ink-2); }
 .rr-op__rationale--none { font-style: italic; color: var(--ink-4); }
 
 .rr-op__effects {
+  overflow-wrap: anywhere;
   margin-top: var(--space-1);
   font: var(--type-mono-micro);
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
 }
 
-.rr-op__edge {
-  position: absolute;
-  top: var(--space-3);
-  right: var(--space-3);
-  font-size: var(--fs-sm);
-  pointer-events: none;
-}
-.rr-op__cross { color: var(--err); }
-
-/* review actions (mouse hover, keyboard cursor, or tab focus) */
+/* Reserve space so hover cannot move the next row or cover the edit. */
 .rr-op__actions {
-  display: none;
-  position: absolute;
-  right: var(--space-3);
-  bottom: 8px;
+  display: flex;
+  visibility: hidden;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-1);
 }
+@media (hover: none) { .rr-op__actions { visibility: visible; } }
 
 /* ---- RECEIPTS --------------------------------------------------------------- */
 .rr-receipts { flex: 1; overflow-y: auto; padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); }
 
-.rr-rc {
-  background: var(--surface-2);
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  /* overflow:hidden gives a flex item a minimum height of 0; without this the card
-     shrinks to the panel and clips its own checks, and the list never scrolls. */
-  flex-shrink: 0;
-}
-
-/* the across-the-room verdict (rule 2 of the feel) */
-.rr-rc__banner {
-  font: var(--type-title);
-  letter-spacing: var(--ls-caps);
-  padding: var(--space-3) var(--space-3);
-}
-.rr-rc__banner--pass { color: var(--green); background: var(--green-bg); box-shadow: inset 3px 0 0 0 var(--green); }
-.rr-rc__banner--fail { color: var(--err); background: var(--err-bg); box-shadow: inset 3px 0 0 0 var(--err); }
-.rr-rc__banner--pending {
-  color: var(--amber);
-  background: var(--amber-bg);
-  box-shadow: inset 3px 0 0 0 var(--amber);
-  animation: rr-pulse var(--pulse-duration) ease-in-out infinite;
-}
-.rr-rc__banner--unmeasured {
-  color: var(--amber);
-  background: var(--amber-bg);
-  box-shadow: inset 3px 0 0 0 var(--amber);
-}
-@keyframes rr-pulse { 50% { opacity: var(--opacity-disabled); } }
-
+/* The list scrolls. A receipt must keep enough height for every check. */
+.rr-rc { flex-shrink: 0; }
 .rr-rc__meta {
-  font: var(--type-mono-micro);
-  color: var(--ink-3);
-  padding: var(--space-1_5) var(--space-3);
-  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
 }
+.rr-rc__folder { user-select: text; }
 /* Which encoder made the file; the amber note appears only when hardware was
    asked for and software ran. */
 .rr-rc__encode {
@@ -208,64 +104,7 @@
 .rr-rc__encode-note { color: var(--amber); }
 .rr-rc__encode-detail { flex-basis: 100%; }
 .rr-rc__encode-detail code { overflow-wrap: anywhere; }
-/* The rendered-video download — the receipt IS the deliverable. Accent it so the
-   user sees where their .mp4 comes out. */
-
-/* check rows */
-.rr-check { border-bottom: 1px solid var(--hairline); }
-.rr-check:last-child { border-bottom: none; }
-.rr-check--fail { background: var(--err-bg); }
-.rr-check--unmeasured { background: var(--amber-bg); }
-
-.rr-check__row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  background: transparent;
-  border: none;
-  padding: var(--space-1_5) var(--space-3);
-  cursor: pointer;
-  text-align: left;
-  transition: var(--transition-control);
-}
-.rr-check__row:hover { background: var(--surface-3); }
-
-.rr-dot { width: 7px; height: 7px; border-radius: var(--radius-round); flex: none; }
-.rr-dot--pass { background: var(--green); box-shadow: 0 0 0 2px var(--green-bg); }
-.rr-dot--fail { background: var(--err); box-shadow: 0 0 0 2px var(--err-bg); }
-.rr-dot--pending { background: var(--amber); box-shadow: 0 0 0 2px var(--amber-bg); animation: rr-pulse var(--pulse-duration) ease-in-out infinite; }
-.rr-dot--unmeasured {
-  background: transparent;
-  border: 1px solid var(--amber);
-  box-sizing: border-box;
-}
-
-.rr-check__name { font-size: var(--fs-md); color: var(--ink); }
-.rr-check__metric { margin-left: auto; font: var(--type-mono-micro); font-variant-numeric: tabular-nums; color: var(--ink-2); }
-.rr-check__state { font: var(--type-micro); letter-spacing: var(--ls-caps); flex: none; }
-.rr-check__name + .rr-check__state { margin-left: auto; } /* no metric → state right-aligns */
-.rr-check__state--pass { color: var(--green); }
-.rr-check__state--fail { color: var(--err); }
-.rr-check__state--pending { color: var(--amber); }
-.rr-check__state--unmeasured { color: var(--amber); }
-
-/* expanded evidence: data, never prose-only */
-.rr-check__evidence { padding: var(--space-1) var(--space-3) var(--space-3); }
-
 .rr-check__seeks { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-bottom: var(--space-1_5); }
-.rr-seek {
-  background: transparent;
-  border: none;
-  color: var(--cut-ink);
-  text-decoration: underline;
-  font: var(--type-mono-micro);
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  padding: 1px var(--space-0_5);
-}
-.rr-seek:hover { color: var(--cut); }
-
 .rr-check__json {
   margin: 0;
   font: var(--type-mono);
@@ -289,29 +128,7 @@
 .rr-rc__rerun { font: var(--type-caption); color: var(--ink-2); }
 .rr-rc__profile-proposal { color: var(--amber); }
 
-/* ---- waived checks: amber-muted, NEVER green (rule 3/4 of the feel) -------- */
-.rr-check--waived { background: var(--amber-bg); }
-.rr-dot--waived {
-  background: transparent;
-  border: 1px dashed var(--amber);
-  box-sizing: border-box;
-}
-.rr-check--waived .rr-check__name { color: var(--ink-2); }
-.rr-check__state--waived { color: var(--amber); }
-/* not applicable: nothing to check on this export; muted, never green */
-.rr-dot--na { background: transparent; border: 1px solid var(--ink-3); box-sizing: border-box; }
-.rr-check--na .rr-check__name { color: var(--ink-3); }
-.rr-check__state--na { color: var(--ink-3); }
 .rr-check__na-note { font: var(--type-caption); color: var(--ink-2); margin-bottom: var(--space-1_5); }
-.rr-check__measured {
-  font: var(--type-mono-micro-strong);
-  letter-spacing: var(--ls-caps);
-  padding: 1px var(--space-1_5);
-  border-radius: var(--radius-xs);
-  flex: none;
-}
-.rr-check__measured--pass { color: var(--ink-3); border: 1px solid var(--hairline-2); }
-.rr-check__measured--fail { color: var(--err); border: 1px solid var(--err-line); }
 .rr-check__waiver-note {
   font: var(--type-caption);
   color: var(--amber);
@@ -340,41 +157,12 @@
 }
 
 /* ---- judge section (verify.judge completed) -------------------------------- */
-.rr-judge { border-top: 1px solid var(--hairline); }
-.rr-judge__head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  background: transparent;
-  border: none;
-  padding: var(--space-2) var(--space-3) var(--space-0_5);
-  cursor: pointer;
-  text-align: left;
-}
-.rr-judge__badge {
-  font: var(--type-caption-strong);
-  letter-spacing: var(--ls-caps);
-  padding: var(--space-0_5) var(--space-2);
-  border-radius: var(--radius-sm);
-}
-.rr-judge__badge--pass { color: var(--green); background: var(--green-bg); }
-.rr-judge__badge--fail { color: var(--err); background: var(--err-bg); }
-.rr-judge__badge--review { color: var(--amber); background: var(--amber-bg); }
-.rr-judge__conf {
-  font: var(--type-mono-micro);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-3);
-}
-.rr-judge__count { font: var(--type-mono-micro); color: var(--ink-3); }
-.rr-judge__chev { margin-left: auto; color: var(--ink-4); font-size: var(--fs-micro); }
 .rr-judge__backend {
   font: var(--type-mono-micro);
   font-variant-numeric: tabular-nums;
   color: var(--ink-4);
   padding: var(--space-0_5) var(--space-3) var(--space-2);
 }
-.rr-judge__body { padding: 0 var(--space-3) var(--space-3); }
 .rr-judge__summary {
   font-size: var(--fs-xs);
   color: var(--ink-2);
@@ -384,24 +172,7 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.rr-judge__issue {
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  padding: var(--space-1_5) var(--space-2);
-  margin-bottom: var(--space-1_5);
-  background: var(--surface);
-}
 .rr-judge__issue-head { display: flex; align-items: center; gap: var(--space-1_5); }
-.rr-judge__sev {
-  font: var(--type-micro);
-  text-transform: uppercase;
-  letter-spacing: var(--ls-caps);
-  padding: 1px var(--space-1_5);
-  border-radius: var(--radius-xs);
-  flex: none;
-}
-.rr-judge__sev--critical, .rr-judge__sev--major { color: var(--err); border: 1px solid var(--err-line); }
-.rr-judge__sev--minor { color: var(--amber); border: 1px solid var(--amber-line); }
 .rr-judge__kind { font: var(--type-mono-micro); color: var(--ink-3); }
 .rr-judge__evidence {
   font-size: var(--fs-xs);
@@ -438,33 +209,21 @@
 
 .rr-diff__chips { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: var(--space-3) 0; }
 
-.rr-diff__ops { display: flex; flex-direction: column; }
-.rr-diff__op {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  background: transparent;
-  border: none;
-  border-bottom: 1px solid var(--hairline);
-  padding: var(--space-1_5) var(--space-1);
-  cursor: pointer;
-  text-align: left;
-  transition: var(--transition-control);
+/* An edit without a timeline position is plain text, aligned with the seekable rows. */
+.rr-diff__note {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3);
+  font: var(--type-control);
 }
-.rr-diff__op:hover { background: var(--surface-2); }
-.rr-diff__op--add { background: var(--green-bg); }
-.rr-diff__op--del { background: var(--err-bg); }
-.rr-diff__op--add:hover { background: var(--green-bg); }
-.rr-diff__op--del:hover { background: var(--err-bg); }
-
-.rr-diff__op-verb { font: var(--type-mono-micro); color: var(--ink); flex: none; }
+.rr-diff__op-verb { white-space: normal; overflow-wrap: anywhere; }
+.rr-diff__op-verb[data-change="add"] { color: var(--green); }
+.rr-diff__op-verb[data-change="del"] { color: var(--err); }
 .rr-diff__op-fx {
   font: var(--type-mono-micro);
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* ---- Undo surface (history affordance) ----------------------------------- */
@@ -515,36 +274,6 @@
   white-space: nowrap;
 }
 
-/* KEPT flash — the ops the engine re-based OVER and kept intact. Green left
-   edge + a soft green wash, transient (cleared on a 2.4s timer in index.tsx).
-   Green = "verified, kept" (PASS family), the reassurance that nothing downstream
-   was lost by the rebase. */
-.rr-op--kept {
-  background: var(--green-bg);
-  box-shadow: inset 3px 0 0 0 var(--green);
-}
-.rr-op__kept-badge {
-  font: var(--type-micro); text-transform: uppercase; letter-spacing: var(--ls-caps);
-  color: var(--green); background: var(--green-bg);
-  border: 1px solid var(--green-line);
-  border-radius: var(--radius-sm);
-  padding: 1px var(--space-1_5); flex: none;
-}
-
-/* Dependent highlight — later edits named as blockers by a refused selective
-   undo. Red/amber edge + outcome badge so the user sees what is in the way. */
-.rr-op--dependent {
-  background: var(--err-bg);
-  box-shadow: inset 3px 0 0 0 var(--err);
-}
-.rr-op__dep-badge {
-  font: var(--type-micro); text-transform: uppercase; letter-spacing: var(--ls-caps);
-  color: var(--err); background: var(--err-bg);
-  border: 1px solid var(--err-line);
-  border-radius: var(--radius-sm);
-  padding: 1px var(--space-1_5); flex: none;
-}
-
 /* ── QC tab (verify.* receipts + one-click fixes) ───────────────────────── */
 .qc { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); overflow-y: auto; }
 .qc > * { flex-shrink: 0; }
@@ -570,15 +299,11 @@
 .qc__dim, .qc__err { font: var(--type-caption); color: var(--ink-4); margin-top: var(--space-1); }
 .qc__dim { color: var(--ink-3); }
 .qc__brand-status { font: var(--type-caption); color: var(--ink-3); }
-.qc__brand-editor { margin-top: var(--space-2); border-top: 1px solid var(--border); padding-top: var(--space-1_5); }
-.qc__brand-editor summary { cursor: pointer; font: var(--type-caption); color: var(--ink-2); }
-.qc__brand-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-2) var(--space-2); margin-top: var(--space-2); }
+.qc__brand-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-2); }
 .qc__brand-grid label { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; font: var(--type-caption); color: var(--ink-3); }
 .qc__brand-grid select { min-width: 0; width: 100%; box-sizing: border-box; font: var(--type-mono-micro); background: var(--hairline-2); color: var(--ink); border: 1px solid var(--border); border-radius: var(--radius-xs); padding: var(--space-1) var(--space-1_5); }
-.qc__brand-wide, .qc__brand-swatches { grid-column: 1 / -1; }
-.qc__brand-swatches { display: flex; gap: var(--space-1_5); min-height: 14px; }
-.qc__brand-swatches span { width: 14px; height: 14px; border: 1px solid var(--border); border-radius: var(--radius-xs); }
-.qc__brand-actions { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
+.qc__brand-wide { grid-column: 1 / -1; }
+.qc__brand-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
 /* ---- SCOPES --------------------------------------------------------------- */
 .scopes {
@@ -699,23 +424,12 @@
 /* ---- Review rail, added by the overhaul ------------------------------------- */
 /* the header's collapse button sits at the end of the header */
 .rr__collapse { margin-left: auto; }
-/* an undone edit says so in words (next to the red mark of the row) */
-.rr-op__undone-badge {
-  font: var(--type-micro); text-transform: uppercase; letter-spacing: var(--ls-caps);
-  color: var(--err); flex: none;
-}
 /* row actions: only the place of the buttons is the row's, the look is the shared Button's */
 .rr-op__confirm { flex-wrap: wrap; justify-content: flex-end; }
 /* the engine's words sit under Details, the notice leads with one plain sentence */
-.rr__undo-guidance { border-radius: 0; border-left-width: 3px; }
 .rr__undo-guidance-lead { font: var(--type-control); color: var(--ink); }
-.rr__undo-guidance-details { margin-top: var(--space-1); }
-.rr__undo-guidance-details > summary { cursor: pointer; font: var(--type-caption); color: var(--ink-3); }
-.rr__undo-guidance-details[open] > summary { margin-bottom: var(--space-1); }
 /* Compare edits: the line that says how to begin */
 .rr-diff__hint { font: var(--type-caption); color: var(--ink-3); margin-top: var(--space-3); }
-/* a result row is the shared quiet Button laid out as a row */
-.rr-diff__ops .rr-diff__op.ds-btn { height: auto; justify-content: flex-start; text-align: left; white-space: normal; padding: var(--space-1_5) var(--space-1); border-radius: 0; border-bottom: 1px solid var(--hairline); }
 /* the step under the visual review card when the review could not run */
 .qc__judge-step { margin-top: var(--space-1_5); }
 /* the caption shift field sits with its Apply button */
@@ -727,19 +441,9 @@
 .rr-rc__judge--stub .ds-empty__body { flex-wrap: wrap; }
 .rr-rc__judge--stub .ds-empty__words { min-width: 0; }
 .rr-rc__judge--stub .ds-empty__actions { flex-wrap: wrap; }
-/* the Download link sits after the receipt facts with a gap */
-.rr-rc__meta .ds-btn { margin-left: var(--space-2); }
-.rr-rc__folder {
-  display: block;
-  color: var(--ink-3);
-  font: var(--type-mono-micro);
-  overflow-wrap: anywhere;
-  user-select: text;
-}
 /* the two main buttons of Quality checks wrap to a second row instead of cutting their names */
 .qc__bar { flex-wrap: wrap; }
 .qc__bar .ds-btn { flex: none; }
-.rr-diff__op-body { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; width: 100%; }
 .scopes__bar { justify-content: flex-start; }
 
 /* No project: the rail is one column. The tools panel above already says "Open or create a project first." with its button, so

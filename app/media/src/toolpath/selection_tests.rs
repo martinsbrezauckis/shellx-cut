@@ -245,3 +245,148 @@ fn automatic_description_explains_hardware_and_tie_breaks() {
     assert!(text.contains("more supported features"), "{text}");
     assert!(text.contains("search order"), "{text}");
 }
+
+/// Keep each candidate list and the process-wide tool caches in its own child.
+#[cfg(unix)]
+fn check_ranking(case: &str, test: &str) {
+    use crate::toolpath::{self, FfmpegFeature, SelectionReason};
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    const CHILD: &str = "CUT_RANKING_FIXTURE";
+    let Some(root) = std::env::var_os(CHILD) else {
+        let dir = tempfile::tempdir().unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("toolpath::selection::tests::{test}"),
+                "--nocapture",
+            ])
+            .env(CHILD, dir.path())
+            .env("SHELLX_CUT_FFMPEG_AUTO", "1")
+            .env("SHELLX_CUT_FFMPEG_DIR", dir.path())
+            .env("SHELLX_CUT_HOME", dir.path().join("state"))
+            .env_remove("SHELLX_CUT_FFMPEG")
+            .env_remove("SHELLX_CUT_NO_HWENC")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{case}: {} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        return;
+    };
+    let root = PathBuf::from(root);
+    fs::create_dir(root.join("bin")).unwrap();
+    let ladder = root.join("bin/ffmpeg");
+    let other = root.join("other");
+    let calls = root.join("calls");
+    for path in [&ladder, &other] {
+        let script = r#"#!/bin/sh
+printf '%s %s\n' "$0" "$*" >> "$CUT_RANKING_FIXTURE/calls"
+case "$*" in
+ *-version*) echo 'ffmpeg version 9.0-fixture';;
+ *-filters*) echo 'Filters:'; if [ "$0" = "$CUT_RANKING_FIXTURE/bin/ffmpeg" ]; then echo ' ... zscale x'; fi;;
+ *-encoders*) printf 'Encoders:\n V..... h264_videotoolbox\n V..... libsvtav1\n';;
+ *testsrc*) if [ "$0" = "$CUT_RANKING_FIXTURE/bin/ffmpeg" ] && [ -f "$CUT_RANKING_FIXTURE/software" ]; then exit 1; fi;;
+esac
+exit 0
+"#;
+        fs::write(path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let candidates = match case {
+        "single" => vec![ladder.clone()],
+        "wider" => vec![other.clone()],
+        "multiple" => {
+            fs::write(root.join("software"), "").unwrap();
+            vec![ladder.clone(), other.clone()]
+        }
+        _ => unreachable!(),
+    };
+    toolpath::set_test_ffmpeg_candidates(candidates);
+    let expected = if case == "single" { &ladder } else { &other };
+    assert_eq!(toolpath::ffmpeg(), expected.as_os_str());
+    assert_eq!(toolpath::ffmpeg_for(&[]), expected.as_os_str());
+    if case == "single" {
+        assert!(
+            !calls.exists(),
+            "unexpected ranking: {:?}",
+            fs::read_to_string(&calls)
+        );
+        crate::ffmpeg::run_ffmpeg(&[
+            "-c:v".into(),
+            "libx264".into(),
+            "-f".into(),
+            "null".into(),
+            "-".into(),
+        ])
+        .unwrap();
+        let log = fs::read_to_string(&calls).unwrap();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.contains("libx264"), "{log}");
+    }
+    let zscale = [FfmpegFeature::Zscale];
+    if case != "wider" {
+        assert_eq!(toolpath::ffmpeg_for(&zscale), ladder.as_os_str());
+        assert_eq!(
+            toolpath::ffmpeg_for_av1(&zscale),
+            Some(ladder.clone().into_os_string())
+        );
+        assert_eq!(
+            toolpath::missing_features(&[FfmpegFeature::Libass]),
+            [FfmpegFeature::Libass]
+        );
+        assert!(toolpath::ffmpeg_for_av1(&[FfmpegFeature::Libass]).is_none());
+    }
+    let first = fs::read_to_string(&calls).unwrap();
+    assert_eq!(first.contains("testsrc"), case != "single", "{first}");
+    assert_eq!(toolpath::ffmpeg(), expected.as_os_str());
+    if case != "wider" {
+        assert_eq!(
+            toolpath::ffmpeg_for_av1(&zscale).as_deref(),
+            Some(ladder.as_os_str())
+        );
+    }
+    assert_eq!(fs::read_to_string(&calls).unwrap(), first);
+    let selection = toolpath::ffmpeg_selection();
+    assert_eq!(selection.reason, SelectionReason::AutomaticHardware);
+    assert_eq!(selection.program, expected.as_os_str());
+    let after_report = fs::read_to_string(&calls).unwrap();
+    assert!(after_report.contains("h264_videotoolbox"));
+    if case == "single" {
+        // Add an earlier ladder entry outside the injected candidate list.
+        // On refresh the original build now requires a real ranking probe.
+        assert!(!toolpath::refresh_media_tools());
+        fs::copy(&other, root.join("ffmpeg")).unwrap();
+        assert!(toolpath::refresh_media_tools());
+        assert_eq!(toolpath::ffmpeg(), ladder.as_os_str());
+        let refreshed = fs::read_to_string(&calls).unwrap();
+        assert!(
+            refreshed[after_report.len()..].contains("testsrc"),
+            "{refreshed}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ranking_skips_a_single_ladder_match() {
+    check_ranking("single", "ranking_skips_a_single_ladder_match");
+}
+
+#[cfg(unix)]
+#[test]
+fn ranking_keeps_a_single_wider_candidate() {
+    check_ranking("wider", "ranking_keeps_a_single_wider_candidate");
+}
+
+#[cfg(unix)]
+#[test]
+fn ranking_keeps_multiple_candidates_and_feature_fallback() {
+    check_ranking(
+        "multiple",
+        "ranking_keeps_multiple_candidates_and_feature_fallback",
+    );
+}

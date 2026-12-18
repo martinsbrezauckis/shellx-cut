@@ -123,7 +123,7 @@ pub struct JobRecord {
     /// Present only while a limited job is waiting for its execution slot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<JobQueueInfo>,
-    /// Active child job this orchestrator is currently awaiting.
+    /// Active job this task is currently waiting for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<JobDependencyInfo>,
     /// Durable retry eligibility, lineage, and only the validated descriptor

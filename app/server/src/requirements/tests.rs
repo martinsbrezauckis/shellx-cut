@@ -51,7 +51,7 @@ fn ready_machine() -> DoctorReport {
             CardStatus::Ok,
             json!({"hardware_available": false, "ffmpeg_missing": false}),
         ),
-        card("perception", CardStatus::Ok, json!({"tier": "full-stt"})),
+        card("perception", CardStatus::Ok, json!({"tier": "full"})),
     ])
 }
 

@@ -15,6 +15,9 @@
 use cut_core::{error_codes, CutError};
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+mod cuvid;
+
 /// Proxy geometry — fixed by the current media contract (media-engine contract).
 pub const PROXY_WIDTH: u32 = 960;
 pub const PROXY_HEIGHT: u32 = 540;
@@ -52,9 +55,8 @@ fn proxy_ffmpeg_args(src: &Path, out: &Path, tone_map: &str) -> Vec<String> {
         "-map".into(),
         "0:a:0?".into(),
         "-vf".into(),
-        // `tone_map` (an HDR source's SDR conversion, leading comma) runs first so
-        // the preview shows the picture the export will have. Empty for SDR, so
-        // their proxies stay byte-identical.
+        // Set missing SDR metadata or tone-map HDR before resizing. A
+        // nonempty chain includes a leading comma.
         format!(
             "{tm}scale={w}:{h}:force_original_aspect_ratio=decrease,\
              pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1",
@@ -185,13 +187,20 @@ fn make_proxy_with_progress_for(
         binding,
         |args, out| {
             if total_ms > 0 {
-                crate::ffmpeg::run_ffmpeg_with_progress_validated_atomic_output(
-                    args,
-                    out,
-                    total_ms,
-                    on_progress,
-                    validate_proxy_output,
-                )
+                let software = |progress: &dyn Fn(f32)| {
+                    crate::ffmpeg::run_ffmpeg_with_progress_validated_atomic_output(
+                        args,
+                        out,
+                        total_ms,
+                        progress,
+                        validate_proxy_output,
+                    )
+                };
+                #[cfg(target_os = "linux")]
+                if binding.is_some() && tone_map.is_empty() {
+                    return cuvid::encode(src, args, out, total_ms, on_progress, software);
+                }
+                software(on_progress)
             } else {
                 crate::ffmpeg::run_ffmpeg_validated_atomic_output(args, out, validate_proxy_output)
             }
@@ -203,6 +212,10 @@ fn make_proxy_with_progress_for(
 /// video. `ffprobe` rejects interrupted MP4s (including nonempty files missing
 /// their `moov` atom), so they cannot silently become permanent cache hits.
 fn validate_proxy_output(path: &Path) -> Result<(), CutError> {
+    probe_proxy_output(path).map(drop)
+}
+
+fn probe_proxy_output(path: &Path) -> Result<crate::MediaProbe, CutError> {
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.file_type().is_file() {
         return Err(CutError::new(
@@ -226,7 +239,7 @@ fn validate_proxy_output(path: &Path) -> Result<(), CutError> {
             ),
         ).with_path_in_text(path).with_suggested_action("call project.cache_preview for this asset and follow its repair step; rebuild an owned proxy with project.cache_rebuild"));
     }
-    Ok(())
+    Ok(probe)
 }
 
 /// An existing proxy is reused only when it is complete AND this engine made
@@ -296,6 +309,58 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+
+    #[test]
+    fn proxy_declares_missing_sdr_tags_before_scaling_without_converting() {
+        let mut probe = serde_json::json!({"kind": "video", "raw": {"streams": [{
+            "codec_type": "video", "pix_fmt": "yuv420p", "width": 1920, "height": 1080,
+        }]}});
+        let tags = crate::video_color::proxy_sdr_tags(&probe);
+        let args = proxy_ffmpeg_args(Path::new("source"), Path::new("proxy"), &tags);
+        let vf = &args[args.iter().position(|a| a == "-vf").unwrap() + 1];
+        assert!(vf.starts_with(
+            "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv,scale=960:540:"
+        ));
+        let stream = &mut probe["raw"]["streams"][0];
+        stream["width"] = 720.into();
+        stream["height"] = 480.into();
+        assert!(crate::video_color::proxy_sdr_tags(&probe)
+            .starts_with(",setparams=colorspace=smpte170m:"));
+
+        let stream = &mut probe["raw"]["streams"][0];
+        stream["color_space"] = "bt470bg".into();
+        stream["color_range"] = "tv".into();
+        assert_eq!(
+            crate::video_color::proxy_sdr_tags(&probe),
+            ",setparams=color_primaries=bt709:color_trc=bt709"
+        );
+        let stream = &mut probe["raw"]["streams"][0];
+        stream["color_primaries"] = "bt470bg".into();
+        stream["color_transfer"] = "smpte170m".into();
+        assert!(crate::video_color::proxy_sdr_tags(&probe).is_empty());
+    }
+
+    #[test]
+    fn proxy_does_not_guess_color_for_other_formats() {
+        for (field, value) in [
+            ("color_transfer", "smpte2084"),
+            ("color_transfer", "arib-std-b67"),
+            ("color_space", "bt2020nc"),
+            ("color_space", "unrecognized"),
+            ("color_range", "pc"),
+            ("pix_fmt", "yuvj420p"),
+            ("pix_fmt", "rgb24"),
+        ] {
+            let mut probe = serde_json::json!({"kind": "video", "raw": {"streams": [{
+                "codec_type": "video", "pix_fmt": "yuv420p", "width": 1920, "height": 1080,
+            }]}});
+            probe["raw"]["streams"][0][field] = value.into();
+            assert!(
+                crate::video_color::proxy_sdr_tags(&probe).is_empty(),
+                "{value}"
+            );
         }
     }
 

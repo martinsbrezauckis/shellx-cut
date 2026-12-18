@@ -3,7 +3,7 @@ import type { Project, VerbArgs } from '../lib/client'
 import { callVerb } from '../lib/client'
 import { reportExportRefusal } from './exportRefusal'
 import { withAuthorizedOutputPath } from '../lib/exportDestination'
-import { renderQueueTerminalError, type RenderQueueTerminalResult } from '../lib/renderQueueTerminal'
+import { isRenderQueueCancelled, renderQueueTerminalError, type RenderQueueTerminalResult } from '../lib/renderQueueTerminal'
 
 export interface RenderQueueRow {
   output: string
@@ -15,7 +15,7 @@ export interface RenderQueueResult extends RenderQueueTerminalResult {
   queue_id?: string
   jobs?: Array<{ idx?: number; output?: string | null; job_id?: string; state?: string; ok?: boolean; error?: { code?: string; message?: string } }>
 }
-type Phase = 'form' | 'submitting' | 'submit_unknown' | 'running' | 'status_unknown' | 'done' | 'error'
+type Phase = 'form' | 'submitting' | 'submit_unknown' | 'running' | 'status_unknown' | 'done' | 'cancelled' | 'error'
 interface AdmittedQueue { id: string; projectKey: string }
 interface QueueState {
   phase: Phase
@@ -61,7 +61,7 @@ export function useRenderQueueOwner(project: Project | null, projectSession: num
   }, [projectKey, state.phase, state.originKey])
 
   const admitted = state.admitted
-  const terminal = state.phase === 'done' || state.phase === 'error'
+  const terminal = state.phase === 'done' || state.phase === 'cancelled' || state.phase === 'error'
   useEffect(() => {
     if (!admitted || admitted.projectKey !== projectKey || terminal) return
     let stale = false
@@ -99,6 +99,11 @@ export function useRenderQueueOwner(project: Project | null, projectSession: num
           const result = record.result && typeof record.result === 'object' ? record.result as RenderQueueResult : null
           const progress = typeof record.progress === 'number' && Number.isFinite(record.progress)
             ? Math.max(0, Math.min(1, record.progress)) : null
+          if (isRenderQueueCancelled(record)) {
+            setState(previous => previous.admitted === admitted
+              ? { ...previous, phase: 'cancelled', error: null, progress: progress ?? previous.progress, result } : previous)
+            return
+          }
           if (record.state === 'done' || record.state === 'failed') {
             const error = record.state === 'failed'
               ? record.error?.message ?? record.error?.code ?? 'A queued delivery failed.'

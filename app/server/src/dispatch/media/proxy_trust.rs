@@ -315,6 +315,7 @@ async fn remake_proxies(state: &AppState, dir: &Path, assets: Vec<String>) {
             open_dir.clone(),
             kind,
             duration_ms,
+            None,
         );
     }
 }

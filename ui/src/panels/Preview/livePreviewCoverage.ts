@@ -35,7 +35,9 @@ const present = (value: unknown) => value !== undefined && value !== null && val
 function isTitleClip(project: Project, trackId: string, clip: RawClip): boolean {
   if (trackId.startsWith('title') || present(clip.title_text) || present(clip.shape_kind)) return true
   const assetId = typeof clip.asset === 'string' ? clip.asset : ''
-  const path = project.assets[assetId]?.path ?? ''
+  const asset = project.assets[assetId]
+  if (asset?.portable_overlay === true) return true
+  const path = asset?.path ?? ''
   return /[\\/]titles[\\/][^\\/]+\.mov$/i.test(path)
 }
 

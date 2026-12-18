@@ -1,6 +1,9 @@
 // Dialog: a blocking question or form. The app behind is inert, focus goes in, is trapped and comes back to the
 // opener; Escape, the close button and a press on the scrim close it. It uses useBlockingOverlay (its contract
-// stays: components/overlay/useBlockingOverlay.ts), and draws itself in the layer root.
+// stays: components/overlay/useBlockingOverlay.ts), and normally draws itself in the layer root.
+// Preview needs both frames to fill the monitor and remain visible in browser fullscreen. A centered portal
+// lives outside that fullscreen subtree. The contained size keeps the shared dialog in its positioned parent
+// while still blocking the rest of the app.
 //
 //   <Dialog title="Remove this render?" role="alertdialog" size="sm" onClose={cancel}
 //           footer={<><Button data-autofocus onClick={cancel}>Keep it</Button><Button variant="danger" onClick={remove}>Remove</Button></>}>
@@ -16,7 +19,7 @@
 // not close: Escape and a press on the scrim answer by stressing that line (never a silent no-op), and the close button
 // is not drawn unless the caller gives its rule's sentence (`closeAvailability`: it is then greyed with that reason).
 import {
-  useCallback, useEffect, useLayoutEffect, useRef, useState,
+  Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState,
   type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref, type RefObject,
 } from 'react'
 import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
@@ -27,7 +30,7 @@ import { initialFocusTarget } from './focus'
 import { isolated } from './isolate'
 
 export type DialogCloseReason = 'escape' | 'scrim' | 'button'
-export type DialogSize = 'sm' | 'md' | 'lg'
+export type DialogSize = 'sm' | 'md' | 'lg' | 'contained'
 
 /** The default name of the close button for assistive technology and its tooltip (`closeLabel` replaces it). */
 export const DEFAULT_DIALOG_CLOSE_LABEL = 'Close'
@@ -110,11 +113,13 @@ function DialogSurface({
     overlay.onDialogKeyDown(event)
   }
   const showClose = !busy || closeAvailability !== undefined
+  const contained = size === 'contained'
+  const Container = contained ? Fragment : Layer
   return (
-    <Layer>
+    <Container>
       <div
         {...scrimProps}
-        className={cx(layerClassName('dialog'), 'ds-scrim', 'ds-scrim--center', scrimProps?.className)}
+        className={cx(layerClassName('dialog'), 'ds-scrim', contained ? 'ds-scrim--contained' : 'ds-scrim--center', scrimProps?.className)}
         data-cut-overlay-part=""
         {...isolated<HTMLDivElement>({
           ...scrimProps,
@@ -141,7 +146,7 @@ function DialogSurface({
           close={showClose ? <CloseButton {...closeProps} label={closeLabel} availability={closeAvailability} onClick={(event) => { closeProps?.onClick?.(event); attempt('button') }} /> : null}
         >{children}</DialogFrame>
       </div>
-    </Layer>
+    </Container>
   )
 }
 

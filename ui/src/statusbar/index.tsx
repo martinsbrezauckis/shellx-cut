@@ -1,8 +1,6 @@
 // statusbar — bottom status bar (status-bar contract).
-// Left→right: connection dot+label · live job pills (orange dot, name, %) ·
-// failed-job pills (red dot, what failed and why, Details, dismiss) ·
-// spacer · last-receipt chip (PASS green / FAIL red — receipts are first-class
-// citizens, never toasts) · playhead/selection readout · build id.
+// Connection, setup and folder, live and failed jobs, render checks,
+// playhead/selection and build. barFit keeps whole recovery actions visible.
 // Connection state comes from the shared event singleton. Active jobs use the
 // same jobs.list-seeded tracker as the topbar, so reloading mid-render keeps the
 // cancellation controls visible instead of waiting for a future progress event.
@@ -10,7 +8,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { Icon } from '../icons'
-import { Button, IconButton } from '../ds/controls/index'
+import { Badge, Button, Chip, IconButton } from '../ds/controls/index'
 import { toast } from '../ds/feedback/index'
 import { callVerb, type Project, type RenderReceipt } from '../lib/client'
 import { messageWithNextStep } from '../lib/jobFailureText'
@@ -26,7 +24,6 @@ import { noteDismissFailureToast, useTopbarJobs } from '../topbar/useTopbarJobs'
 import { FailedJobRows } from './FailedJobRows'
 import { fitBar, type BarFit } from './barFit'
 import { receiptSummary } from './receiptSummary'
-import '../panels/Environment/environment.css'
 import './statusbar.css'
 import { Hint } from '../components/Hint'
 import { cx } from '../ds/base'
@@ -49,22 +46,17 @@ export interface StatusBarProps {
  *  vite.config.ts), so it can never drift from the package version (H2). */
 const BUILD_ID = `cut-ui ${import.meta.env.MODE === 'production' ? `v${__APP_VERSION__}` : import.meta.env.MODE}`
 
-/** Environment chip health: missing essential > any degraded > ok. The SEVERITY
- *  rung comes from the shared envHealthLevel (doctor.ts) so the chip and the
- *  topbar Setup dot can never disagree; the chip layers its own LABEL on top
- *  (incl. the informational judge-rung count when ready). */
-function envHealth(doctor: DoctorReport | null): { cls: string; label: string } {
+// Same severity as the topbar Setup dot. The words carry the state even without color.
+function envHealth(doctor: DoctorReport | null) {
   switch (envHealthLevel(doctor)) {
     case 'unknown':
-      return { cls: 'sb-env--degraded', label: 'Checking setup…' }
+      return { icon: <Icon name="spinner" />, label: 'Checking setup…' }
     case 'missing':
-      return { cls: 'sb-env--missing', label: 'Video setup needed' }
+      return { icon: <Icon name="error" tone="danger" />, label: 'Video setup needed' }
     case 'degraded':
-      return { cls: 'sb-env--degraded', label: 'Setup needs attention' }
+      return { icon: <Icon name="warning" tone="warn" />, label: 'Setup needs attention' }
     case 'ok':
-      return { cls: 'sb-env--ok', label: 'Setup ready' }
-    default:
-      return { cls: 'sb-env--degraded', label: 'Checking setup…' }
+      return { icon: <Icon name="success" tone="success" />, label: 'Setup ready' }
   }
 }
 
@@ -129,7 +121,13 @@ export default function StatusBar({ project, receipts, playheadMs, selectedClipI
     void document.fonts?.ready.then(() => setBarTick((tick) => tick + 1))
     return () => watch.disconnect()
   }, [])
-  const noteKey = failedJobs.shown.map((job) => `${job.job_id}|${job.title}|${job.kind}`).join('\n')
+  const env = envHealth(doctor)
+  const extras = optionalExtrasNote(doctor)
+  const lastReceipt = receipts.length ? receipts[receipts.length - 1] : null
+  const summary = lastReceipt && receiptSummary(lastReceipt)
+  const verdict = summary?.tone === 'pass' ? <Icon name="success" tone="success" />
+    : summary?.tone === 'fail' ? <Icon name="error" tone="danger" />
+      : <Icon name="warning" tone="warn" />
   useLayoutEffect(() => {
     const bar = barRef.current
     const probe = probeRef.current
@@ -140,19 +138,20 @@ export default function StatusBar({ project, receipts, playheadMs, selectedClipI
     const style = getComputedStyle(bar)
     const gap = Number.parseFloat(style.columnGap) || 16
     const inner = bar.clientWidth - (Number.parseFloat(style.paddingLeft) || 0) - (Number.parseFloat(style.paddingRight) || 0)
-    const char = probe.getBoundingClientRect().width / 10
     const width = (selector: string) => [...bar.querySelectorAll<HTMLElement>(selector)].reduce((sum, el) => sum + el.getBoundingClientRect().width, 0)
     const others = bar.querySelectorAll('.sb-job:not(.sb-job--failed)').length
     // never leave: connection, setup chip, the folder chip at its readable minimum, running and retry pills, a copy notice
     const fixed = width('.sb-conn') + width('.sb-env') + 150 + width('.sb-job:not(.sb-job--failed)') + (clipboardNotice ? 260 : 0)
     const fixedItems = 3 + others + (clipboardNotice ? 1 : 0)
-    // a note: padding and border, dot, title, [Details], dismiss, and the gaps between its parts (reason text collapsed)
-    const rows = failedJobs.shown.map((job) => 20 + 6 + job.title.length * char + (job.job_id.startsWith('interrupted:') ? 0 : 72 + 6) + 24 + 24 + 6)
-    const next = fitBar({ inner, gap, fixed, fixedItems, rows, beyond: failedJobs.hidden, more: 120, readouts: [110, 100, 84, 120] })
+    // Measure the proportional labels even when barFit has hidden a note or the receipt.
+    // Each note also needs Details (except interrupted jobs), dismiss and the gaps.
+    const rows = failedJobs.shown.map((job, i) => probe.children[i].getBoundingClientRect().width
+      + (job.job_id.startsWith('interrupted:') ? 0 : 72 + 6) + 24 + 12)
+    const receipt = probe.children[rows.length].getBoundingClientRect().width
+    const next = fitBar({ inner, gap, fixed, fixedItems, rows, beyond: failedJobs.hidden, more: 120, readouts: [receipt, 100, 84, 120] })
     setFit((previous) => (previous && previous.rows === next.rows && previous.readouts === next.readouts && previous.text === next.text ? previous : next))
-  }, [barTick, noteKey, failedJobs.hidden, failedJobs.shown, jobList.length, retryJobList.length, clipboardNotice, connection, doctor, outputDir])
+  }, [barTick, failedJobs.hidden, failedJobs.shown, jobList.length, retryJobList.length, jobCancelPending, clipboardNotice, connection, doctor, outputDir, summary?.text])
 
-  const lastReceipt = receipts.length ? receipts[receipts.length - 1] : null
   // Use the connected endpoint rather than an assumed default because cutd can
   // bind a caller-selected address.
   const connLabel = connection === 'open' ? 'connected'
@@ -165,25 +164,16 @@ export default function StatusBar({ project, receipts, playheadMs, selectedClipI
         {connLabel}
       </span>
 
-      {/* Environment chip opens Settings > Environment (the same cards as
-          the start wizard). Color = env health (missing essential = red). */}
-      {(() => {
-        const env = envHealth(doctor)
-        return (
-          <Button
-            variant="quiet"
-            size="sm"
-            className={`sb-env ${env.cls}`}
-            data-cut-env-chip
-            data-cut-env-essential-ok={doctor ? doctor.essential_ok : 'unknown'}
-            tooltip={`Open Settings for video tools, captions, optional services, and app information.${optionalExtrasNote(doctor) ? ` ${optionalExtrasNote(doctor)}` : ''}`}
-            onClick={() => onOpenEnvironment('overview')}
-          >
-            <span className="sb-env-dot" />
-            {env.label}
-          </Button>
-        )
-      })()}
+      <Chip
+        className="sb-env"
+        icon={env.icon}
+        data-cut-env-chip
+        data-cut-env-essential-ok={doctor ? doctor.essential_ok : 'unknown'}
+        tooltip={`Open Settings for video tools, captions, optional services, and app information.${extras ? ` ${extras}` : ''}`}
+        onClick={() => onOpenEnvironment('overview')}
+      >
+        {env.label}
+      </Chip>
 
       <Button
         variant="quiet"
@@ -207,9 +197,7 @@ export default function StatusBar({ project, receipts, playheadMs, selectedClipI
         const progress = cancelPending ? 'stopping safely…' : activeJobProgress(j)
         return (
           <Hint key={j.job_id} className="sb-job" data-cut-job={j.job_id} tip={`${label} · ${progress} · ${j.job_id}`}>
-            <span className="sb-job-dot" />
-            <span className="sb-job-label">{label}</span>
-            <span className="sb-job-pct">{progress}</span>
+            <Badge status="running"><span className="sb-job-label">{label}</span> · {progress}</Badge>
             <IconButton
               size="xs"
               className={`sb-job-cancel${jobCancelErrors[j.job_id] ? ' sb-job-cancel--error' : ''}`}
@@ -232,15 +220,14 @@ export default function StatusBar({ project, receipts, playheadMs, selectedClipI
             ? 'output check'
             : 'task'
         return (
-          <Hint key={j.job_id} className="sb-job sb-job--retry" data-cut-job-retry-row={j.job_id} tip={`Failed ${retryTask} · attempt ${j.attempt} · ${j.job_id}`}>
-            <span className="sb-job-dot" />
-            Failed {retryTask}
+          <Hint key={j.job_id} className="sb-job sb-job--retry" data-cut-job-retry-row={j.job_id} tip={`Failed ${retryTask} · attempt ${j.attempt}`}>
+            <Badge status="error">Failed {retryTask}</Badge>
             <Button
               variant="quiet"
               size="sm"
               data-cut-job-retry-review={j.job_id}
-              tooltip={`Review durable retry for this ${retryTask}`}
-              aria-label={`Review durable retry for this ${retryTask}`}
+              tooltip={`Review failed ${retryTask}`}
+              aria-label={`Review failed ${retryTask}`}
               onClick={() => onOpenEnvironment('health-recovery')}
             >
               Review
@@ -249,8 +236,12 @@ export default function StatusBar({ project, receipts, playheadMs, selectedClipI
         )
       })}
 
-      {/* Measures one character of the note title's font (the notes' minimum widths are worked out from it). */}
-      <span ref={probeRef} className="sb-job-failed-title sb-probe" aria-hidden="true">0000000000</span>
+      {failedJobs.shown.length > 0 && (
+        <span ref={probeRef} className="sb-probe" aria-hidden="true">
+          {failedJobs.shown.map(job => <Badge key={job.job_id} status="error">{job.title}</Badge>)}
+          {summary ? <Chip variant="info" icon={verdict}>{summary.text}</Chip> : <Badge>No renders yet</Badge>}
+        </span>
+      )}
       <FailedJobRows
         failed={failedJobs}
         maxRows={fit ? fit.rows : failedJobs.shown.length}
@@ -264,34 +255,21 @@ export default function StatusBar({ project, receipts, playheadMs, selectedClipI
 
       <span className="sb-spacer" />
 
-      {lastReceipt ? (() => {
-        // Clean one-line "what changed" for normal use (receipt-philosophy
-        //: a human verdict + output length, NOT an ocean of checks.
-        // The detail (every check + evidence) lives in the Inspect rail, one
-        // click away — this chip is the summary + the door to it.
-        const summary = receiptSummary(lastReceipt)
-        return (
-          <Button
-            variant="quiet"
-            size="sm"
-            className={`sb-receipt sb-receipt--${summary.tone}`}
-            data-cut-last-receipt={lastReceipt.render_id}
-            data-cut-receipt-pass={lastReceipt.pass}
-            data-cut-receipt-tofix={summary.toFix}
-            {...(summary.waived > 0 ? { 'data-cut-receipt-waived': summary.waived } : {})}
-            tooltip={`render ${lastReceipt.render_id} — open Inspect for the full receipt`}
-            // The RECEIPTS tab lives in the review (Inspect) rail; it listens
-            // for this DOM event to expand + switch tabs (loose-coupled join).
-            onClick={() => document.dispatchEvent(new CustomEvent('cut:open-receipts'))}
-          >
-            {summary.tone === 'pass'
-              ? <Icon name="success" size={14} tone="success" />
-              : <Icon name="warning" size={14} tone="warn" />}
-            {' '}{summary.text}
-          </Button>
-        )
-      })() : (
-        <span className="sb-receipt sb-receipt--none" data-cut-last-receipt="none">no receipts</span>
+      {lastReceipt && summary ? (
+        <Chip
+          className="sb-receipt"
+          icon={verdict}
+          data-cut-last-receipt={lastReceipt.render_id}
+          data-cut-receipt-pass={lastReceipt.pass}
+          data-cut-receipt-tofix={summary.toFix}
+          data-cut-receipt-waived={summary.waived > 0 ? summary.waived : undefined}
+          tooltip="Open Render history & checks in Review"
+          onClick={() => document.dispatchEvent(new CustomEvent('cut:open-receipts'))}
+        >
+          {summary.text}
+        </Chip>
+      ) : (
+        <Badge className="sb-receipt" data-cut-last-receipt="none">No renders yet</Badge>
       )}
 
       <span className="sb-pos" data-cut-pos>

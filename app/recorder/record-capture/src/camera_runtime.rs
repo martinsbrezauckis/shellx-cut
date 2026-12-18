@@ -98,7 +98,7 @@ impl CameraRuntime {
             .request_pause_boundary(boundary, at)
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "capture-windows"))]
     pub(crate) fn capture_failure(
         &mut self,
         now: std::time::Instant,

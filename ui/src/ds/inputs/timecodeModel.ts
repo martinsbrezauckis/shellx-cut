@@ -1,7 +1,7 @@
 // The pure part of the Timecode field: HH:MM:SS:FF as a number of frames, digit entry
 // from the right (Premiere and Resolve), and reading a pasted timecode. No React, no DOM.
 //
-// Decisions (HANDOFF.md):
+// Input behavior:
 // - Non-drop timecode only. The frame count per second is the rounded rate (29.97 shows
 //   as 30), exactly as the timeline's own SMPTE readout (`timecodeSmpte`) does.
 // - A time is held as milliseconds outside; the field converts through whole frames.

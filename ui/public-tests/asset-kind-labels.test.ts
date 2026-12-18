@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { assetMediaKind, assetReadiness, summarizeMediaReadiness, type MediaReadinessAsset } from '../src/panels/Assets/mediaReadiness'
+import { assetMediaKind, assetReadiness, canRedrawTitle, summarizeMediaReadiness, type MediaReadinessAsset } from '../src/panels/Assets/mediaReadiness'
 
 // Windows installed run F8: a project with a TITLE showed "Source playback" and
 // "Proxy 1/2 ... Editing uses the original files". A title is a movie Cut draws:
@@ -49,6 +49,26 @@ assert.equal(assetReadiness(missingTitle).label, 'Title')
 assert.match(assetReadiness(missingTitle).hint, /draws it again/)
 assert.equal(summarizeMediaReadiness([footage, missingTitle]).offline, 0, 'no "source missing" for a title')
 
+// A package stores both titles and ordinary MOVs by hash. Only a verified overlay
+// gets title playback, and its packaged file must still be relinked if lost.
+const movie = row('a8', `media/sha256/${'b'.repeat(64)}.mov`, {})
+const packaged = { ...movie, portable_overlay: true }
+assert.equal(assetMediaKind(movie), 'footage')
+assert.equal(assetMediaKind({ ...movie, portable_overlay: false }), 'footage')
+assert.equal(assetMediaKind({ ...movie, probe: { portable_overlay: true } }), 'footage')
+assert.equal(assetMediaKind({ path: packaged.path, portable_overlay: true }), 'title')
+assert.equal(assetReadiness(packaged).label, 'Title')
+assert.doesNotMatch(assetReadiness(packaged).hint, /draws it again/)
+assert.equal(canRedrawTitle(title), true)
+assert.equal(canRedrawTitle(packaged), false)
+assert.equal(summarizeMediaReadiness([packaged]).analysis, 'not-needed')
+assert.equal(summarizeMediaReadiness([packaged]).videos, 0)
+const lost = { ...packaged, offline: true }
+assert.equal(assetReadiness(lost).level, 'missing')
+assert.match(assetReadiness(lost).hint, /Relink/)
+assert.equal(summarizeMediaReadiness([lost]).firstOffline, lost.id)
+assert.equal(assetReadiness({ ...packaged, changed: true }).level, 'changed')
+
 // Footage really without a proxy still says so.
 const noProxy = summarizeMediaReadiness([{ ...footage, proxy: undefined }, title])
 assert.equal(noProxy.sourceOnly, 1)
@@ -68,14 +88,25 @@ for (const fps of [60, 59.94]) {
   assert.equal(assetReadiness({ ...hd, offline: true }).label, 'Missing source')
 }
 assert.equal(assetReadiness(row('hd30', '/m/hd.mp4', { kind: 'video', width: 1920, height: 1080, fps: 30 })).label, 'Source playback')
-for (const probe of [
-  { kind: 'video' as const, width: 3840, height: 2160, fps: 30 },
-  { kind: 'video' as const, width: 3840, height: 2160, fps: 60 },
-  { kind: 'video' as const, width: 2160, height: 3840 },
-]) {
-  const readiness = assetReadiness(row('large', '/m/large.mp4', probe))
-  assert.equal(readiness.label, '4K source')
-  assert.deepEqual(readiness.badges, [{ label: '4K source', tone: 'warn', title: 'High-resolution source playback can stutter without a proxy.' }])
+// Resolution takes precedence over frame rate until a proxy is available.
+for (const [width, height, fps, label] of [
+  [3840, 2160, 30, '4K source'],
+  [3840, 2160, 60, '4K source'],
+  [2160, 3840, undefined, '4K source'],
+  [4096, 2160, 24, '4K source'],
+  [7680, 4320, 60, '8K source'],
+  [4320, 7680, 30, '8K source'],
+  [8192, 4320, 24, '8K source'],
+  [6144, 3456, 60, 'High resolution'],
+  [7680, 2160, 30, 'High resolution'],
+] as const) {
+  const clip = row('large', '/m/large.mp4', { kind: 'video', width, height, fps })
+  const readiness = assetReadiness(clip)
+  assert.equal(readiness.label, label, `${width}×${height}`)
+  assert.equal(readiness.level, 'large-source')
+  assert.equal(readiness.needsAction, true)
+  assert.deepEqual(readiness.badges, [{ label, tone: 'warn', title: 'High-resolution source playback can stutter without a proxy.' }])
+  assert.equal(assetReadiness({ ...clip, proxy: 'proxies/large.mp4' }).label, 'Proxy ready')
 }
 assert.equal(assetReadiness({ ...title, probe: { kind: 'video', width: 3840, height: 2160, fps: 60 } }).label, 'Title')
 for (const asset of [image, audio]) {

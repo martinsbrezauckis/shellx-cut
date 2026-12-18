@@ -105,10 +105,11 @@ export function savingProgressText(saving: unknown, plain: string): string {
 
 /** Delivery feedback belongs to the open project session that owned Stop. */
 export function recordingNoticeBelongsElsewhere(
-  state: { phase: string; resultProjectIdentity?: { origin_path_sha256?: string } | null; resultProjectSession?: number | null },
+  state: { phase: string; setupError?: boolean; resultProjectIdentity?: { origin_path_sha256?: string } | null; resultProjectSession?: number | null },
   openProject: { origin_path_sha256?: string } | null | undefined,
   projectSession: number,
 ): boolean {
+  if (state.phase === 'error' && state.setupError) return false
   if (state.phase !== 'done' && state.phase !== 'error') return false
   if (state.resultProjectSession != null && state.resultProjectSession !== projectSession) return true
   if (!state.resultProjectIdentity) return false

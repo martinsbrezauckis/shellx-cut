@@ -118,7 +118,7 @@ fn raise_open_file_limit() {
     }
 }
 
-/// SEC204-01: a child started by another spawner in the process (here a
+/// A child started by another spawner in the process (here a
 /// `std::process::Command`, which sets no close-on-exec default on macOS,
 /// started under `process_start::exclusive` like every shipped one) must never
 /// hold a media pipe end. A stress run of thousands of process starts:
@@ -200,7 +200,7 @@ fn media_pipes_never_reach_standard_command_children() {
         }
     });
     let leaked = leaks.load(Ordering::Relaxed);
-    println!(
+    eprintln!(
         "MIXED_STANDARD checks={CHECKS} leaks={leaked} seconds={}",
         started.elapsed().as_secs()
     );

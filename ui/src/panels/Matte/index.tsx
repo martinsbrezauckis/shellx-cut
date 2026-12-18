@@ -12,7 +12,7 @@
 // The preview composite already works through the render pipeline, so applying a matte
 // flips the Preview to COMPOSED and the cutout shows at the playhead.
 //
-// Greying (WP15, wp15b): ONE state at a time at the top (group `matte-state`: checking, could not
+// Greying: ONE state at a time at the top (group `matte-state`: checking, could not
 // check, not installed, no video clip); a clip on a locked track greys the controls (group
 // `matte-edit`); an install in progress greys the model choice and the Premium offer (group
 // `matte-installing`). Opened with no usable clip the drawer is docked (the timeline stays usable
@@ -225,7 +225,7 @@ export default function MatteDrawer({ project, clipId, playheadMs, onClose }: Ma
   return (
     <Drawer
       title="Background removal"
-      description="Cut the subject out of the selected clip without a green screen."
+      description="Standard is designed for people. For animals or objects, try Premium’s subject picker if available."
       modal={!docked}
       data-cut-matte=""
       data-cut-matte-open="true"
@@ -312,7 +312,7 @@ function SetupCard({ docHint, premiumAvailability, premiumCard, installing, err,
         busy={installing === 'rvm'}
         onClick={() => void install('rvm')}
       >
-        {installing === 'rvm' ? 'Installing…' : 'Install Background Removal (~14 MB)'}
+        {installing === 'rvm' ? 'Installing…' : 'Install Standard (~14 MB)'}
       </Button>
       <ToolLicencePointer kind="rvm" className="tp-note" />
       <PremiumTierPanel
@@ -534,7 +534,7 @@ function ModelChoice({ effectiveModel, premiumReady, premiumSuffix, onChoose, sh
         onChange={(v) => onChoose(v === 'matanyone' ? 'matanyone' : 'rvm')}
         data-cut-matte-model=""
         options={[
-          { value: 'rvm', label: 'Standard', availability: greyed, props: { 'data-cut-matte-model-rvm': '' } },
+          { value: 'rvm', label: 'Standard (people)', availability: greyed, props: { 'data-cut-matte-model-rvm': '' } },
           {
             value: 'matanyone',
             label: `Premium${premiumSuffix}`,

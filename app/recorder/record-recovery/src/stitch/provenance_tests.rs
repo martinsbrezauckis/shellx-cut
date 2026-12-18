@@ -68,7 +68,10 @@ fn noting_ffprobe(dir: &Path) -> (String, PathBuf) {
     let script = dir.join("ffprobe-noting");
     std::fs::write(
         &script,
-        format!("#!/bin/sh\necho called >> '{}'\nexit 1\n", note.display()),
+        format!(
+            "#!/bin/sh\nfor arg do last=$arg; done\necho \"$last\" > '{}'\nexit 1\n",
+            note.display()
+        ),
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -102,9 +105,13 @@ fn a_received_checkpoint_is_decoded_even_when_its_journal_hash_matches() {
     received_copy(&own, &received);
     let admitted = verified_prefix(&received, &segments, "ffmpeg", &ffprobe);
     assert!(called.exists(), "a received checkpoint is decoded");
+    let probed = std::fs::read_to_string(called).unwrap();
+    let snapshot = Path::new(probed.trim());
+    assert!(snapshot.starts_with(cut_media::private_work::session_dir().unwrap()));
+    assert!(!snapshot.exists(), "failed probe retained its snapshot");
     assert!(
         !matches!(admitted, Ok((ref usable, None)) if usable.len() == 2),
-        "an undecodable received checkpoint is not admitted: {admitted:?}"
+        "an undecodable received checkpoint is not admitted"
     );
 }
 
@@ -389,4 +396,89 @@ fn own_take_stop_timing_with_prepared_parts() {
         admitted.as_millis(),
         stop.as_millis()
     );
+}
+
+#[test]
+fn received_snapshots_must_match_both_the_digest_and_the_decoded_count() {
+    let dir = tempdir().unwrap();
+    let own = dir.path().join("own");
+    std::fs::create_dir(&own).unwrap();
+    let segments = own_take(&own);
+    let received = dir.path().join("received");
+    received_copy(&own, &received);
+
+    let mut wrong_hash = segments[0].clone();
+    wrong_hash.sha256.clone_from(&segments[1].sha256);
+    let mut wrong_count = segments[0].clone();
+    wrong_count.media.as_mut().unwrap().decoded_video_frames += 1;
+    for claim in [wrong_hash, wrong_count] {
+        let (usable, issue) = verified_prefix(&received, &[claim], "ffmpeg", "ffprobe").unwrap();
+        assert!(usable.is_empty());
+        assert_eq!(issue, Some(crate::integrity::PrefixIssue::Corrupt(0)));
+    }
+}
+
+#[test]
+fn received_recovery_stitches_the_verified_picture_after_the_original_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    let own = dir.path().join("own");
+    std::fs::create_dir(&own).unwrap();
+    let segments = own_take(&own);
+    let received = dir.path().join("received");
+    received_copy(&own, &received);
+
+    // Just before FFmpeg reads its first part input, overwrite the red
+    // checkpoint in place with blue. Even a hard link would see this change.
+    let script = dir.path().join("swap-before-assembly");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+set -e
+base=$(dirname "$0")
+previous=
+for arg do
+    if [ "$previous" = -i ]; then input=$arg; fi
+    case "$arg" in
+        -progress) echo "$input" >> "$base/decodes" ;;
+        -filter_complex)
+            if [ ! -e "$base/first-input" ]; then
+                cd "$base/received/checkpoints"
+                cp segment-000001.mp4 segment-000000.mp4
+                echo "$input" > "$base/first-input"
+            fi ;;
+    esac
+    previous=$arg
+done
+exec ffmpeg "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let result = crate::recover_interrupted(
+        &received,
+        script.to_str().unwrap(),
+        "ffprobe",
+        crate::OwnerState::Dead,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.receipt.recovered_segments, 2);
+    assert_eq!(
+        crate::manifest::sha256(&received.join(&segments[0].file)).unwrap(),
+        segments[1].sha256
+    );
+    let [red, _, blue] = crate::stitch_sparse_tests::color_at(&received.join("recovered.mp4"), 50);
+    assert!(
+        red > 200 && blue < 50,
+        "received replacement reached the output"
+    );
+    let decodes = std::fs::read_to_string(dir.path().join("decodes")).unwrap();
+    let input = std::fs::read_to_string(dir.path().join("first-input")).unwrap();
+    assert_eq!(decodes.lines().count(), 2, "one decode per checkpoint");
+    assert_eq!(decodes.lines().next(), Some(input.trim()));
+    for path in decodes.lines().map(Path::new) {
+        assert!(!path.starts_with(&received));
+        assert!(!path.exists(), "snapshot should be released after recovery");
+    }
 }

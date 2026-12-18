@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // check-design-tokens.mjs -- fails the build when a raw colour, radius, font size/weight, shadow colour or
-// duration appears outside the token source. Dependency-free (Node 18+).
+// duration appears outside the token source. Uses the UI's TypeScript parser (npm ci in ui).
 //
 //   node scripts/public/check-design-tokens.mjs [--root ui/src] [--tokens ui/src/styles/tokens.css]
 //        [--baseline file.json] [--write-baseline file.json] [--json report.json] [--verbose] [--strict-warn]
@@ -8,6 +8,7 @@
 // Exit 0: clean, or no file got worse than the baseline.  Exit 1: violations (no baseline) or a ratchet increase.
 // Exit 2: usage or I/O error.
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 
 // ---------------------------------------------------------------- arguments
@@ -37,9 +38,10 @@ const RULES = {
   'outline-none': ['error', 'outline none/0 without a visible replacement (border, box-shadow, outline) in the rule group: use the focus contract'],
   'token-deleted': ['error', 'use or definition of an old token name: the new name is in ui/src/styles/tokens.css; the old names are retired'],
   'var-undefined': ['error', 'var() of a name that is neither in the token file nor defined in the same file'],
-  'inline-color': ['error', 'raw colour literal in a TSX style attribute'],
+  'inline-color': ['error', 'raw colour literal in a style or canvas paint assignment'],
   'inline-type': ['error', 'raw font size/weight or border radius in a TSX style attribute'],
   'allow-without-reason': ['error', 'ds-allow marker without a reason (at least 5 characters) or with an unknown rule'],
+  'allow-unused': ['error', 'ds-allow marker did not match a finding'],
   'spacing': ['warn', 'raw gap/padding/margin px: use --space-*'],
   'z-index': ['warn', 'raw z-index: use a --z-* layer'],
   'opacity': ['warn', 'raw opacity: use --opacity-disabled or a colour role'],
@@ -73,6 +75,14 @@ function lineIndex(text) {
   return (off) => { let lo = 0, hi = nl.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (nl[mid] <= off) lo = mid; else hi = mid - 1 } return lo + 1 }
 }
 
+function collectMarker(markers, text, lineOf, start, end) {
+  const body = text.slice(start + 2, end).replace(/\*\/$/, '').trim()
+  if (!/^ds-allow\b/.test(body)) return
+  const [, rule = '', reason = ''] = /^ds-allow\s*:\s*([\w-]+)(?:\s+([\s\S]*))?$/.exec(body) ?? []
+  const standalone = !text.slice(text.lastIndexOf('\n', start - 1) + 1, start).trim().replace(/^\{$/, '')
+  markers.push({ line: lineOf(start), endLine: lineOf(end), standalone, rule, reason: reason.trim() })
+}
+
 // ---------------------------------------------------------------- CSS parser (comments, strings, url(), nested rules)
 // Returns { decls: [{prop,value,line,rule,selector,context}], markers: [{line,rule,reason}] }
 function parseCss(text) {
@@ -85,10 +95,7 @@ function parseCss(text) {
       while (i < n && /\s/.test(text[i])) i++
       if (text[i] === '/' && text[i + 1] === '*') {
         const end = text.indexOf('*/', i + 2)
-        const stop = end < 0 ? n : end
-        const body = text.slice(i + 2, stop)
-        const m = /^\s*ds-allow\s*:\s*([\w-]+)\s*(.*?)\s*$/s.exec(body)
-        if (m) markers.push({ line: lineOf(i), endLine: lineOf(stop), rule: m[1], reason: m[2] })
+        collectMarker(markers, text, lineOf, i, end < 0 ? n : end + 2)
         i = end < 0 ? n : end + 2
       } else break
     }
@@ -99,7 +106,13 @@ function parseCss(text) {
     let depth = 0, out = ''
     while (i < n) {
       const c = text[i]
-      if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue }
+      if (c === '/' && text[i + 1] === '*') {
+        const e = text.indexOf('*/', i + 2)
+        const next = e < 0 ? n : e + 2
+        collectMarker(markers, text, lineOf, i, next)
+        i = next
+        continue
+      }
       if (c === '"' || c === "'") {
         let j = i + 1
         while (j < n && text[j] !== c) { if (text[j] === '\\') j++; j++ }
@@ -173,7 +186,7 @@ function colourLiterals(value) {
   const v = maskValue(value)
   const found = []
   for (const m of v.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) found.push(m[0])
-  for (const m of v.matchAll(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/g)) found.push(m[0])
+  for (const m of v.matchAll(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/gi)) found.push(m[0])
   const noVars = v.replace(/--[\w-]+/g, (s) => ' '.repeat(s.length))
   for (const m of noVars.matchAll(NAMED_RE)) found.push(m[0])
   return found
@@ -199,6 +212,8 @@ const SHADOW_PROPS = new Set(['box-shadow', 'text-shadow'])
 const RADIUS_PROPS = new Set(['border-radius', 'border-top-left-radius', 'border-top-right-radius', 'border-bottom-left-radius', 'border-bottom-right-radius'])
 const SPACING = /^(gap|row-gap|column-gap|padding(-(top|right|bottom|left|inline|block)(-(start|end))?)?|margin(-(top|right|bottom|left|inline|block)(-(start|end))?)?)$/
 const MOTION = new Set(['transition', 'transition-duration', 'transition-delay', 'animation', 'animation-duration', 'animation-delay'])
+const rawWeight = /(?<![\w.-])(\d{1,4}(?:\.\d+)?|normal|bold|bolder|lighter)(?![\w-])/i
+const withoutNames = (value) => value.replace(/--[\w-]+/g, ' ')
 
 // ---------------------------------------------------------------- checks over one CSS file
 function checkCss(rel, text, definedHere, globalDefined, localTsx) {
@@ -227,14 +242,14 @@ function checkCss(rel, text, definedHere, globalDefined, localTsx) {
     if (prop === 'font-size') {
       if (/(?<![\w.#-])-?\d*\.?\d+(px|pt)\b/.test(masked) || (/\b(clamp|calc|min|max)\(/.test(masked) && !/var\(/.test(masked))) add('font-size', d, 'raw font size')
     }
-    if (prop === 'font-weight' && /(?<![\w.-])(\d{3}|normal|bold|bolder|lighter)(?![\w-])/.test(stripVars(masked))) add('font-weight', d, 'raw font weight')
+    if (prop === 'font-weight' && rawWeight.test(withoutNames(masked))) add('font-weight', d, 'raw font weight')
     if (prop === 'font') {
-      const t = stripVars(masked).trim()
+      const t = withoutNames(masked)
       const mv = masked.trim()
       const inherits = /^(inherit|initial|unset)$/.test(mv)
       const sizeOnlyVar = /^var\(\s*--fs-[\w-]+\s*(,[^)]*)?\)$/.test(mv)
       const hasNewType = /^var\(\s*--type-[\w-]+\s*\)$/.test(mv)
-      const rawNums = /(?<![\w.#-])-?\d*\.?\d+(px|em|rem|%|pt)?(?![\w-])/.test(t.replace(/\/\s*/g, ' '))
+      const rawNums = rawWeight.test(t) || nonZeroLengths(t).length > 0
       const usesFsVarAlone = /var\(\s*--fs-[\w-]+/.test(mv) && !/var\(\s*--(sans|mono|font)/.test(mv)
       if (!inherits && !hasNewType && (rawNums || sizeOnlyVar || usesFsVarAlone)) add('font-shorthand', d, sizeOnlyVar ? 'size-only font shorthand (invalid CSS)' : 'raw numbers in font shorthand')
     }
@@ -274,49 +289,95 @@ function checkCss(rel, text, definedHere, globalDefined, localTsx) {
   return { found, markers, decls }
 }
 
-// ---------------------------------------------------------------- TSX inline styles
-function checkTsx(rel, text) {
-  const lineOf = lineIndex(text)
+// ---------------------------------------------------------------- script and JSX styles
+// Parse syntax rather than looking for style={{. Keep comparisons, ordinary strings and
+// comments out of the paint scanner. Only follow local style objects, not arbitrary data.
+const requireUi = createRequire(new URL('../../ui/package.json', import.meta.url))
+function checkScript(rel, text) {
   const found = [], markers = []
-  for (const m of text.matchAll(/\/\/\s*ds-allow\s*:\s*([\w-]+)\s*(.*)$/gm)) markers.push({ line: lineOf(m.index), endLine: lineOf(m.index), rule: m[1], reason: m[2].replace(/\*\/\}?\s*$/, '').trim() })
-  for (const m of text.matchAll(/\{\s*\/\*\s*ds-allow\s*:\s*([\w-]+)\s*(.*?)\*\/\s*\}/g)) markers.push({ line: lineOf(m.index), endLine: lineOf(m.index), rule: m[1], reason: m[2].trim() })
-  const re = /style=\{\{/g
-  let m
-  while ((m = re.exec(text))) {
-    let depth = 2, i = m.index + m[0].length
-    while (i < text.length && depth > 0) {
-      const c = text[i]
-      if (c === '{') depth++
-      else if (c === '}') depth--
-      else if (c === '"' || c === "'" || c === '`') { const q = c; i++; while (i < text.length && text[i] !== q) { if (text[i] === '\\') i++; i++ } }
-      i++
-    }
-    const body = text.slice(m.index + m[0].length, i - 2)
-    const base = m.index + m[0].length
-    // property: value pairs (value up to the next top-level comma)
-    const pairRe = /([A-Za-z_$][\w$]*|'[^']+'|"[^"]+")\s*:\s*/g
-    let p
-    while ((p = pairRe.exec(body))) {
-      const key = p[1].replace(/['"]/g, '')
-      let j = p.index + p[0].length, d2 = 0
-      const vs = j
-      for (; j < body.length; j++) {
-        const c = body[j]
-        if (c === '(' || c === '{' || c === '[') d2++
-        else if (c === ')' || c === '}' || c === ']') d2--
-        else if (c === '"' || c === "'" || c === '`') { const q = c; j++; while (j < body.length && body[j] !== q) { if (body[j] === '\\') j++; j++ } }
-        else if (c === ',' && d2 === 0) break
-      }
-      const val = body.slice(vs, j).trim()
-      pairRe.lastIndex = j
-      const line = lineOf(base + vs)
-      const lits = colourLiterals(val.replace(/^['"`]|['"`]$/g, ''))
-      if (lits.length && !/^\s*var\(/.test(val.replace(/^['"`]/, ''))) found.push({ file: rel, line, rule: 'inline-color', message: 'raw colour ' + lits.join(', ') + ' in style.' + key, value: val.slice(0, 100) })
-      else if (lits.length) found.push({ file: rel, line, rule: 'inline-color', message: 'raw colour fallback in style.' + key, value: val.slice(0, 100) })
-      if (['fontSize', 'fontWeight', 'borderRadius'].includes(key) && /^['"`]?-?\d*\.?\d+(px|%)?['"`]?$/.test(val) && parseFloat(val.replace(/['"`px%]/g, '')) !== 0) found.push({ file: rel, line, rule: 'inline-type', message: 'raw ' + key + ' ' + val, value: val })
-    }
+  if (!/\b(?:style|CSSProperties|fillStyle|strokeStyle|shadowColor|ds-allow)\b/.test(text)) return { found, markers }
+  const ts = requireUi('typescript')
+  const source = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true)
+  const lineOf = lineIndex(text)
+  const styleNames = new Set()
+  const objects = new Set()
+  const comments = new Set()
+  const hasMarkers = text.includes('ds-allow')
+  function note(start, end) {
+    if (comments.has(start)) return
+    comments.add(start)
+    collectMarker(markers, text, lineOf, start, end)
   }
-  return { found, markers }
+  function alternatives(node, consume) {
+    if (!node) return
+    if (ts.isConditionalExpression(node)) {
+      alternatives(node.whenTrue, consume)
+      alternatives(node.whenFalse, consume)
+    } else if (ts.isBinaryExpression(node) && ['||', '??', '&&'].includes(node.operatorToken.getText(source))) {
+      alternatives(node.left, consume)
+      alternatives(node.right, consume)
+    } else if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) {
+      alternatives(node.expression, consume)
+    } else consume(node)
+  }
+  function checkValue(key, node) {
+    alternatives(node, (value) => {
+      let literal
+      if (ts.isStringLiteralLike(value) || ts.isNumericLiteral(value)) literal = value.text
+      else if (ts.isTemplateExpression(value)) literal = [value.head.text, ...value.templateSpans.map((part) => part.literal.text)].join(' ')
+      else return
+      const add = (rule, message) => found.push({ file: rel, line: lineOf(value.getStart(source)), rule, message, value: literal.slice(0, 100) })
+      const colours = colourLiterals(literal)
+      if (colours.length) add('inline-color', 'raw colour ' + colours.join(', ') + ' in ' + key)
+      const prop = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())
+      const masked = withoutNames(maskValue(literal))
+      if ((prop === 'font-weight' && rawWeight.test(masked)) ||
+          ((prop === 'font-size' || RADIUS_PROPS.has(prop)) && (nonZeroLengths(masked).length || Number(masked)))) {
+        add('inline-type', 'raw ' + key)
+      }
+    })
+  }
+  function checkStyle(node) {
+    alternatives(node, (obj) => {
+      if (ts.isIdentifier(obj)) styleNames.add(obj.text)
+      if (!ts.isObjectLiteralExpression(obj) || objects.has(obj)) return
+      objects.add(obj)
+      for (const prop of obj.properties) {
+        if (ts.isPropertyAssignment(prop)) checkValue(prop.name.text ?? prop.name.getText(source), prop.initializer)
+        if (ts.isSpreadAssignment(prop)) checkStyle(prop.expression)
+      }
+    })
+  }
+  const variables = []
+  function visit(node) {
+    if (hasMarkers) {
+      ts.forEachLeadingCommentRange(text, node.pos, note)
+      ts.forEachTrailingCommentRange(text, node.end, note)
+      // An empty JSX expression holds its comment just after the opening brace.
+      if (ts.isJsxExpression(node) && !node.expression) {
+        const start = node.getStart(source) + 1
+        ts.forEachLeadingCommentRange(text, start, note)
+        ts.forEachTrailingCommentRange(text, start, note)
+      }
+    }
+    if (ts.isJsxAttribute(node) && node.name.text === 'style') checkStyle(node.initializer?.expression)
+    if (ts.isVariableDeclaration(node) && node.initializer) variables.push(node)
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const target = node.left
+      const key = ts.isPropertyAccessExpression(target) ? target.name.text : ts.isElementAccessExpression(target) ? target.argumentExpression.text : null
+      if (key && (['fillStyle', 'strokeStyle', 'shadowColor'].includes(key) || target.expression.name?.text === 'style')) checkValue(key, node.right)
+    }
+    if (ts.isCallExpression(node) && node.expression.name?.text === 'setProperty' && node.expression.expression.name?.text === 'style') {
+      const [key, value] = node.arguments
+      if (key?.text) checkValue(key.text, value)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  for (const node of variables) {
+    if (styleNames.has(node.name.text) || /\bCSSProperties\b/.test(node.type?.getText(source))) checkStyle(node.initializer)
+  }
+  return { found: found.sort((a, b) => a.line - b.line), markers }
 }
 
 // ---------------------------------------------------------------- run
@@ -331,16 +392,19 @@ for (const p of tsFiles) for (const m of fs.readFileSync(p, 'utf8').matchAll(/['
 let findings = []
 let allowed = 0
 function applyMarkers(rel, found, markers) {
-  const used = new Set()
-  const out = []
+  const out = [], pending = new Set()
   for (const mk of markers) {
-    if (!RULES[mk.rule] || (mk.reason || '').trim().length < 5) { out.push({ file: rel, line: mk.line, rule: 'allow-without-reason', message: 'ds-allow ' + mk.rule + ' needs a known rule and a reason', value: '' }); used.add(mk) }
+    if (!Object.hasOwn(RULES, mk.rule) || mk.reason.length < 5) {
+      out.push({ file: rel, line: mk.line, rule: 'allow-without-reason', message: 'ds-allow ' + mk.rule + ' needs a known rule and a reason', value: '' })
+    } else pending.add(mk)
   }
   for (const f of found) {
-    const mk = markers.find((k) => k.rule === f.rule && (k.reason || '').trim().length >= 5 && (f.line === k.line || f.line === k.endLine + 1 || f.line === k.line + 1))
-    if (mk) { allowed++; continue }
-    out.push(f)
+    const mk = [...pending].find((k) => k.rule === f.rule &&
+      (f.line === k.line || (k.standalone && f.line === k.endLine + 1)))
+    if (mk) { pending.delete(mk); allowed++ }
+    else out.push(f)
   }
+  for (const mk of pending) out.push({ file: rel, line: mk.line, rule: 'allow-unused', message: 'no matching finding for ds-allow ' + mk.rule, value: mk.reason })
   return out
 }
 for (const p of cssFiles) {
@@ -350,9 +414,9 @@ for (const p of cssFiles) {
   const r = checkCss(rel, text, defs, globalDefined, localTsx)
   findings.push(...applyMarkers(rel, r.found, r.markers))
 }
-for (const p of tsFiles.filter((q) => q.endsWith('.tsx'))) {
+for (const p of tsFiles) {
   const rel = toPosix(path.relative(ROOT, p))
-  const r = checkTsx(rel, fs.readFileSync(p, 'utf8'))
+  const r = checkScript(rel, fs.readFileSync(p, 'utf8'))
   findings.push(...applyMarkers(rel, r.found, r.markers))
 }
 

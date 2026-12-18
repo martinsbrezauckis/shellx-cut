@@ -663,48 +663,7 @@ pub(super) async fn system_setup_perception(
     // Bind the estimate, runtime check and download to one selection snapshot.
     // A later change is reported as a warning after the job finishes.
     let selection = cut_perception::effective_stt_selection();
-    let probe_selection = selection.clone();
-    let missing_bytes = if warm {
-        tokio::task::spawn_blocking(move || {
-            let installation =
-                cut_perception::captions_installation::inspect_captions_installation();
-            if installation.state != cut_perception::captions_installation::InstallationState::Ready
-            {
-                return None;
-            }
-            let python = installation.python?;
-            if !crate::doctor::perception_card::selected_runtime_ready(&python, &probe_selection) {
-                return None;
-            }
-            cut_perception::ordinary_stt::missing_download_bytes(
-                probe_selection.model.as_deref(),
-                probe_selection.language.as_deref(),
-            )
-        })
-        .await
-        .ok()
-        .flatten()
-    } else {
-        None
-    };
-    let targets = match missing_bytes {
-        Some(bytes) => vec![(
-            cut_perception::appdata_sidecar_dir(),
-            bytes.saturating_add(256 * 1024 * 1024),
-        )],
-        None => vec![
-            (
-                cut_perception::appdata_sidecar_dir(),
-                crate::doctor::setup_disk::PERCEPTION_MIN_FREE_BYTES,
-            ),
-            (
-                cut_media::toolpath::appdata_tools_dir(),
-                crate::doctor::setup_disk::UV_MIN_FREE_BYTES,
-            ),
-        ],
-    };
-    crate::doctor::setup_disk::check_destination_space("Captions and transcription", targets)
-        .await?;
+    crate::doctor::setup_disk::check_captions_space(warm, selection.clone()).await?;
 
     let job = state
         .jobs

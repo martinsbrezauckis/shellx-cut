@@ -89,7 +89,7 @@ pub(crate) trait PauseSessionWorkerAdapter {
 
 /// Adapter over the private completed-session projection executor.
 ///
-/// A production implementation must call `execute_pause_projection` only with
+/// Native capture calls `execute_frame_grid_pause_projection` only with
 /// its validated `CaptureRoot`, media verifier, and stager. This generic seam
 /// keeps the session owner platform-neutral and makes the ordering testable.
 pub(crate) trait PauseSessionProjectionExecutor {

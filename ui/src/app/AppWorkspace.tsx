@@ -2,7 +2,7 @@ import { Suspense, lazy, useRef, type RefObject } from 'react'
 import type { OpRecord, Project, Transcript as TranscriptData } from '../lib/client'
 import type { DoctorReport } from '../lib/doctor'
 import { Resizer } from '../ds/containers'
-import EdgeTab from './EdgeTab'
+import { EdgeTab } from '../ds/controls'
 import { useCoveredInert } from './useCoveredInert'
 import SurfaceLoading from './SurfaceLoading'
 import type { AppLayoutKeys } from './useAppLayoutController'
@@ -201,7 +201,7 @@ export default function AppWorkspace({
             </div>
             {layout.leftCollapsed ? (
               <EdgeTab
-                side="left"
+                side="left" data-cut-action="expand-left"
                 word="Sidebar"
                 tooltip="Show sidebar (Projects, Assets, Transcript, Generate, Find)"
                 aria-label="Show sidebar"

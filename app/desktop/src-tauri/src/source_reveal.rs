@@ -258,15 +258,16 @@ mod tests {
         let opener = dir.join(opener_name);
         fs::write(&opener, "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
-        let result = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "source_reveal::tests::file_manager_start_only_reports_launch_requested",
-            ])
-            .env(FIXTURE, &dir)
-            .env("PATH", &dir)
-            .output()
-            .unwrap();
+        let result = crate::spawn_gate::output(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "source_reveal::tests::file_manager_start_only_reports_launch_requested",
+                ])
+                .env(FIXTURE, &dir)
+                .env("PATH", &dir),
+        )
+        .unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert!(
             result.status.success(),
@@ -304,15 +305,16 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let source = dir.join("registered.mp4");
         fs::write(&source, b"fixture").unwrap();
-        let result = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "source_reveal::tests::file_manager_launch_failure_refuses_with_next_action",
-            ])
-            .env(FIXTURE, &dir)
-            .env("PATH", &dir)
-            .output()
-            .unwrap();
+        let result = crate::spawn_gate::output(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "source_reveal::tests::file_manager_launch_failure_refuses_with_next_action",
+                ])
+                .env(FIXTURE, &dir)
+                .env("PATH", &dir),
+        )
+        .unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert!(
             result.status.success(),

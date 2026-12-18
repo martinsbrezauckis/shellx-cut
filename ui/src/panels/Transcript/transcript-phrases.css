@@ -4,15 +4,9 @@
 .tpx__window-picker { display: inline-flex; align-items: center; gap: 4px; }
 .tpx__phrase { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 8px; padding: 7px 0; border-top: 1px solid var(--hairline); }
 .tpx__phrase--active { background: linear-gradient(90deg, var(--cut-dim), transparent 78%); box-shadow: inset 2px 0 0 var(--cut); }
-.tpx__time { display: block; width: 136px; padding: 1px 0; border: 0; background: transparent; color: var(--ink-4); font: var(--type-mono-micro); font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; white-space: nowrap; }
-.tpx__range { display: block; }
-.tpx__time:hover, .tpx__time:focus-visible { color: var(--cut-ink); }
-.tpx__time:focus-visible { outline: var(--focus-width) solid var(--focus); outline-offset: var(--focus-offset); }
+.tpx__time { justify-self: start; align-self: start; }
 .tpx__content { min-width: 0; border-radius: var(--radius-sm); cursor: pointer; }
 .tpx__words { margin: 0; color: var(--ink-2); font: var(--type-body); }
-.tpx__word { display: inline; margin: 0 2px 0 0; padding: 0 1px; border: 0; border-radius: var(--radius-xs); background: transparent; color: inherit; font: inherit; cursor: text; }
-.tpx__word:hover, .tpx__word:focus-visible { background: var(--surface-2); color: var(--ink); outline: none; }
-.tpx__word.txv__w--sel { background: var(--cut-dim); color: var(--ink); }
 .tpx__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; color: var(--ink-4); font: var(--type-mono-micro); }
 .tpx__speaker { color: var(--cut-ink); }
 .tpx__expand { margin-left: auto; padding: 0; }
@@ -21,7 +15,6 @@
 @media (max-width: 620px) {
   .tpx { padding-inline: 8px; }
   .tpx__phrase { grid-template-columns: 126px minmax(0, 1fr); gap: 6px; }
-  .tpx__time { width: 126px; font-size: var(--fs-micro); }
   .tpx__toolbar { flex-wrap: wrap; margin-left: 132px; }
   .tpx__words { font-size: var(--fs-lg); line-height: 1.5; }
   .tpx__meta { align-items: flex-start; }
@@ -30,5 +23,4 @@
 @media (max-width: 520px) {
   .tpx__toolbar { margin-left: 0; }
   .tpx__phrase { grid-template-columns: minmax(0, 1fr); gap: 3px; }
-  .tpx__time { width: auto; padding: 0; font-size: var(--fs-micro); }
 }

@@ -1,5 +1,4 @@
 // Find a phrase across every transcribed file, in order, and say where the first match is.
-// (Before WP20 only the first file was searched, so a phrase in the second file read "no matches".)
 
 export interface SearchHit { asset: string; count: number; atMs: number }
 

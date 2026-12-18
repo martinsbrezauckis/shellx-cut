@@ -14,11 +14,11 @@ import { callVerb, type BrandCheckResult, type BrandKit, type Project } from '..
 import { Icon } from '../../icons'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { announceReason } from '../../lib/availability/controlRegistry'
+import { Disclosure } from '../../ds/containers'
 import { Badge, Button } from '../../ds/controls'
-import { NumberField, Select, TextField } from '../../ds/inputs'
+import { ColorSwatches, NumberField, Select, TextField } from '../../ds/inputs'
 import { emptyPlace, openSurface } from './ReviewStart'
 import { noBrandKit, noCaptions, paletteIsInvalid, PALETTE_ERROR, shiftIsInvalid, SHIFT_ERROR, sizesAreInvalid, SIZE_ERROR } from './reviewConditions'
-import { Hint } from '../../components/Hint'
 
 interface PacingResult { shot_count: number; internal_cuts: number; cuts_per_min: number; mean_shot_ms: number; duration_ms: number }
 interface CaptionsResult { cue_count: number; pass: boolean; max_cps: number; mean_cps: number; violations: Record<string, unknown[]>; note?: string }
@@ -322,6 +322,7 @@ export default function QC({ project, hasRender = false }: { project: Project | 
   const brandClear = useControl('qc-brand-clear', { 'review.no-brand-kit': noKit, 'review.brand-saving': brandBusy })
   const shiftInvalid = shiftIsInvalid(shiftText)
   const paletteInvalid = paletteIsInvalid(brandForm.colors)
+  const palette = splitList(brandForm.colors)?.filter(color => !paletteIsInvalid(color))
   const sizesInvalid = sizesAreInvalid(brandForm.minSize, brandForm.maxSize)
   const editBrandKit = () => setBrandOpen(true)
 
@@ -413,8 +414,10 @@ export default function QC({ project, hasRender = false }: { project: Project | 
             Check
           </Button>
         </div>
-        <details className="qc__brand-editor" data-cut-qc-brand-editor open={brandOpen} onToggle={(e) => setBrandOpen((e.target as HTMLDetailsElement).open)}>
-          <summary data-cut-qc-brand-editor-toggle>Edit brand kit</summary>
+        <Disclosure
+          variant="details" title="Edit brand kit" open={brandOpen} onOpenChange={setBrandOpen} keepMounted
+          data-cut-qc-brand-editor-toggle containerProps={{ 'data-cut-qc-brand-editor': true }}
+        >
           <div className="qc__brand-grid">
             <TextField className="qc__brand-wide" label="Fonts" value={brandForm.fonts} data-cut-qc-brand-fonts="" onChange={(event) => updateBrand('fonts', event.target.value)} placeholder="Inter, Arial" />
             <TextField
@@ -422,14 +425,9 @@ export default function QC({ project, hasRender = false }: { project: Project | 
               invalid={paletteInvalid} errorText={paletteInvalid ? PALETTE_ERROR : undefined}
               onChange={(event) => updateBrand('colors', event.target.value)}
             />
-            {splitList(brandForm.colors)?.some((color) => /^#[0-9a-f]{3,8}$/i.test(color)) && (
-              <div className="qc__brand-swatches" aria-label="Brand palette preview">
-                {splitList(brandForm.colors)?.filter((color) => /^#[0-9a-f]{3,8}$/i.test(color)).map((color) => (
-                  // ds-allow: color the swatch shows the person's own palette entry (data, not a style value)
-                  <Hint key={color} tip={color} style={{ backgroundColor: color }} />
-                ))}
-              </div>
-            )}
+            {palette?.length ? (
+              <ColorSwatches className="qc__brand-wide" label="Brand palette preview" preview={palette} />
+            ) : null}
             <Select
               size="sm" label="Position" data-cut-qc-brand-position="" data-cut-value={brandForm.position} value={brandForm.position}
               options={[{ value: '', label: 'Any' }, { value: 'bottom', label: 'Bottom' }, { value: 'top', label: 'Top' }, { value: 'center', label: 'Center' }]}
@@ -460,7 +458,7 @@ export default function QC({ project, hasRender = false }: { project: Project | 
               Clear
             </Button>
           </div>
-        </details>
+        </Disclosure>
         {brandError && <div className="qc__err" data-cut-qc-brand-error>{brandError}</div>}
         {brand === null ? <Err /> : brand === undefined ? null : (
           <ul className="qc__metrics">
@@ -527,7 +525,7 @@ function JudgeCard({ judge, busy }: { judge: Cell<JudgeJobResult>; busy: boolean
 
   const { status, verdict, confidence, issues } = judge
   const reason = judge.reason ?? judge.not_run_reason
-  const vKind = verdict === 'pass' ? 'pass' : verdict === 'fail' ? 'fail' : 'review'
+  const badgeStatus = verdict === 'pass' ? 'success' : verdict === 'fail' ? 'error' : 'review'
   // Border only on a measured verdict; needs_review stays neutral (the badge carries it).
   const measured = status === 'completed' && (verdict === 'pass' || verdict === 'fail') ? verdict === 'pass' : undefined
   const hook = status === 'completed' ? (verdict ?? 'completed') : (status ?? 'unknown')
@@ -536,9 +534,9 @@ function JudgeCard({ judge, busy }: { judge: Cell<JudgeJobResult>; busy: boolean
     <QcCard
       title="Visual review" tag="Latest render" pass={measured} data="judge" extra={{ 'data-cut-judge': hook }}
       verdict={status === 'completed' && verdict ? (
-        <span className={`rr-judge__badge rr-judge__badge--${vKind}`} data-cut-qc-verdict={verdict}>
+        <Badge status={badgeStatus} data-cut-qc-verdict={verdict}>
           {verdict === 'needs_review' ? 'NEEDS REVIEW' : verdict.toUpperCase()}
-        </span>
+        </Badge>
       ) : undefined}
     >
       {status === 'completed' ? (

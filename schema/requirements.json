@@ -149,7 +149,7 @@
       "what": "The transcription model inside the captions runtime.",
       "state": {
         "doctor_card": "perception",
-        "tier_at_least": "full-stt"
+        "tier_at_least": "full"
       },
       "get": {
         "settings": "settings-ai-transcription",
@@ -806,7 +806,7 @@
     },
     {
       "id": "visual_analysis",
-      "name": "Motion tracking and the visual search index",
+      "name": "Motion tracking and internal visual indexing",
       "verbs": [
         "edit.track",
         "media.index"
@@ -837,7 +837,7 @@
     },
     {
       "id": "visual_search",
-      "name": "Visual search",
+      "name": "Internal visual search",
       "verbs": [
         "media.search"
       ],
@@ -852,7 +852,7 @@
           "effect": "the search model is downloaded the first time a text query runs"
         }
       ],
-      "note": "Searches the visual index media.index built."
+      "note": "Legacy compatibility only. Use media.intelligence_search for cited results."
     },
     {
       "id": "background_removal",

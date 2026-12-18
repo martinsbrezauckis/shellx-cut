@@ -168,7 +168,16 @@ fn open_plain_with_budget(
         }
         Err(error) => return Err(error),
     };
-    if !plain_file(&before, allow_hard_links) {
+    open_checked(path, &before, budget, allow_hard_links)
+}
+
+fn open_checked(
+    path: &Path,
+    before: &Metadata,
+    budget: &mut std::time::Duration,
+    allow_hard_links: bool,
+) -> Result<(File, Metadata), OpenFailure> {
+    if !plain_file(before, allow_hard_links) {
         return Err(OpenFailure::State(PlainFileState::NotPlain));
     }
     let mut options = OpenOptions::new();
@@ -190,7 +199,7 @@ fn open_plain_with_budget(
         options.open(path).map_err(OpenFailure::Io)?
     };
     let metadata = file.metadata().map_err(OpenFailure::Io)?;
-    if !admitted_handle(&file, &before, &metadata, allow_hard_links).map_err(OpenFailure::Io)? {
+    if !admitted_handle(&file, before, &metadata, allow_hard_links).map_err(OpenFailure::Io)? {
         return Err(OpenFailure::State(PlainFileState::NotPlain));
     }
     Ok((file, metadata))
@@ -333,15 +342,37 @@ fn read_bounded_cache_detailed_with_budget(
         Err(OpenFailure::State(_)) => return Ok(BoundedCacheRead::Unavailable),
         Err(OpenFailure::Io(error)) => return Err(error),
     };
+    Ok(match read_with_limit(file, &metadata, limit)? {
+        Some(bytes) => BoundedCacheRead::Bytes(bytes),
+        None => BoundedCacheRead::Oversized,
+    })
+}
+
+/// Read a visual index or evidence receipt after the caller admits its parents.
+/// Unlike [`read_bounded_cache`], this allows hard links, does not retry busy
+/// files and preserves I/O errors, including a missing path.
+pub fn read_bounded_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let before = std::fs::symlink_metadata(path)?;
+    let mut budget = std::time::Duration::ZERO;
+    let (file, metadata) =
+        open_checked(path, &before, &mut budget, true).map_err(|error| match error {
+            OpenFailure::State(_) => {
+                io::Error::new(io::ErrorKind::InvalidData, "not a regular file")
+            }
+            OpenFailure::Io(error) => error,
+        })?;
+    read_with_limit(file, &metadata, limit)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "file exceeds byte limit"))
+}
+
+/// Return None for oversized files, including those that grow during the read.
+fn read_with_limit(file: File, metadata: &Metadata, limit: u64) -> io::Result<Option<Vec<u8>>> {
     if metadata.len() > limit {
-        return Ok(BoundedCacheRead::Oversized);
+        return Ok(None);
     }
     let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Ok(BoundedCacheRead::Oversized);
-    }
-    Ok(BoundedCacheRead::Bytes(bytes))
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
 /// Retry short Windows sharing and access conflicts without changing admission rules.

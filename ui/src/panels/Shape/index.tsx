@@ -10,7 +10,7 @@
 // the optional label are the style knobs. Fires the verb; the shape composites
 // through the existing title-overlay pipeline + shows in the preview.
 //
-// Greying (WP15, wp15b): with no project the body is ONE sentence + [Open Projects] (group
+// Greying: with no project the body is ONE sentence + [Open Projects] (group
 // `shape-project`); Add shape greys with its reason when Out is not after In. Fields that belong
 // to another kind (fill and label for a line) are simply not drawn.
 //

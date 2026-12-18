@@ -16,8 +16,7 @@ import { topbarGreyRules } from './grey/topbar'
 import { transcriptGreyRules } from './grey/transcript'
 import type { AvailabilityAnswer, GreyAnswer, GreyConditions, GreyRule } from './types'
 
-/** Every greying rule, one list. Each package owns its own file so parallel
- * lanes never edit the same rule file; this join is fixed. */
+/** Combine shared rules and screen-specific rules in one lookup table. */
 export const greyRules: readonly GreyRule[] = [
   ...commonGreyRules,
   ...topbarGreyRules, ...shellGreyRules, ...timelineGreyRules, ...previewGreyRules,

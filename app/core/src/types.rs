@@ -919,11 +919,13 @@ impl MaskEffect {
 }
 
 impl ClipMask {
-    /// A short stable content-address hash of the mask geometry+effect, for the
-    /// baked-alpha cache filename. Depends on every field that changes the alpha
-    /// (shape/points/feather) — the EFFECT and invert change the composite, not the
-    /// alpha shape, but are folded in too so a re-render after an effect change is
-    /// unambiguous. Cheap FNV-1a over the canonical debug form (deterministic).
+    /// Softening a black cover must never reduce coverage inside the drawn
+    /// region. Inverted masks retain the usual soft-edged cutout.
+    pub fn has_opaque_feather_core(&self) -> bool {
+        self.effect == MaskEffect::Black && !self.invert && self.feather > 0.0
+    }
+
+    /// Stable content address of the baked alpha, including the feather policy.
     pub fn cache_tag(&self, w: u32, h: u32) -> String {
         let mut hasher: u64 = 0xcbf29ce484222325;
         let mut feed = |b: &[u8]| {
@@ -934,6 +936,9 @@ impl ClipMask {
         };
         feed(self.shape.as_str().as_bytes());
         feed(self.effect.as_str().as_bytes());
+        if self.has_opaque_feather_core() {
+            feed(b"opaque-core-v1");
+        }
         feed(&[self.invert as u8]);
         feed(&self.feather.to_le_bytes());
         for p in &self.points {
@@ -1023,8 +1028,8 @@ pub struct WindowShape {
 
 impl WindowShape {
     /// Build the ephemeral [`ClipMask`] the renderer feeds to `bake_mask_png` to
-    /// rasterize this window's shape alpha. The mask's `effect`/`strength`/`range_ms`/
-    /// `track`/`regions` are inert (the bake reads only shape/points/feather). `invert`
+    /// rasterize this window's shape alpha. Use the normal symmetric feather
+    /// of Blur, since Black preserves an opaque core for privacy. `invert`
     /// is applied by the renderer's `,negate`, NOT here — so it is left `false`, which
     /// also lets two windows differing only in `invert` SHARE one baked alpha. The fixed
     /// dummy `effect` keeps the content-address (`ClipMask::cache_tag`) stable.
@@ -1034,7 +1039,7 @@ impl WindowShape {
             points: self.points.clone(),
             feather: self.feather,
             invert: false,
-            effect: MaskEffect::Black,
+            effect: MaskEffect::Blur,
             strength: None,
             range_ms: None,
             track: None,
@@ -3080,6 +3085,9 @@ pub struct Project {
     /// Editable recording provenance. Legacy projects serialize unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recordings: Vec<crate::recording::RecordingTake>,
+    /// Clip settings in the portable baseline. Later edits live in the journal.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub portable_overlays: BTreeMap<String, crate::asset_references::PortableOverlay>,
     /// Project display name (also the .cutproj dir stem).
     #[serde(default)]
     pub name: String,
@@ -3127,12 +3135,8 @@ pub struct Project {
     /// render with no nest stays byte-identical — the bake path is off entirely).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nests: Vec<Nest>,
-    /// GRADE GALLERY — named [`GradePreset`] snapshots saved with `grade.save`, applied
-    /// to other clips with `grade.apply`, listed with `grade.list` (a stills-style
-    /// gallery / "copy a look between shots"). Empty = none; omitted in JSON so
-    /// pre-gallery projects round-trip byte-identical (presets carry no render of their
-    /// own — `grade.apply` lowers to `edit.grade` — so a project with presets renders
-    /// byte-identical to one without).
+    /// Named [`GradePreset`] snapshots saved by `grade.save` and listed by
+    /// `grade.list`. Applying one lowers to `edit.grade` on the selected clip.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grade_presets: Vec<GradePreset>,
     /// SMART BINS — named saved searches over the asset tray ([`SmartBin`];
@@ -3168,6 +3172,7 @@ impl Project {
         Self {
             schema: PROJECT_SCHEMA.to_string(),
             recordings: vec![],
+            portable_overlays: BTreeMap::new(),
             name: name.to_string(),
             settings,
             assets: BTreeMap::new(),

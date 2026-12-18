@@ -21,6 +21,29 @@ export function isDecodeErrorCode(code: number | typeof NO_VIDEO_PICTURE | null 
   return code === 3 || code === 4 || code === NO_VIDEO_PICTURE
 }
 
+/** WebKitGTK can expose the picture after loadeddata. A settled paused
+ * frame proves decode too, but readiness alone can be audio-only. */
+export function reportPausedProxyFrame(
+  ready: boolean,
+  video: { kind: 'source' | 'proxy'; assetId: string },
+  element: HTMLVideoElement,
+  onDecoded: (element: HTMLVideoElement, assetId: string) => void,
+): void {
+  if (ready && video.kind === 'proxy' && element.videoWidth > 0 && element.videoHeight > 0) {
+    onDecoded(element, video.assetId)
+  }
+}
+
+// WebView2 opens Cut's qtrle MOV but finds no supported stream. Code 4
+// alone can also mean an inaccessible file, so keep other errors visible.
+export function unsupportedTitleStream(
+  layer: { kind: 'source' | 'proxy'; isDrawnTitle?: boolean },
+  video: Pick<HTMLVideoElement, 'error' | 'videoWidth'> | null,
+): boolean {
+  return layer.kind === 'source' && !!layer.isDrawnTitle && video?.videoWidth === 0
+    && video.error?.code === 4 && video.error.message.includes('DEMUXER_ERROR_NO_SUPPORTED_STREAMS')
+}
+
 export type DecodeVerdict = 'ignore' | 'retry' | 'cannot_decode'
 
 /** Failures before the verdict: the first one is retried with a reload. */
@@ -29,6 +52,8 @@ export const DECODE_FAILURES_BEFORE_VERDICT = 2
 export class MediaDecodeHealth {
   private anyDecoded = false
   private readonly failures = new Map<string, number>()
+
+  get hasDecoded() { return this.anyDecoded }
 
   /** A proxy element showed a frame (readyState reached HAVE_CURRENT_DATA).
    * Returns true when this changes the verdict state. */

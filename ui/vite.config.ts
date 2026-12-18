@@ -18,7 +18,9 @@ const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('./package.json', impo
 const CUTD_TARGET = process.env.CUTD_DEV_TARGET || 'http://127.0.0.1:6161'
 const cutdProxy = {
   target: CUTD_TARGET,
-  changeOrigin: true,
+  // cutd checks the browser's Origin against Host on /api/events upgrades.
+  // Keep the Vite host and port so same-origin connections pass that check.
+  changeOrigin: false,
   ws: true,
 }
 

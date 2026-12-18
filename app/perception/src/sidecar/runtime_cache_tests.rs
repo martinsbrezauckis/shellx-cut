@@ -176,6 +176,9 @@ fn prepared_words_reject_weak_default_language_and_incomplete_model_group() {
     )
     .expect_err("prepared words must require the selected model group");
     assert!(error.message.contains("incomplete"));
+    let action = error.suggested_action.as_deref().unwrap();
+    assert!(action.contains("retry captions"));
+    assert!(!action.contains("RELEASE_RUNNER"));
     assert_eq!(error.marker, None);
 }
 

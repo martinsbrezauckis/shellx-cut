@@ -77,8 +77,10 @@ If any fail → adjust the style ref once, re-render frames, re-look.
 
 ## Receipts to check
 
-- **caption_presence**: must PASS on any deliverable that promised captions —
-  it catches the "generated but track muted/empty" failure class.
+- **caption_presence** checks the edit list for cues, timing and text issues.
+  For burned-in captions, inspect frames decoded from the finished export during
+  several cues. Check the first and last cues, placement and legibility. A pass
+  alone cannot prove that the rendered pixels contain text.
 - **Frame receipts**: the 3–4 `render.frame` captures from the visual check are
   the styling evidence; keep them with the project receipts. A caption pass
   without frame captures is unverified by definition.

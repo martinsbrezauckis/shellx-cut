@@ -1,7 +1,18 @@
+/* Back the shared feedback with an opaque surface over any footage. */
+.pv-composed-feedback {
+  position: absolute;
+  inset-inline: var(--space-3);
+  bottom: var(--space-2);
+  width: fit-content;
+  max-width: calc(100% - 2 * var(--space-3));
+  margin-inline: auto;
+  background: var(--float);
+  border-radius: var(--radius-md);
+}
+
 /* A long refusal remains readable without covering the whole preview. */
 .pv-composed-frame-error {
   max-height: 50%;
   overflow: auto;
-  overflow-wrap: anywhere;
   pointer-events: auto;
 }

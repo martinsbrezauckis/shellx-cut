@@ -73,7 +73,7 @@ impl QpcCaptureOrigin {
         })
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "capture-windows"))]
     pub(crate) fn sample(capture_start: Instant) -> Result<Self, &'static str> {
         use windows::Win32::System::Performance::{
             QueryPerformanceCounter, QueryPerformanceFrequency,

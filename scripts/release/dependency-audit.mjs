@@ -61,19 +61,6 @@ export const RUST_WARNING_EXCEPTIONS = Object.freeze({
   ]),
   desktop: Object.freeze([
     exception(
-      'RUSTSEC-2024-0370',
-      'proc-macro-error',
-      '1.0.4',
-      'Build-time helper of glib-macros 0.18.5 in the GTK3 stack; goes away with the GTK migration named in the glib entry.',
-    ),
-    exception(
-      'RUSTSEC-2024-0429',
-      'glib',
-      '0.18.5',
-      'Fix is glib >=0.20, which comes with tauri 2.13 (gtk 0.19, webkit2gtk 3); tauri 2.12 requires gtk 0.18 and Cut pins webkit2gtk =2.0.2 and gio 0.18, and the wdio test plugin needs gtk ^0.18 (one gtk-3 link allowed), so it is a GTK-stack migration. Not affected: no crate in any of the three lockfiles calls VariantStrIter or array_iter_str (only glib tests); GNOME Settings::strv uses g_settings_get_strv.',
-      'unsound',
-    ),
-    exception(
       'RUSTSEC-2026-0371',
       'zbus_names',
       '4.3.4',
@@ -91,36 +78,8 @@ export const RUST_WARNING_EXCEPTIONS = Object.freeze({
       '5.15.0',
       'Merged into zbus 6; no patched release. Build-time derive of the zbus 5 wire types of tauri-plugin-opener; follows its upstream move to zbus 6.',
     ),
-    exception(
-      'RUSTSEC-2026-0543',
-      'chrono',
-      '0.4.45',
-      'Lockfile-only entry: optional dependency of serde_with (through tauri-utils) that no target enables; `cargo tree -i chrono --target all` prints nothing for this lock (checked 2026-12-06), so it is not compiled.',
-    ),
   ]),
-  // The optional installed-UI harness lock: only the desktop entries for the
-  // same crate and version, with the same reason text.
-  harness: Object.freeze([
-    exception(
-      'RUSTSEC-2024-0370',
-      'proc-macro-error',
-      '1.0.4',
-      'Build-time helper of glib-macros 0.18.5 in the GTK3 stack; goes away with the GTK migration named in the glib entry.',
-    ),
-    exception(
-      'RUSTSEC-2024-0429',
-      'glib',
-      '0.18.5',
-      'Fix is glib >=0.20, which comes with tauri 2.13 (gtk 0.19, webkit2gtk 3); tauri 2.12 requires gtk 0.18 and Cut pins webkit2gtk =2.0.2 and gio 0.18, and the wdio test plugin needs gtk ^0.18 (one gtk-3 link allowed), so it is a GTK-stack migration. Not affected: no crate in any of the three lockfiles calls VariantStrIter or array_iter_str (only glib tests); GNOME Settings::strv uses g_settings_get_strv.',
-      'unsound',
-    ),
-    exception(
-      'RUSTSEC-2026-0543',
-      'chrono',
-      '0.4.45',
-      'Lockfile-only entry: optional dependency of serde_with (through tauri-utils) that no target enables; `cargo tree -i chrono --target all` prints nothing for this lock (checked 2026-12-06), so it is not compiled.',
-    ),
-  ]),
+  harness: Object.freeze([]),
 })
 
 export function dependencyAuditPlan(repo = REPO, platform = process.platform) {

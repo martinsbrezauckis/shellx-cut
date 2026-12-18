@@ -368,12 +368,15 @@ mod reparse_tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("studio.journal");
         std::fs::write(&path, "{\"event\":\"journal\"}\n".repeat(8192)).unwrap();
-        let status = std::process::Command::new("compact.exe")
+        let output = std::process::Command::new("compact.exe")
             .args(["/C", "/EXE:XPRESS4K"])
             .arg(&path)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success(), "compact.exe /EXE failed: {status}");
+        assert!(
+            output.status.success(),
+            "compact.exe /EXE failed: {output:?}"
+        );
         open_nofollow(&path, false).expect("a compressed journal is an ordinary file");
     }
 

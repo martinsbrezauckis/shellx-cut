@@ -82,7 +82,7 @@ function ensureRoving(root: HTMLElement): void {
   if (rows.length === 0) return
   const stops = rows.filter((row) => row.getAttribute('tabindex') === '0')
   if (stops.length === 1) return
-  const keep = stops[0] ?? rows.find((row) => row.getAttribute('aria-selected') === 'true' || row.getAttribute('aria-current') === 'true') ?? rows[0]
+  const keep = stops[0] ?? rows.find((row) => row.getAttribute('aria-selected') === 'true' || row.matches('[aria-current]:not([aria-current="false"])')) ?? rows[0]
   for (const row of rows) row.setAttribute('tabindex', row === keep ? '0' : '-1')
 }
 
@@ -268,7 +268,7 @@ export function useRow(props: Pick<RowProps,
   )
   const elementProps = {
     ...shieldChildControls(av.props, callerProps),
-    ...(selected === undefined && !optionLike ? {} : optionLike ? { 'aria-selected': Boolean(selected) } : selected ? { 'aria-current': true as const } : {}),
+    ...(selected === undefined && !optionLike ? {} : optionLike ? { 'aria-selected': Boolean(selected) } : selected ? { 'aria-current': rest['aria-current'] === 'page' ? 'page' : true } : {}),
     tabIndex: tabIndex ?? (interactive ? (roving ? -1 : 0) : undefined),
     'data-cut-part': interactive ? 'row' : undefined,
     'data-cut-part-key': interactive ? rowKey : undefined,

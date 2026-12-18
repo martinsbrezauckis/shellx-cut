@@ -343,7 +343,7 @@ async fn measured_many_pictures_find_the_damaged_fixture_in_bounded_passes() {
             .filter(|row| row["asset"] != "picture-500" && row["readable"] == false)
             .count();
         assert_eq!(valid_unreadable, 0);
-        println!(
+        eprintln!(
             "call={call} elapsed_ms={} decode_starts={count} damaged_readable={:?}",
             elapsed.as_millis(),
             damaged_row.get("readable")

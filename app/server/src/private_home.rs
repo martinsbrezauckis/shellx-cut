@@ -1,6 +1,6 @@
 /// Run a state-home fixture in its own process so other tests cannot observe
 /// its environment or lose their files when its temporary directory is dropped.
-pub(super) fn run_with_private_home(test: &str) -> bool {
+pub(crate) fn run_with_private_home(test: &str) -> bool {
     const CHILD: &str = "SHELLX_CUT_PRIVATE_HOME_TEST";
     if std::env::var(CHILD).as_deref() == Ok(test) {
         return false;

@@ -1,10 +1,7 @@
 import type { GreyRule } from '../types'
 
-// Greying rules of WP13 Preview, mixer, mask. Owned by that package lane; ids start with
-// 'preview.'. A condition another package also has belongs in common.ts.
-// Read the greying contract (GREYING.md) before adding one: most conditions
-// need no rule (the control simply works, the place offers its starting
-// action, or a group sentence covers it).
+// Rules for Preview, mixer, mask use the `preview.` prefix.
+// Rules shared with other screens live in common.ts.
 export const previewGreyRules: readonly GreyRule[] = [
   { id: 'preview.mask-needs-base-clip', state: 'not-now', sentence: 'Select a clip on the base video track first.' },
   { id: 'preview.no-region', state: 'not-now', sentence: 'Draw a region on the preview first.' },

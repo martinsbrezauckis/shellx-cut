@@ -1752,7 +1752,7 @@ async fn template_insert_failure_keeps_atomic_import_uncommitted() {
         MotionTemplateRequest {
             template: "editable-lower-third".to_string(),
             params: Map::new(),
-            policy: MotionTemplatePolicy::Insert,
+            policy: MotionPolicy::Insert,
             out_dir: tmp.path().join("out"),
             at_ms: 0,
             track: "missing-track".to_string(),

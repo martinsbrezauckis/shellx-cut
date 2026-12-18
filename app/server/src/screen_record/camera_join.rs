@@ -198,6 +198,7 @@ fn join(
         .iter()
         .try_fold(0u64, |sum, probe| sum.checked_add(probe.frames))
         .ok_or_else(|| refused("The joined camera frame count is too large."))?;
+    media::align_cut_clock(private, probes[0].timebase, durations)?;
     let list = private.file("runs.ffconcat");
     let mut file = std::fs::OpenOptions::new()
         .write(true)

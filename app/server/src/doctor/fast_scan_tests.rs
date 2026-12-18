@@ -344,6 +344,12 @@ async fn doctor_cached_answers_fast_before_size_limits_and_deduplicates_probes()
 
     assert_slow_probe_still_running(&tools.size_probe_finished, "the first doctor_cached");
     assert!(first.essential_ok);
+    for name in ["ffmpeg", "ffprobe"] {
+        let card = find_card(&first.cards, name);
+        let path = tools.ffmpeg_path.with_file_name(name);
+        assert_eq!(card.details["resolved"], serde_json::json!(path));
+        assert_eq!(card.details["runnable"], true);
+    }
     let perception = find_card(&first.cards, "perception");
     assert_eq!(perception.status, CardStatus::Ok);
     assert_eq!(perception.details["stt_ready"], true);

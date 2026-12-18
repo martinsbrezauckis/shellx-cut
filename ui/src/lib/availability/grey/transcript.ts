@@ -1,12 +1,7 @@
 import type { GreyRule } from '../types'
 
-// Greying rules of WP20 Transcript and the agent chat. Owned by that package lane; ids start with
-// 'transcript.' (the file's name), chat rules included. A condition another package also has
-// lives in common.ts (operation.running, captions.not-installed, assistant.needs-setup,
-// project.none, project.no-media, selection.no-clip).
-// Read the greying contract (GREYING.md) before adding one: most conditions
-// need no rule (the control simply works, the place offers its starting
-// action, or a group sentence covers it).
+// Rules for Transcript and the agent chat use the `transcript.` prefix.
+// Rules shared with other screens live in common.ts.
 export const transcriptGreyRules: readonly GreyRule[] = [
   { id: 'transcript.pause-amount', state: 'not-now', sentence: 'Choose how much pause to remove first.' },
   { id: 'transcript.speech-setup', state: 'not-now', sentence: 'Set up this speech service in Settings first.', next: { label: 'Open Services & integrations', surface: 'settings-services-integrations' } },

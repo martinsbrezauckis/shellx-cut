@@ -2402,7 +2402,7 @@ fn hidden_base_video_preserves_overlay_layer_over_black() {
         g.filter
     );
     // The overlay asset's probe states no frame rate, so its frame count is
-    // not known exactly and it is locked to its slot (frame_budget, row 194).
+    // not known exactly and it is locked to its slot (`frame_budget`).
     assert!(
         g.filter
             .contains("[v0][o1_s0fb]overlay=0:0:eof_action=pass[vo1];"),

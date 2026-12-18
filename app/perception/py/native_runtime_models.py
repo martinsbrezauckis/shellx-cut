@@ -1,4 +1,4 @@
-"""Cut-owned model selection from Runner's immutable native runtime context.
+"""Cut-owned model selection from a prepared immutable native runtime context.
 
 The desktop/engine validates the admitted interpreter. This consumer rechecks
 the selected model bytes immediately before handing an existing local directory
@@ -14,6 +14,7 @@ import re
 import stat
 from pathlib import Path, PurePosixPath
 
+# Deprecated through the 0.6.207 migration window. Match the Rust reader.
 CONTEXT_ENV = "RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT"
 CONTEXT_SCHEMA = "release-runner.native-runtime-context/v1"
 CONTEXT_SET_SCHEMA = "release-runner.native-runtime-context-set/v1"

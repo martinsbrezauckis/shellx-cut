@@ -10,13 +10,16 @@
 // destination and sets no target.
 
 /** Settings destinations that hold cards (ids of `SettingsCategoryId`). */
-export type SettingsCardCategory = 'video-performance' | 'ai-transcription' | 'services-integrations' | 'storage-privacy'
+export type SettingsCardCategory = 'health-recovery' | 'video-performance' | 'ai-transcription' | 'services-integrations' | 'storage-privacy'
 
 /** Which destination holds a doctor card, or null for an unknown card id. */
 export function settingsCategoryForCard(cardId: string): SettingsCardCategory | null {
   switch (cardId) {
+    case 'old-recording-renders':
+      return 'health-recovery'
     case 'ffmpeg':
     case 'ffprobe':
+    case 'playback':
     case 'gpu-encode':
       return 'video-performance'
     case 'perception':

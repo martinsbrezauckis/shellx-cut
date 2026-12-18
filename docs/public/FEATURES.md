@@ -1,6 +1,6 @@
 # ShellX Cut Feature Inventory
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.206; published=0.6.205 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.207; published=0.6.206 -->
 
 This feature view is bundled with installed ShellX Cut builds for users and
 agents discovering the application on a new machine.
@@ -9,17 +9,37 @@ For the exact machine-readable contract, use `schema/verbs.json`. For agent
 workflow details and full verb arguments, use `skill/shellx-cut/SKILL.md` and
 `skill/shellx-cut/reference.md`.
 
-## v0.6.206 candidate
+## v0.6.207 candidate
 
-Prepublication feature list for 0.6.206 (see the release-truth marker above).
+Prepublication feature list for 0.6.207 (see the release-truth marker above).
+
+- On an unlocked track, Tab to a crossfade and press Enter or Space to open it.
+- After recording, check for a warning if the sampled computer audio was
+  silent or very quiet. A confirmation without warnings or errors can be dismissed.
+- Setup checks available disk space before downloading caption tools when the
+  drive reports it. You can also review available tool and model license details.
+
+## v0.6.206 published
+
+This section records the published v0.6.206 release.
+
+- The top bar, About and Settings share update status. If a download fails
+  verification, Cut checks the release again and retries once.
 
 ## v0.6.205 published
 
 This section records the published v0.6.205 release.
 
+- Source Monitor and the timeline report when they ask the file manager to
+  reveal a file. Cut explains how to recover if saving the export folder fails.
+
 ## v0.6.204 published
 
 This section records the published v0.6.204 release.
+
+- Linux gained an AppImage with in-app updates for writable images Cut can
+  replace. DEB and RPM installations link to the release page. Agents can
+  launch the AppImage with `mcp`.
 
 ## v0.6.203 published
 
@@ -149,7 +169,6 @@ This section records the published v0.6.115 release.
 - Windows and macOS window recordings preserve the native mouse cursor.
 - Finishing-recording messages stay clear of the top-bar buttons.
 
-The v0.6.115 release is published with native installed qualification recorded in the release evidence.
 
 ## v0.6.114 published
 
@@ -197,8 +216,6 @@ This section records the published v0.6.114 release.
   source checkout, PATH binary, or npm package is not presented as a managed
   installation.
 
-These capabilities belong to the published v0.6.114 release. This feature
-inventory describes supported behavior; release qualification is recorded separately.
 
 ## v0.6.113 published
 
@@ -328,9 +345,11 @@ route to the same surface registry.
 - Project lifecycle: Projects is the initial workspace; its human controls cover
   create, open, save, rename, recent-project list, forget (single or bulk
   clear-missing), and delete. The agent/debug contract additionally exposes
-  close, checkpoint creation, diff, revert, and operation history; guarded
-  workflows create checkpoints automatically, but there is no standalone
-  checkpoint-create button. Dropping a video,
+  close, diff, revert, and operation history. Review → Compare edits lets you
+  compare saved points with the current edit. Cut saves a point automatically
+  before running a recipe. Opening Recipes and previewing the plan leave the
+  project unchanged. Naming a point directly requires the agent-only
+  `project.checkpoint` API outside Agent Chat. Dropping a video,
   audio file, or image while no project is open creates a sensibly named
   project and places the media on its timeline. The first video adopts source
   geometry and frame rate when the new project still has its untouched default
@@ -427,14 +446,19 @@ route to the same surface registry.
   interpolation editing. Automation saves are revision-protected: if another
   edit changes the project first, Cut reloads the current points instead of
   overwriting them.
-- The preview shows the finished picture when paused: COMPOSED is on by
-  default, so the paused frame is the exact composed frame with titles,
-  effects, fades and grades. While playing, the live preview draws what it can
-  and a note on the picture names anything that appears only when paused
-  ("Playback preview: fades appear when paused"). With COMPOSED off the preview
-  is live only and says what it leaves out; the choice is remembered. On Linux,
-  on a heavily loaded machine the picture can hold briefly at a cut while
-  playing; the paused frame and exports are exact.
+- **Composed** is on by default. Pause and wait for the composed frame before
+  checking titles, effects, fades and grades. A labeled playback still can
+  remain on screen while the frame loads. If composition fails, check the
+  message and retry. With Composed off, Cut remembers the choice and shows
+  only the live preview. While playing, a note names effects that need a
+  composed frame.
+- On Linux, playback can stall at a cut under heavy load. If the playhead
+  moves while an 8K original stays on one frame, wait for the editing proxy
+  to finish and try again. **Health & recovery** can rebuild missing proxies.
+  For videos larger than 4K without audio, Cut gives a requested proxy
+  priority over automatic analysis. Some H.264 clips can change color or
+  contrast when playback starts. For color decisions, pause with
+  **Composed** on and wait for the frame.
 - Viewing aids: fullscreen preview (`f`), rule-of-thirds and title/action safe
   guides (`g`).
 - Keyboard remapping: a central keymap with a Settings editor
@@ -514,8 +538,7 @@ route to the same surface registry.
   its proxies again once, at its first open, because the older proxies have no
   such record; for that first open the preview shows the original media (or
   "making proxy") for a while. On Linux the live preview may show a still frame
-  of a large original file until its proxy is ready; the paused frame and
-  exports are exact. Missing title movies are drawn again when they are needed.
+  of a large original file until its proxy is ready. Missing title movies are drawn again when they are needed.
   The same open also reads each clip's media facts (kind, sound, size, frame
   rate) again from its own file, and draws again every title movie and
   timeline thumbnail strip this computer did not make for exactly its asset
@@ -532,7 +555,7 @@ route to the same surface registry.
   Assets tray.
 - Hover-scrub thumbnails: Assets cards render real filmstrip frames and scrub
   them under the pointer.
-- Source monitor: open any online video or audio asset independently of Program
+- Source monitor: open online video footage or audio independently of Program
   playback, using its editing proxy when one is ready so large or
   platform-unsupported source codecs remain auditionable; use the explicit
   keyboard-accessible Play/Pause transport, mark source In/Out,
@@ -554,6 +577,10 @@ route to the same surface registry.
   laid clip start after any upstream crossfades, never claiming a ramp-exact
   source mapping; its exact asset filter is applied before the 500-occurrence
   cap.
+  For titles and shapes drawn by Cut, the monitor shows a composed timeline
+  frame from a visible track in the current sequence. Playback, source marks
+  and range edits are unavailable for these overlays. Choose **All uses** to
+  find a clip and edit it on the timeline.
   Online still images open in the same monitor as a real image preview, not
   pretend timed media: set a bounded duration (0.1 seconds to one hour), choose
   an unlocked video track or Off, and **Overwrite still** replaces that exact
@@ -601,9 +628,20 @@ route to the same surface registry.
 
 ## AI-Assisted Editing
 
-- Local transcription models: Parakeet default, Canary weak-language tier with
-  MMS_FA forced-aligned word timestamps, and Whisper large-v3 compatibility
-  fallback.
+- In **Settings > AI & transcription**, choose **Fast captions** (Parakeet,
+  the default), **Smaller European languages** (Canary with MMS_FA word timing)
+  or **Broad language coverage** (Whisper large-v3). Open **Model details** for
+  model IDs. Setup checks space for missing files on the model, staging and
+  download cache drives. **Advanced** shows **Full captions and transcription**
+  when the selected local model and tools are ready.
+- Settings and Transcript show speech model licenses before setup. Check
+  **Word timing and setup tool licenses** before using a new language.
+  Word timing can download a separate model on first use. Some models
+  allow only non-commercial use, including MMS_FA and the Whisper timing
+  models for French, German, Italian, Spanish and Vietnamese.
+  Premium background removal lists the subject picker and setup tools
+  separately. Translation and picture search show the licenses for their
+  default local models where those models may be downloaded.
 - Perception: speech words, silences, scenes, beats, face detection, OCR,
   subject tracking, matte runners, and reusable media facts.
 - Speaker diarization: **Transcript Tools > Label speakers** runs
@@ -669,6 +707,11 @@ route to the same surface registry.
   need an external speech service, rendering, delivery, or verification tell the
   user to open the relevant Transcript Tools, Clips, or Review > Quality checks surface;
   pre-filling text does not grant or execute those capabilities.
+  For privacy edits, Cut asks the agent to check which clip, time span and
+  area you mean. If the agent cannot see the frame, pause where the detail
+  appears and draw over it in **Mask / privacy**, or tell the agent the time
+  range and two opposite corners as percentages from the top left. A mask or
+  timed redaction keeps the framing. Cropping changes it.
   Agent Chat launches the user's installed Claude Code, Codex, Grok, or Antigravity CLI.
   The optional Model field passes a model name only to the selected provider;
   leaving it empty uses that CLI's configured default. Claude uses
@@ -695,14 +738,12 @@ route to the same surface registry.
   `generate.from_prompt`, and `generate.storyboard`.
 - Generate previews are non-mutating; inserts create normal undoable timeline
   edits.
-- The prompt/storyboard PLANNER ships as bundled adapter scripts that route the
-  planning request to the user's own local CLI subscription agent (Claude Code /
-  Codex / Grok — the `agent` arg picks one, `auto` takes the first installed).
-  No hosted API and no key: plans cost nothing beyond the user's existing CLI
-  subscription. With no CLI agent installed the verbs return an honest
-  `not_run` (never a fabricated plan); cutd validates every returned plan or
-  storyboard against the local catalog before anything can be previewed or
-  inserted.
+- In Generate, select a planner to send the request to just that provider.
+  With `agent: "auto"`, Cut tries available CLIs in order (Claude Code, Codex,
+  Grok). If one fails, another may receive the request. Provider usage limits
+  and charges apply. If no planner can return a usable result, check the
+  reported reason before trying again. Cut validates plans and storyboards
+  against the local catalog before preview or insertion.
 
 ### Optional Motion bridge (connection unqualified)
 
@@ -892,8 +933,8 @@ establish a tested editing workflow for the current release.
   hidden external script. It samples rendered frames for an optional visual
   review. Its accepted backend IDs remain Claude, Codex, Antigravity, and Grok,
   with Claude requiring version 2.1.248 or later, restricted Read capability,
-  and a safe copied-frame workspace, and Grok requiring version 1.0.21 or later
-  and its no-model-tools policy. Codex offers direct-frame review when Doctor confirms image/schema
+  and a safe copied-frame workspace. Grok must advertise the required judge
+  flags and support the no-model-tools policy. Codex offers direct-frame review when Doctor confirms image/schema
   and tool-free admission with `judge.codex.details.judge_ready:true`.
   Installation alone is insufficient. Antigravity remains unready for render
   judging and an explicit request returns `not_run` before review work; this
@@ -950,9 +991,11 @@ establish a tested editing workflow for the current release.
   removed when the project closes or the engine stops, so `exports/` holds only
   what you render. The segment windows of a long render are still cached in
   the project's `.cache/` folder.
-- Review loop: clip-anchored comments can route their text and immutable target
-  through Agent Chat with **Make changes**; Chat applies its normal direct,
-  reversible edit receipt, and **Step back** remains the guarded recovery path.
+- Review loop: **Make changes** sends the note and its exact point or range to
+  Agent Chat. If a selected clip or marked range differs, Cut shows both timings
+  first. Choose **Use comment** to send the note or **Cancel** to leave it unsent.
+  Use **Ask agent** on the timeline to work on the selection instead.
+  Chat applies edits directly and keeps a receipt for **Step back**.
   Comments can still be resolved, exported as an offline render-bound review
   page, and imported atomically with timecoded feedback. Legacy
   `comment.draft`/`comment.apply` remain agent-only compatibility and diagnostic
@@ -990,7 +1033,7 @@ establish a tested editing workflow for the current release.
   a reason without changing workspace or starting capture.
   On first use with no saved setup, F9 checks the current primary display (or
   the Linux screen-sharing picker) and starts a screen-only polished take with
-  microphone, system audio, camera, and keystrokes off. Later F9 presses use
+  microphone, computer sound, camera, and keystrokes off. Later F9 presses use
   the current Record settings, or the saved setup when Record has not been opened.
   Record cannot be left during an active take, including while paused.
   When no project is open, Start or F9 creates a new recording project first;
@@ -1038,6 +1081,9 @@ establish a tested editing workflow for the current release.
   beneath the mode choice; there is no second polish toggle or pre-record
   destination picker. Export or Save a copy chooses an optional destination
   after Stop. The Recording details disclosure gives stream and pointer facts.
+- If the camera recording is missing from a Presenter take, Cut saves the
+  screen MP4 and explains why it could not create the Presenter video.
+  Choose **Add to timeline** to use the screen recording without the camera.
 - **Returning to Edit and Stop recovery** keep the active capture in Recording Studio.
   The Edit switch stays unavailable during a countdown, pending Start, a live take,
   finalization, or an unresolved Stop; the visible reason tells you whether
@@ -1089,6 +1135,11 @@ establish a tested editing workflow for the current release.
   Cut engine stopped") and offers **Restart the engine** or **Quit ShellX
   Cut**. After a restart the window reloads and says which work was
   interrupted; the project that was open is not reopened, so open it again.
+- **If the active editor stops drawing** for about 30 seconds, a desktop
+  dialog offers **Keep waiting** or **Restart ShellX Cut**. Restarting may
+  lose unsaved changes. Cut uses the same recording and export checks as
+  quitting. The check runs on a test pixel, so a black video frame alone
+  won’t trigger it.
 - **One window per user.** Opening ShellX Cut again brings the running window
   forward instead of starting a second one, and the first window is sized to
   fit the screen it opens on.
@@ -1171,6 +1222,11 @@ establish a tested editing workflow for the current release.
   its layout can be edited in the Camera section after recording. The Record
   page switch can bake the bubble in instead. Earlier 0.6.116–0.6.118 recordings
   stay unchanged on open and can be made editable on demand.
+- Choose Camera before Start to set the initial scene. Record locks the
+  camera switch while recording. A supported pause can stage camera settings
+  for Resume. Only direct API and MCP clients can switch a running take
+  between named Screen and Presenter PiP presets (`screen_record.scene_activate`).
+  Presenter PiP requires a camera already admitted to the recording.
 - Camera settings show four explicit corners, Circle or Rounded rectangle,
   size, and a separate **Reset camera layout** action. A chosen transform
   survives internal scene changes until Reset. The on-video timer offers Off,
@@ -1198,25 +1254,30 @@ establish a tested editing workflow for the current release.
   display before capture and never substitutes an ordinal, label, primary state,
   or geometry. The visible source control keeps **Display** and **Window** as
   separate first-level choices and never mixes their targets. The familiar
-  ordinal path remains only when no ID is available. Region remains hidden from
-  the public UI while its private GPU-cropped native path awaits compiled and
-  installed qualification; no coordinate form is exposed. Linux
-  keeps source selection in its system portal.
-- Doctor reports system audio as a separate optional card. A compiled backend
+  ordinal path remains only when no ID is available. To capture part of a display, choose
+  **Region** where available. On Linux, select the source through the system
+  portal. Agents should read `screen_record.doctor` and check
+  `region_selection.supported` before requesting an area.
+- Doctor reports computer sound as a separate optional card. A compiled backend
   remains `unknown` until an actual recording proves packets; Doctor never opens
   a loopback/tap stream or triggers macOS Audio Capture consent, and this
   passive card does not block ordinary screen recording.
-- Record includes an explicit **Test system audio** action. It opens only the
+- Record includes an explicit **Test computer sound** action. It opens only the
   native loopback/process-tap path for 0.5–5 seconds, may show macOS Audio
   Capture consent, and reports green only after a real packet arrives with a
   detected signal; silent packets remain a routing warning. Play a short sound
   during the test. Temporary Linux/Windows WAV data is held in an
   exclusive private directory and removed before return; macOS samples stay in
   memory. The action never starts screen capture or creates a project.
+- The computer sound meter flags silence or very quiet input while it receives
+  audio. Stop checks the saved computer sound and warns if the parts checked
+  were silent or very quiet. The recording stays saved. If you expected sound,
+  play something and run **Test computer sound** before the next take. Silence
+  alone does not establish that access was denied.
 - Stop/auto-edit preserves the finalized capture frame rate in its plan. MP4
   recorder export normalizes sparse or variable-rate source timestamps to that
   planned rate, so a high nominal codec rate cannot lengthen the finished clip;
-  it validates capture-local microphone/system artifacts and mixes system audio
+  it validates capture-local microphone/system artifacts and mixes computer sound
   at its measured first-packet offset through the normal plan render.
 - On Linux, Doctor keeps a prompt-deferred XDG ScreenCast portal `unknown` and
   non-green; its separate `start_allowed` field permits only that exact state to
@@ -1227,7 +1288,7 @@ establish a tested editing workflow for the current release.
   polished plan. Cut still reads legacy `studio-events.json` captures.
 - Recording output is converted into normal Cut media and timeline edits with
   recoverable cached artifacts.
-- Raw stream discovery reports screen, camera, mic, system audio, and Studio
+- Raw stream discovery reports screen, camera, mic, computer sound, and Studio
   metadata. A finalized camera take carries an integrity-checked `CameraArtifact`
   and shared-clock range. New polished recordings normally use a visible Camera
   track; turning off Edit the camera later (own track) bakes the bubble in instead.
@@ -1258,15 +1319,16 @@ establish a tested editing workflow for the current release.
   WAV files with bounded memory; Cut publishes each raw stream only after its
   header finalizes, and ends the shared capture before classic WAV capacity can
   corrupt or desynchronize a long recording.
-- Windows system audio uses native endpoint-independent process loopback on
+- On Windows, computer sound uses native endpoint-independent process loopback on
   Windows 10 build 20348 or newer, so Cut does not open the physical render
   driver. If security software denies the audio worker, screen and microphone
   capture continue and the missing system-audio stream is reported explicitly.
-- Linux system audio uses the native PipeWire default-sink monitor. Its first
+- On Linux, computer sound uses the native PipeWire default-sink monitor. Its first
   nonempty packet is measured on the recording clock before WAV I/O; a finalized
   no-packet WAV is explicitly null-timed and not inserted automatically, while a
   PipeWire connection, format, or capture failure removes the partial WAV.
-- macOS 14.2 or newer captures system audio through a Core Audio process tap
+- The packaged Mac app requires Apple silicon and macOS 15 or later.
+  It captures computer sound through a Core Audio process tap
   alongside ScreenCaptureKit video. The installed signed app requests Screen
   Recording and Audio Capture permission separately on first use; restart Cut
   after granting a prompt if macOS asks. A successful capture exposes
@@ -1330,18 +1392,22 @@ establish a tested editing workflow for the current release.
   Riedl's notarized FFmpeg 9.1, pinned by size and SHA-256 and accepted only
   when its Apple Developer ID signature verifies; it cannot stabilize video,
   which the card says. Homebrew's complete build stays offered as the other way
-  (and the only way on Intel Macs): numbered steps with Copy buttons, Check
+  with numbered steps, Copy buttons, Check
   again (no restart needed), and Choose ffmpeg for a build that has ffprobe
   beside it.
-- On Linux, removing the DEB or RPM package keeps your projects, settings and downloaded tools; after quitting Cut, you can optionally erase settings and downloaded tools at `~/.shellx-cut`, `~/.config/lv.shellx.cut`, `~/.local/share/lv.shellx.cut` and `~/.local/share/shellx-cut` (use your custom `XDG_CONFIG_HOME` and `XDG_DATA_HOME` locations if set). Delete project folders (normally `~/ShellX Cut Projects`) only if you also want to erase those projects.
-- On macOS, moving ShellX Cut.app to the Trash keeps your projects, settings and downloaded tools; after quitting Cut, you can optionally erase settings and downloaded tools at `~/.shellx-cut`, `~/Library/Application Support/lv.shellx.cut` and `~/Library/Application Support/ShellX Cut`. Delete project folders (normally `~/ShellX Cut Projects`) only if you also want to erase those projects.
+- On Linux, removing the DEB or RPM package leaves your projects, settings
+  and downloaded tools in place. The same applies on macOS when you move
+  ShellX Cut.app to the Trash. Keep your project folders and `~/.shellx-cut`.
+  Its `library` folder can hold both the catalog and the only remaining copy
+  of media you added. Back up the Library and your projects before cleaning
+  up app data.
 - On Windows, uninstalling always removes what ShellX Cut downloaded or made
   (FFmpeg, the captions Python with its environment and models, the
   background-removal files, its work folder, `engine.addr`, `tools-doctor.json`)
   from its install and data folders, without following links. Ticking "Delete
   the application data" also removes its settings, the recent-projects list,
-  the microphone choice, the export folder you chose and the notes about
-  interrupted work. Projects, the
+  the microphone choice, the saved export location and notes about interrupted
+  work. The chosen folder and finished exports stay in place. Projects, the
   Library, recordings, any uv or Python you installed yourself, and Microsoft's
   Visual C++ runtime always stay. An update keeps the downloaded tools.
 - Stabilize, caption burn-in and color-managed export are refused up front,

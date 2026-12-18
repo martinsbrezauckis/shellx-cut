@@ -115,10 +115,4 @@ export function phraseWindowStarts(
   return [...new Set(starts)].sort((left, right) => left - right)
 }
 
-export function formatTranscriptTime(ms: number): string {
-  const total = Math.max(0, Math.round(ms))
-  const minutes = Math.floor(total / 60_000)
-  const seconds = Math.floor((total % 60_000) / 1_000)
-  const milliseconds = total % 1_000
-  return `${minutes}:${String(seconds).padStart(2, '0')}.${String(milliseconds).padStart(3, '0')}`
-}
+export { formatTemporalTime as formatTranscriptTime } from '../../lib/formatTemporalTime'

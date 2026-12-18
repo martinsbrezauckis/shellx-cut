@@ -49,6 +49,7 @@ cc = "1"
 pkg-config = "0.3"
 
 [dev-dependencies]
+cut-core = { path = "../../core" }
 rdevin = { path = "../rdevin" }
 tempfile.workspace = true
 record-engine.workspace = true

@@ -790,7 +790,7 @@ async fn legacy_1001_and_15000_char_titles_with_missing_mov_remake_and_export() 
     );
 }
 
-/// Round 3 (A): the per-word kinetic route must refuse a huge transcript receipt
+/// The per-word kinetic route must refuse a huge transcript receipt
 /// before cloning its words. The transcript has 200,000 words that all map to the
 /// timeline; only 10,000 placements may ever be cloned.
 #[tokio::test]
@@ -859,7 +859,7 @@ async fn captions_kinetic_per_word_refuses_huge_transcript_before_cloning() {
     );
 }
 
-/// Round 3/4 (B): a saved title whose missing movie would exceed the fixed
+/// A saved title whose missing movie would exceed the fixed
 /// shaping budget (1920x1080, 120 fps, 600 s, 10,000 chars = 720M scalar-frames)
 /// is refused with the fixed message by the remake; the project still opens and
 /// keeps the title.
@@ -1005,7 +1005,7 @@ async fn saved_title_over_the_draw_budget_keeps_the_project_and_shows_the_fixed_
     assert!(!mov.exists());
 }
 
-/// Round 4 (B): a realistic 20-minute 1080p/30 per-word kinetic caption of
+/// A realistic 20-minute 1080p/30 per-word kinetic caption of
 /// 3,000 words harvests and prepares without hitting the layer or shaping caps.
 #[tokio::test]
 async fn captions_kinetic_per_word_20_min_3000_words_harvests_and_prepares() {

@@ -422,10 +422,10 @@ impl PauseGate {
         })
     }
 
-    /// Durable Resume ordering (0.6.203 FX-01): the journal append runs
+    /// Durable Resume ordering: the journal append runs
     /// BEFORE admission opens, and admission opens only if the take is still
     /// this same pending Resume afterwards. The append runs outside the gate
-    /// lock so a stalled drive cannot hold up Stop (CUT-203-FZ-06): while it
+    /// lock so a stalled drive cannot hold up Stop: while it
     /// runs, every other activation report and the timeout are refused, and
     /// only terminal Stop can act. A Stop that wins keeps the gate closed for
     /// good: no picture, input, camera or sound is admitted, and the late

@@ -278,8 +278,9 @@ Port resolution order:
 
 ## See Also
 
-- [Plugin Setup Guide](../tauri-service/docs/plugin-setup.md) — Full setup instructions including this plugin
-- [Platform Support](../tauri-service/docs/platform-support.md) — Per-platform details
+The sibling tauri-service setup and platform guides belong to the full
+WebdriverIO workspace and are outside this vendored plugin.
+
 - [Upstream repository](https://github.com/Choochmeque/tauri-plugin-webdriver) — Original project
 
 ## License

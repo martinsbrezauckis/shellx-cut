@@ -1,6 +1,6 @@
 // app/shellColumns.ts — the widths of the three editor columns (left panel, center preview, right rail) as one pure function.
 //
-// Why it exists (release 0.6.200, round 2, Windows 1366 x 768): the Properties rail is drawn over the editor (position: absolute,
+// At 1366 x 768 on Windows, the Properties rail is drawn over the editor (position: absolute,
 // shell.css .app__rail--overlay) in every window narrower than 1600 px, and only a window of 1600 px or more kept the preview
 // out from under it. At 1366 px the preview kept its full width, so the right part of the picture, of the caption and of the
 // empty state lay under the rail. The center is now always exactly the room that is left.

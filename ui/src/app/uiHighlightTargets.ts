@@ -67,17 +67,21 @@ function labelText(node: Node): string {
   return Array.from(node.childNodes, labelText).join('')
 }
 
-function labelOf(element: HTMLElement): string {
+/** Read the same safe name for the callout and ui.state. A panel's contents are not its name. */
+export function highlightTargetName(element: HTMLElement | null): string | undefined {
+  if (!element) return undefined
   const referenced = element.getAttribute('aria-labelledby')?.trim().split(/\s+/)
     .map((id) => element.ownerDocument.getElementById(id))
     .filter((node): node is HTMLElement => node instanceof HTMLElement)
     .map(labelText).filter(Boolean).join(' ')
   const named = element.getAttribute('aria-label')
   const field = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement
-  const label = referenced || named || (field ? Array.from(element.labels || [], labelText).join(' ') : null)
-    || (field || element.isContentEditable || element.hasAttribute('contenteditable') ? null : labelText(element))
-  const safe = safeSystemText(label, 80)
-  return safe || element.getAttribute('role') || element.tagName.toLowerCase()
+  let label = referenced || named
+  if (!label && field) label = Array.from(element.labels || [], labelText).join(' ')
+  if (!label && !field && !element.isContentEditable && !element.hasAttribute('contenteditable') && element.matches(CONTROL_SELECTOR)) {
+    label = labelText(element)
+  }
+  return safeSystemText(label, 80) || undefined
 }
 
 function inWindow(element: HTMLElement): boolean {
@@ -105,7 +109,7 @@ export function readUiHighlightTargets(doc: Document = document): UiHighlightTar
     if (full || items.length >= MAX_UI_HIGHLIGHT_TARGETS) continue
     const item = {
       selector: selectorFor(element, doc),
-      label: labelOf(element),
+      label: highlightTargetName(element) || element.getAttribute('role') || element.tagName.toLowerCase(),
       disabled: element.matches(':disabled,[aria-disabled="true"]'),
       in_view: inWindow(element),
     }

@@ -61,12 +61,8 @@ pub(crate) fn capability_handler(args: Value) -> Result<VerbResult, CutError> {
 fn region_selection_mode() -> &'static str {
     #[cfg(target_os = "linux")]
     return "portal_frame";
-    #[cfg(target_os = "macos")]
-    if super::macos_region_bridge::picker_configured() {
-        return "native_picker";
-    }
-    #[cfg(windows)]
-    if super::windows_region_bridge::picker_configured() {
+    #[cfg(any(target_os = "macos", windows))]
+    if super::foreground_region_bridge::picker_configured() {
         return "native_picker";
     }
     #[cfg(not(target_os = "linux"))]

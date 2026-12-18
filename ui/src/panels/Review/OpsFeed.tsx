@@ -10,15 +10,16 @@
 // to selectively undo it while keeping later ops. It is visually distinct from
 // the plain tip undo (x) and gated behind an inline confirm step (history
 // surgery = one extra click, never silent). Ops the engine re-based OVER get a
-// transient "kept" indicator (KEPT badge + green edge), driven by `keptOps`.
+// transient "kept" indicator (success badge), driven by `keptOps`.
 // Callers: Review/index.tsx. Deps: ./shared, lib/client types.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { OpRecord } from '../../lib/client'
 import { Icon } from '../../icons'
 import { announceReason } from '../../lib/availability/controlRegistry'
 import { availabilitySentence, useControl } from '../../lib/availability'
 import { Badge, Button, IconButton } from '../../ds/controls'
+import { Disclosure, List, Row } from '../../ds/containers'
 import { EmptyState } from '../../ds/feedback'
 import { keepLaterUndoShown, plainUndoNotLatest, plainUndoShown, rowFacts, type RowFacts } from './reviewConditions'
 import { viaLabel } from './reviewText'
@@ -79,25 +80,32 @@ export default function OpsFeed({
     if (pinnedRef.current && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight
   }, [lastOpId])
 
-  // Keyboard cursor stays visible while skimming.
+  // Keep the rows mounted so a hidden cursor or dependency can identify its
+  // group. Scroll after Disclosure has revealed it, without moving focus.
+  const [opened, setOpened] = useState(new Set<string>())
+  const pending = useRef<{ row: Element; options: ScrollIntoViewOptions } | null>(null)
+  function reveal(row: Element | null | undefined, options: ScrollIntoViewOptions) {
+    if (!row) return
+    const id = row.closest<HTMLElement>('[data-cut-op-group]')?.dataset.cutOpGroup
+    if (id && row.closest('[hidden]')) {
+      pending.current = { row, options }
+      setOpened(previous => new Set(previous).add(id))
+    } else row.scrollIntoView(options)
+  }
+  useLayoutEffect(() => {
+    const target = pending.current
+    pending.current = null
+    target?.row.scrollIntoView(target.options)
+  }, [opened])
+
   useEffect(() => {
-    if (cursor < 0) return
-    const row = listRef.current?.querySelector(`[data-cut-op-row="${cursor}"]`)
-    const group = row?.closest('details')
-    if (group instanceof HTMLDetailsElement) group.open = true
-    row?.scrollIntoView({ block: 'nearest' })
+    if (cursor >= 0) reveal(listRef.current?.querySelector(`[data-cut-op-row="${cursor}"]`), { block: 'nearest' })
   }, [cursor])
 
-  // When a selective undo is refused, the named dependents are highlighted;
-  // scroll the first one into view so the user sees which later edit is in the
-  // way. Pinned-to-bottom is paused for it.
+  // A refused selective undo names the later edits that block it.
   useEffect(() => {
-    if (highlightedDeps.size === 0) return
-    const first = [...highlightedDeps][0]
-    const el = listRef.current?.querySelector(`[data-cut-op="${CSS.escape(first)}"]`)
-    const group = el?.closest('details')
-    if (group instanceof HTMLDetailsElement) group.open = true
-    el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    const [first] = highlightedDeps
+    if (first) reveal(listRef.current?.querySelector(`[data-cut-op="${CSS.escape(first)}"]`), { block: 'center', behavior: 'smooth' })
   }, [highlightedDeps])
 
   const onScroll = () => {
@@ -131,24 +139,38 @@ export default function OpsFeed({
 
   return (
     <div className="rr-ops" ref={listRef} onScroll={onScroll} data-cut-ops-feed="">
-      {groups.map((group) => {
-        if (!group.groupId || group.entries.length < 2) return renderRow(group.entries[0])
-        const first = group.entries[0].op
-        const last = group.entries[group.entries.length - 1].op
-        return (
-          <details className="rr-op-group" key={group.key} data-cut-op-group={first.op_id}>
-            <summary data-cut-action="op-group-toggle" data-cut-op-group-toggle={first.op_id}>
-              <Badge className={`rr-badge rr-badge--${first.actor?.kind ?? 'system'}`} status={first.actor?.kind === 'agent' ? 'info' : 'neutral'} size="sm">
-                {(first.actor?.kind ?? 'system').toUpperCase()}
-              </Badge>
-              <span className="rr-op-group__heading">{operationGroupHeading(group)}</span>
-              <span className="rr-op-group__count">{group.entries.length} edits</span>
-              <span className="rr-op-group__age">{timeAgo(last.ts)}</span>
-            </summary>
-            <div className="rr-op-group__rows">{group.entries.map(renderRow)}</div>
-          </details>
-        )
-      })}
+      <List label="Edit history">
+        {groups.map((group) => {
+          if (!group.groupId || group.entries.length < 2) return renderRow(group.entries[0])
+          const first = group.entries[0].op
+          const last = group.entries[group.entries.length - 1].op
+          return (
+            <li key={group.key}>
+              <Disclosure
+                data-cut-action="op-group-toggle" data-cut-op-group-toggle={first.op_id}
+                containerProps={{ 'data-cut-op-group': first.op_id }}
+                wrapTitle keepMounted open={opened.has(first.op_id)}
+                onOpenChange={open => setOpened(previous => {
+                  const next = new Set(previous)
+                  if (open) next.add(first.op_id)
+                  else next.delete(first.op_id)
+                  return next
+                })}
+                title={<span className="rr-op__line">
+                  <Badge status={first.actor?.kind === 'agent' ? 'info' : 'neutral'}>{(first.actor?.kind ?? 'system').toUpperCase()}</Badge>
+                  {operationGroupHeading(group)}
+                </span>}
+                summary={<span className="rr-op__line">
+                  <Badge className="rr-op-group__count" status="count">{group.entries.length} edits</Badge>
+                  {timeAgo(last.ts)}
+                </span>}
+              >
+                <List label={operationGroupHeading(group)}>{group.entries.map(renderRow)}</List>
+              </Disclosure>
+            </li>
+          )
+        })}
+      </List>
     </div>
   )
 }
@@ -200,14 +222,19 @@ function OpRow({
     .join(' ')
 
   return (
-    <div
+    <Row
+      rowKey={op.op_id}
+      selected={focused}
       className={cls}
       data-cut-op={op.op_id}
       data-cut-op-row={idx}
       data-cut-dependent={isDependent ? '' : undefined}
       data-cut-kept={isKept ? '' : undefined}
       tabIndex={0}
-      onClick={() => onCursor(idx)}
+      onActivate={event => {
+        // Enter seeks the skim cursor in the rail, which can differ from DOM focus.
+        if (event.type === 'click' || ('key' in event && event.key === ' ')) onCursor(idx)
+      }}
       onFocus={() => onCursor(idx)}
       onDoubleClick={() => {
         const ms = opSeekMs(op)
@@ -216,29 +243,22 @@ function OpRow({
       }}
       onMouseEnter={() => highlightOpTargets(op.op_id, true)}
       onMouseLeave={() => highlightOpTargets(op.op_id, false)}
-    >
-      <div className="rr-op__l1">
-        <Badge className={`rr-badge rr-badge--${actorKind}`} status={actorKind === 'agent' ? 'info' : 'neutral'} size="sm">{actorKind.toUpperCase()}</Badge>
+      primary={<span className="rr-op__line">
+        <Badge status={actorKind === 'agent' ? 'info' : 'neutral'}>{actorKind.toUpperCase()}</Badge>
         <span className="rr-op__via" data-cut-op-via={op.actor?.via ?? ''}>{viaLabel(op.actor?.via)}</span>
         <span className="rr-op__verb" data-cut-op-verb={op.verb}>{operationLabel(op)}</span>
-        {/* F8: an undone edit says so in words */}
-        {rejected && <span className="rr-op__undone-badge" data-cut-undone-badge={op.op_id}>Undone</span>}
-        {/* transient KEPT badge — this op was re-based OVER and kept intact */}
-        {isKept && <span className="rr-op__kept-badge" data-cut-kept-badge={op.op_id}>kept</span>}
-        {/* dependent marker — this later edit blocked the requested selective undo */}
-        {isDependent && <span className="rr-op__dep-badge" data-cut-dep-badge={op.op_id}>blocked by later edits</span>}
         <span className="rr-op__age">{timeAgo(op.ts)}</span>
-      </div>
+        {rejected && <Badge status="error" data-cut-undone-badge={op.op_id} icon={<Icon name="close" size={14} />}>Undone</Badge>}
+        {isKept && <Badge status="success" data-cut-kept-badge={op.op_id}>kept</Badge>}
+        {isDependent && <Badge status="error" data-cut-dep-badge={op.op_id}>blocked by later edits</Badge>}
+      </span>}
+    >
       {(operationNote(op) || !operationNoteIsOptional(op)) && (
         <div className={`rr-op__rationale ${operationNote(op) ? '' : 'rr-op__rationale--none'}`}>
           {operationNote(op) ?? 'No note'}
         </div>
       )}
       {effects && <div className="rr-op__effects">{effects}</div>}
-      {/* Engine-backed restore mark + inline recovery actions. */}
-      <div className="rr-op__edge">
-        {rejected && <span className="rr-op__cross"><Icon name="close" size={14} tone="danger" label="undone" /></span>}
-      </div>
       {plainUndoShown(facts) && (
         <div className="rr-op__actions">
           {confirming ? (
@@ -310,6 +330,6 @@ function OpRow({
           )}
         </div>
       )}
-    </div>
+    </Row>
   )
 }

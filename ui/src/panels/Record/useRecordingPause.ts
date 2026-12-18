@@ -120,21 +120,23 @@ export function useRecordingPause(initialEnabled = false, activeCaptureId: strin
     setCapability(NO_RECORDING_PAUSE_CAPABILITY)
   }, [])
 
+  // The Record setup probe depends on this setter. Changing its identity when
+  // a take starts would reset the project setup and discard live timer control.
+  const hasTake = useRef(false)
+  useLayoutEffect(() => {
+    hasTake.current = Boolean(activeCaptureId || activeEnabled)
+  }, [activeCaptureId, activeEnabled])
   const setDoctorCapability = useCallback((value: unknown) => {
     const next = recordingPauseCapability(value)
     setCapability(next)
-    if (!next.supported) {
-      if (!activeCaptureId && !activeEnabled) {
-        controlLifetimeRef.current.clearCapture()
-        setCaptureId(null)
-      }
-      setEnabled(false)
-      if (!activeCaptureId && !activeEnabled) {
-        setState('idle')
-        setMessage(next.detail)
-      }
-    }
-  }, [activeCaptureId, activeEnabled])
+    if (next.supported) return
+    setEnabled(false)
+    if (hasTake.current) return
+    controlLifetimeRef.current.clearCapture()
+    setCaptureId(null)
+    setState('idle')
+    setMessage(next.detail)
+  }, [])
 
   const setPauseEnabled = useCallback((next: boolean) => {
     if (!next) {

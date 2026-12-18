@@ -125,7 +125,10 @@
   inset: 50% auto auto 50%;
   transform: translate(-50%, -50%);
   pointer-events: none;
-  white-space: nowrap;
+  width: max-content;
+  max-width: 100%;
+  text-align: center;
+  text-wrap: balance;
 }
 /* Decode-cap note: some overlay layers hidden past MAX_OVERLAYS. Top-LEFT so it
    never collides with the SOURCE / COMPOSED chips at top-right. */
@@ -260,7 +263,7 @@
   display: flex; flex-direction: column;
   background: var(--bg-deep);
 }
-.pv-exact-video { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: var(--media-well); }
+.pv-exact-player { flex: 1; }
 /* Own compositor layer (Chromium), gated off WebKit (see .pv-transport / main.tsx). */
 :root:not(.engine-webkit) .pv-exact-video { transform: translateZ(0); will-change: transform; }
 .pv-exact-bar {
@@ -345,42 +348,18 @@
   .pv-meter { margin-left: 0; }
 }
 
-/* At the compact center floor, keep the transport groups intact and let the
-   last group move to a second line instead of squeezing controls under the Inspector. */
-@container preview-panel (max-width: 420px) {
-  .pv-transport { height: auto; min-height: 40px; flex-wrap: wrap; padding: var(--space-1); }
+/* Allow wrapping through the More breakpoint. Opening the Inspector can narrow
+   the bar before ResizeObserver moves Frame, Render selection and Guides into More. */
+@container preview-panel (max-width: 520px) {
+  .pv-transport { height: auto; min-height: 40px; flex-wrap: wrap; padding-block: var(--space-0_5); }
   .pv-chips { flex: 0 0 auto; flex-wrap: wrap; max-width: 100%; }
 }
 
-/* On-canvas transform handles (TransformHandles) — the bounding box + corner grips
-   for an overlay clip's edit.transform. Drawn in the editor-blue drag accent; the
-   box body drags to MOVE, the corner grips SCALE (uniform). pointer-events:auto so
-   they grab pointer input over the overlay; touch-action:none so a drag never
-   scrolls/zooms the page. Position/size come from the normalized transform as
-   % of the stage (the stage IS the normalized space). */
+/* Keep the selected overlay hit targets above passive media and guides. */
 .pv-xform {
-  position: absolute;
-  box-sizing: border-box;
-  border: 1.5px solid var(--cut);
-  box-shadow: 0 0 0 1px var(--scrim), inset 0 0 0 1px var(--hairline-2);
-  cursor: move;
   pointer-events: auto;
-  touch-action: none;
   z-index: calc(var(--z-playhead) + 1);
 }
-.pv-xform-handle {
-  position: absolute;
-  width: 12px;
-  height: 12px;
-  margin: calc(var(--space-1_5) * -1); /* centre the 12px grip on whichever corner it pins */
-  background: var(--cut);
-  border: 1.5px solid var(--on-fill);
-  border-radius: var(--radius-xs);
-  box-shadow: 0 1px 3px var(--guide-shadow);
-  pointer-events: auto;
-  touch-action: none;
-}
-.pv-xform-handle:hover { background: var(--cut-ink); }
 
 /* Master output meter: the shared Meter (ds/feedback), here only its place in the transport row. */
 .pv-meter {
@@ -476,16 +455,20 @@
   position: absolute; inset: 0; z-index: var(--z-marker);
   pointer-events: none;
 }
+/* The overlay decoder can finish before the base on a paused seek. */
+.pv-stage[data-cut-base-pending] .pv-overlay { visibility: hidden; }
+/* Keep a decoded poster opaque over the live layers as the base seeks. */
+.pv-stage > img.pv-stale.pv-end-cover {
+  position: absolute; inset: 0; z-index: var(--z-marker);
+  background: var(--media-well); opacity: 1;
+  filter: brightness(.6);
+}
 .pv-composed-frame[data-cut-frame-visible] { background: var(--media-well); }
 .pv-composed-frame > img {
   position: absolute; inset: 0;
   width: 100%; height: 100%; object-fit: contain; display: block;
 }
-.pv-composed-frame-error {
-  top: auto; right: auto; left: 50%; bottom: 10px; transform: translateX(-50%);
-  max-width: calc(100% - 24px);
-  white-space: normal;
-}
+.pv-end-cover ~ .pv-composed-frame[data-cut-frame-visible] { background: transparent; }
 /* Notice on the playing picture when it leaves elements out. */
 .pv-live-notice {
   max-width: calc(100% - 24px);

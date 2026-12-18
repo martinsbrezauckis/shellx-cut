@@ -14,7 +14,7 @@ pub(super) fn log_generation_detail(provider: &str, detail: &str) {
 }
 
 /// Resolve a generation provider before any ordinary discovery can hide a bad
-/// Runner context behind an "absent CLI" result.
+/// provider context behind an "absent CLI" result.
 pub(super) fn generation_provider(
     provider: &str,
     executable: &str,

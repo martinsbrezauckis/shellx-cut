@@ -1,4 +1,4 @@
-//! Every video segment carries exactly its timeline slot's frames (row 194).
+//! Every video segment carries exactly its timeline slot's frames.
 //!
 //! A segment chain trims SOURCE frames (`trim` keeps every source frame that
 //! starts before the out point) and then renumbers them (same rate) or

@@ -5,7 +5,7 @@
 // (`jobs.interrupted`) uses the same row with its full text.
 
 import { Icon } from '../icons'
-import { Button, IconButton } from '../ds/controls/index'
+import { Badge, Button, IconButton } from '../ds/controls/index'
 import type { FailedJobNotices } from '../lib/failedJobNotices'
 import { interruptedKey } from '../lib/interruptedJobNotices'
 import { usePublishedUiNotices, type UiNotice } from '../lib/uiNotices'
@@ -46,8 +46,7 @@ export function FailedJobRows({ failed: all, maxRows = 3, onDismiss, onOpenDetai
           data-cut-job-failed-kind={job.kind}
           tip={`${job.title}. ${job.text}`}
         >
-          <span className="sb-job-dot sb-job-dot--failed" />
-          <span className="sb-job-failed-title" data-cut-job-failed-title>{job.title}</span>
+          <Badge status="error" data-cut-job-failed-title>{job.title}</Badge>
           <span className="sb-job-failed-text" data-cut-job-failed-text>{job.text}</span>
           {/* An interrupted job's row holds its whole text; Health lists project jobs only. */}
           {interruptedKey(job.job_id) === null ? <Button

@@ -16,10 +16,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// One provider command resolved for this child process.  With no Runner
+/// One provider command resolved for this child process.  With no prepared
 /// provider context it retains Cut's ordinary resolver behavior.  With an
 /// admitted context it contains only the exact executable, optional entrypoint,
-/// and effective child environment selected by the Runner.
+/// and effective child environment from that context.
 #[derive(Debug, Clone)]
 pub(crate) struct ProviderChildCommand {
     executable: PathBuf,
@@ -108,7 +108,7 @@ fn admitted_temporary_directory(directory: &Path) -> Result<&Path, String> {
     Ok(directory)
 }
 
-/// Resolve a logical provider for one child process.  A Runner context is an
+/// Resolve a logical provider for one child process.  A prepared context is an
 /// admission decision: bad or incomplete context is an error, never a reason to
 /// search Cut's inherited PATH or home-directory ladder.
 pub(crate) fn provider_child_command(

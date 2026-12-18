@@ -17,7 +17,7 @@
 // Relay-drivable is NOT claimed — title.add has no ui.* relay; this is one
 // human client of a verb an agent calls directly.
 //
-// Greying (WP15, wp15b): with no project the body is ONE sentence + [Open Projects] (group
+// Greying: with no project the body is ONE sentence + [Open Projects] (group
 // `title-project`); Add title greys with the first reason that holds (no text, then Out not after In).
 // Each placement mode draws only its own fields. "Place anywhere" docks the drawer (no scrim) so the
 // title ghost on the Preview can be dragged.

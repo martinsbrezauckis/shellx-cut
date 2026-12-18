@@ -23,7 +23,7 @@ fn fixture() -> (TempDir, PathBuf, RuntimeContext) {
     }
     let root = fs::canonicalize(root).unwrap();
     let context = RuntimeContext {
-        schema: CONTEXT_CONTRACT.into(),
+        schema: "release-runner.native-runtime-context/v1".into(),
         root: root.clone(),
         manifest_sha256: "a".repeat(64),
         receipt_sha256: "b".repeat(64),
@@ -71,7 +71,7 @@ fn bundle_fixture() -> (TempDir, PathBuf, PinnedExecutableBundleContext) {
     let ffprobe = root.join("bin").join("ffprobe");
     let total_bytes = fs::metadata(&ffmpeg).unwrap().len() + fs::metadata(&ffprobe).unwrap().len();
     let context = PinnedExecutableBundleContext {
-        schema: PINNED_EXECUTABLE_BUNDLE_CONTEXT_CONTRACT.into(),
+        schema: "release-runner.pinned-executable-bundle-context/v1".into(),
         root: root.clone(),
         manifest_sha256: "a".repeat(64),
         receipt_sha256: "b".repeat(64),
@@ -103,8 +103,9 @@ fn bundle_fixture() -> (TempDir, PathBuf, PinnedExecutableBundleContext) {
 
 #[test]
 fn accepts_context_and_streams_selected_pins() {
-    let (_temp, path, _) = fixture();
+    let (_temp, path, original) = fixture();
     let context = RuntimeContext::from_path(&path).unwrap();
+    assert_eq!(context, original);
     context.verify_interpreter().unwrap();
     context.verify_imports().unwrap();
     context
@@ -113,7 +114,7 @@ fn accepts_context_and_streams_selected_pins() {
 }
 
 #[test]
-fn accepts_runner_admitted_windows_cuda_size_but_rejects_larger_contexts() {
+fn accepts_prepared_windows_cuda_size_but_rejects_larger_contexts() {
     let (_temp, path, mut context) = fixture();
     context.total_bytes = 9_383_536_384;
     fs::write(&path, serde_json::to_vec(&context).unwrap()).unwrap();
@@ -166,7 +167,7 @@ fn accepts_pinned_executable_bundle_and_rehashes_selected_pair() {
 
 #[cfg(unix)]
 #[test]
-fn accepts_only_declared_or_runner_sealed_executable_modes() {
+fn accepts_only_declared_or_sealed_executable_modes() {
     use std::os::unix::fs::PermissionsExt;
 
     let (_temp, path, fixture) = bundle_fixture();
@@ -207,7 +208,7 @@ fn accepts_a_sorted_typed_runtime_context_set() {
     let set_temp = TempDir::new().unwrap();
     let set_path = set_temp.path().join("native-runtime-context.json");
     let set = serde_json::json!({
-        "schema": SET_CONTEXT_CONTRACT,
+        "schema": "release-runner.native-runtime-context-set/v1",
         "runtimes": [
             {"id":"media-tools", "context": serde_json::to_value(&bundle).unwrap()},
             {"id":"python", "context": serde_json::to_value(&python).unwrap()}

@@ -474,7 +474,7 @@ mod fix_action_tests {
 /// The mapping IS the autopilot's repair policy, kept here (next to the receipt
 /// types) so the contract is one place:
 ///   - `lufs`              → render.final{normalize_loudness:<target>}   (auto)
-///   - `silence_at_edges`  → edit.trim_edges                            (auto)
+///   - `silence_at_edges`  → edit.trim_edges (Autopilot checks the live timeline)
 ///   - `uniform_border`    → render.final{fit:"cover"}                  (auto)
 ///   - `cut_on_word`       → edit.trim (snap boundary to nearest word edge) (auto)
 ///   - `caption_presence`  → captions.reflow (overlap/orphan) OR
@@ -519,8 +519,8 @@ pub fn fix_action(check: &CheckResult) -> Option<FixAction> {
                 "head_silence_ms": e.get("head_silence_ms"),
                 "tail_silence_ms": e.get("tail_silence_ms"),
             }),
-            rationale: "silence at an edge — trim leading/trailing dead air".into(),
-            auto_fixable: true,
+            rationale: "Review the silent edges. Automatic trimming needs timed speech and room to trim.".into(),
+            auto_fixable: false,
         },
         check_names::UNIFORM_BORDER => FixAction {
             check: check.name.clone(),

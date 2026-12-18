@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import InspectorSection from '../../components/inspector/InspectorSection'
 import { callVerb, type RecordingZoomListResult, type RecordingTakeRefreshResult } from '../../lib/client'
+import { openSettingsCard } from '../../lib/settingsCardTarget'
+import { videoUpdateStatus } from './recordingZoomModel'
 import { runUserVerb } from '../../lib/userActionFeedback'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { Button } from '../../ds/controls'
@@ -73,7 +75,7 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
           setProgress(response.result.progress)
           if (response.result.state === 'done') {
             const result = response.result.result as Partial<RecordingTakeRefreshResult> | null
-            setRenderResult(result?.earlier_render?.message ?? 'Earlier video kept so Undo brings it back at once.')
+            setRenderResult(videoUpdateStatus(result?.earlier_render, data?.missing_video))
             setJob(null)
             setUpdating(false)
             setBusy(false)
@@ -88,6 +90,7 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
     if (busy) return
     setBusy(true)
     setNote('')
+    setRenderResult('')
     try {
       const result = await action()
       if (result && typeof result === 'object' && 'ok' in result && !result.ok) {
@@ -136,7 +139,13 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
   return (
     <InspectorSection title="Zoom" sectionKey="recording-zoom">
       <div className="insp__group">
-        {renderResult && <p role="status" className="insp__hint" data-cut-earlier-render>{renderResult}</p>}
+        {renderResult && (
+          <>
+            <p role="status" className="insp__hint" data-cut-earlier-render>{renderResult}</p>
+            <Button data-cut-action="recording-zoom-review-versions" variant="link" size="sm"
+              onClick={() => openSettingsCard('old-recording-renders')}>Review old versions</Button>
+          </>
+        )}
         {note && (
           <Notice
             tone="warning"

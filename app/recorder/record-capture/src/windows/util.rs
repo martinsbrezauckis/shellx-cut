@@ -1,7 +1,7 @@
 //! Small Windows capture adapters shared with native pilot code.
 
 use crate::{windows_wgc_run::WgcStartObservation, MonitorInfo, WindowInfo};
-use record_core::{error_codes, RecordError, Result};
+use record_core::{error_codes, RecordError, Result, Settings};
 use std::time::Instant;
 
 pub(crate) fn observe_wgc_start(start: Instant) -> Result<WgcStartObservation> {
@@ -40,6 +40,15 @@ pub(crate) fn even_capture_dimension(value: i32) -> Option<u32> {
 
 pub(super) fn capture_fps(value: f64) -> u32 {
     record_core::backend_fps_v1(value)
+}
+
+pub(super) fn capture_settings(width: u32, height: u32, fps: u32) -> Settings {
+    Settings {
+        width,
+        height,
+        fps: fps as f32,
+        audio_rate: 48_000,
+    }
 }
 
 #[cfg(test)]

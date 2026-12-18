@@ -5,9 +5,10 @@
 
 #![cfg(unix)]
 
+use anyhow::Context;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -25,28 +26,76 @@ impl Drop for Engine {
     }
 }
 
+// A TCP connection alone can succeed against a different listener. Only
+// send verbs once the engine identifies itself as the child we just started.
+fn ready_addr(discovery: &Path, pid: u32) -> anyhow::Result<String> {
+    let record = fs::read_to_string(discovery)?;
+    let mut lines = record.lines();
+    let addr: SocketAddr = lines.next().unwrap_or_default().parse()?;
+    anyhow::ensure!(
+        addr.ip().is_loopback() && addr.port() != 0,
+        "invalid engine address"
+    );
+    let instance = lines
+        .find_map(|line| line.strip_prefix("instance="))
+        .filter(|id| !id.is_empty())
+        .context("missing engine instance")?;
+
+    let timeout = Duration::from_secs(2);
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    write!(
+        stream,
+        "GET /api/agent HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .context("missing agent response body")?;
+    anyhow::ensure!(headers.starts_with("HTTP/1.1 200 "), "agent request failed");
+    let info: serde_json::Value = serde_json::from_str(body)?;
+    anyhow::ensure!(
+        info["process_id"] == pid && info["instance"] == instance,
+        "engine identity mismatch at {addr}"
+    );
+    Ok(addr.to_string())
+}
+
 fn start(state: &Path, home: &Path, data: &Path) -> Engine {
-    let addr = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    // Drop kills the previous child, so its discovery file can survive a restart.
+    let discovery = state.join("engine.addr");
+    if let Err(error) = fs::remove_file(&discovery) {
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+    }
     let child = Command::new(env!("CARGO_BIN_EXE_cutd"))
-        .args(["serve", "--headless", "--addr", &addr])
+        .args(["serve", "--headless", "--addr", "127.0.0.1:0"])
         .env("SHELLX_CUT_HOME", state)
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("XDG_DATA_HOME", data)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .spawn()
         .expect("start cutd");
-    let engine = Engine { child, addr };
+    let pid = child.id();
+    let mut engine = Engine {
+        child,
+        addr: String::new(),
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
-    while TcpStream::connect(&engine.addr).is_err() {
-        assert!(Instant::now() < deadline, "engine did not listen");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    engine.addr = loop {
+        if let Some(status) = engine.child.try_wait().expect("poll cutd") {
+            panic!("cutd (pid={pid}) exited before readiness: {status}");
+        }
+        match ready_addr(&discovery, pid) {
+            Ok(addr) => break addr,
+            Err(error) if Instant::now() >= deadline => {
+                panic!("cutd (pid={pid}) did not become ready: {error}");
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
     engine
 }
 

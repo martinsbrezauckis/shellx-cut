@@ -21,21 +21,33 @@ function meter(overrides: Partial<ScreenRecordAudioMeter> = {}): ScreenRecordAud
   }
 }
 
-const live = recordingAudioMeterPresentation('Microphone', meter({ clipping: true }))
+const live = recordingAudioMeterPresentation('microphone', meter({ clipping: true }))
 assert.equal(live.live, true, 'only a current native snapshot may become live')
 assert.equal(live.fillPercent, 80, 'RMS maps a -60..0 dBFS range to the compact bar')
 assert.equal(live.clipping, true, 'clipping stays visible only while the reading is current')
 
-const stale = recordingAudioMeterPresentation('Microphone', meter({ stale: true, clipping: true }))
+const quiet = recordingAudioMeterPresentation('system_audio', meter({ peak_dbfs: -90, rms_dbfs: -96 }))
+assert.equal(quiet.selector, 'system audio')
+assert.equal(quiet.label, 'Computer sound')
+assert.equal(live.label, 'Microphone')
+assert.equal(quiet.live, true, 'packet delivery stays live even when samples are quiet')
+assert.match(quiet.detail, /silent or very quiet/i)
+assert.equal(quiet.levelText, '< -60 dBFS')
+assert.equal(quiet.fillPercent, 0)
+assert.doesNotMatch(quiet.detail, /denied|permission/i)
+assert.equal(recordingAudioMeterPresentation('system_audio', meter()).detail, 'Receiving sound.')
+assert.match(recordingAudioMeterPresentation('system_audio', meter({ peak_dbfs: -90, stale: true })).detail, /not updated/)
+
+const stale = recordingAudioMeterPresentation('microphone', meter({ stale: true, clipping: true }))
 assert.equal(stale.state, 'stale', 'a contradictory live/stale payload fails closed')
 assert.equal(stale.fillPercent, 0, 'retained decay may not fill a live meter')
 assert.equal(stale.clipping, false, 'a stale packet cannot continue to claim clipping')
 
-const lost = recordingAudioMeterPresentation('System audio', meter({ state: 'device_lost', stale: true }))
+const lost = recordingAudioMeterPresentation('system_audio', meter({ state: 'device_lost', stale: true }))
 assert.equal(lost.live, false)
 assert.match(lost.detail, /stopped sending sound/i)
 
-const unavailable = recordingAudioMeterPresentation('System audio', meter({
+const unavailable = recordingAudioMeterPresentation('system_audio', meter({
   state: 'unavailable', stale: true, detail: 'Core Audio transfers PCM only at Stop.',
 }))
 assert.equal(unavailable.fillPercent, 0)

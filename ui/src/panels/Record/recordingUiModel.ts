@@ -8,7 +8,7 @@ const RECORD_CARD_LABELS: Record<string, string> = {
   ffmpeg: 'Media tools',
   screen_capture: 'Screen capture',
   video_encoder: 'Video recording',
-  system_audio: 'System audio',
+  system_audio: 'Computer sound',
   input_hook: 'Pointer and keys',
   gstreamer: 'Screen recording',
   wayland_input: 'Pointer and keyboard access',
@@ -56,23 +56,27 @@ const RECORDING_INSTRUCTIONS: readonly (readonly [RegExp, string])[] = [
   [/GStreamer element (?:mp4mux|splitmuxsink) is missing(?: or could not load)? — install gstreamer1\.0-plugins-good \(Debian\/Ubuntu\) or gstreamer1-plugins-good \(Fedora\)/g,
     'Screen recording needs an additional system package. Install gstreamer1.0-plugins-good (Debian/Ubuntu) or gstreamer1-plugins-good (Fedora).'],
   [/Core Audio system capture is compiled; use Test system audio to check Audio Capture permission and packet delivery because Doctor will not start an aggregate tap or trigger the system prompt/g,
-    'Use Test system audio to check sound recording. Allow Audio Capture for ShellX Cut if asked.'],
+    'Use Test computer sound to check sound recording. Allow Audio Capture for ShellX Cut if asked.'],
   [/WASAPI process loopback is compiled; use Test system audio to check first-packet delivery because Doctor will not start a loopback stream/g,
-    'Use Test system audio to check that sound can be recorded.'],
+    'Use Test computer sound to check that sound can be recorded.'],
   [/PipeWire default-sink monitor capture is compiled; use Test system audio to check first-packet delivery because Doctor will not open the monitor stream/g,
-    'Use Test system audio to check that sound can be recorded.'],
+    'Use Test computer sound to check that sound can be recorded.'],
   [/A previous native preview could not be released\. Restart ShellX Cut \(or the Cut server\) before previewing or recording\./g,
     'A previous preview could not be closed. Restart ShellX Cut before previewing or recording.'],
   [/restart ShellX Cut \(or the Cut server\) before starting another preview or recording/gi,
     'Restart ShellX Cut before starting another preview or recording.'],
   [/On macOS, enable Pause & resume for one exact display at an integer frame rate\. Screen plus optional microphone and system audio are sealed together before an acknowledgement\./g,
-    'On macOS, choose one display and a whole-number frame rate, then enable Pause & resume. Screen, microphone and system sound are saved together before a change is confirmed.'],
+    'On macOS, choose one display and a whole-number frame rate, then enable Pause & resume. Screen, microphone and computer sound are saved together before a change is confirmed.'],
   [/(?:Windows Graphics Capture \(WGC\)|WGC|ScreenCaptureKit \(cursor hidden, system audio supported\)|XDG ScreenCast portal \+ GStreamer(?: \(cursor hidden, CFR normalize\))?); not checked yet: screen capture is checked when you press Check or start a recording/g,
     'Screen capture is not checked yet. Press Check or start a recording to check it.'],
   [/ScreenCaptureKit \(cursor hidden, system audio supported\); (screen recording permission is needed for ShellX Cut: turn it on in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen ShellX Cut)/g,
     '$1'],
   [/^(?:[^;]+; )?screen recording permission is needed for ShellX Cut: turn it on in System Settings, then quit and reopen ShellX Cut$/,
     'Turn on screen recording for ShellX Cut in System Settings, then quit and reopen ShellX Cut.'],
+  // The recorder also sends these names in Stop, pause and recovery messages.
+  // Leave OS names (Screen & System Audio Recording, system sound settings) intact.
+  [/(?<!\S)System (?:sound|audio)(?= (?!settings\b)|[.,](?:\s|$)|$)/g, 'Computer sound'],
+  [/(?<!\S)system (?:sound|audio)(?= (?!settings\b)|[.,](?:\s|$)|$)/g, 'computer sound'],
   [/choose one source from the current screen_record\.doctor result/g, 'Choose one current source from the source picker.'],
   [/choose a display from screen_record\.doctor instead of a window/g, 'Choose a display in the source picker instead of a window.'],
   [/Refresh the Recorder camera list and pass a listed camera id to screen_record\.start\./g, 'Refresh the camera list and choose a listed camera.'],
@@ -135,7 +139,7 @@ export function keystrokesUnavailableNotice(detail: string): string {
 
 /** Prefer the stable card id/status when they identify the missing requirement. */
 export function recordingCardNotice(card: RecordCard, fallback: string): string {
-  // System sound's OK card still asks for a real sound test. Pointer support
+  // Computer sound's OK card still asks for a real sound test. Pointer support
   // likewise is not evidence that capture startup has been checked.
   if (card.status === 'ok' && card.name !== 'system_audio') {
     if (card.name === 'input_hook' && card.detail.includes('capture startup unchecked')) {

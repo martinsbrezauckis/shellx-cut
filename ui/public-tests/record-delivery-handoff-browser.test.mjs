@@ -40,11 +40,14 @@ test('raw timeline feedback belongs to one capture and project', { timeout: 120_
   await server.listen()
   const browser = await chromium.launch({ headless: true })
   t.after(() => browser.close())
-  for (const scenario of ['same project', 'other project', 'new recording', 'recording start', 'failed add', 'pending success', 'pending failure', 'pending project return', 'recovery banner']) {
+  for (const scenario of ['same project', 'other project', 'new recording', 'recording start', 'failed add', 'pending success', 'pending failure', 'pending project return', 'recovery banner', 'missing presenter camera']) {
     await t.test(scenario, async () => {
       const page = await browser.newPage()
       const errors = []
       page.on('pageerror', error => errors.push(String(error)))
+      const missingCamera = scenario === 'missing presenter camera'
+      let polishCalls = 0
+      let stopArgs
       let take = 0
       let heldImport = null
       let rejectImport = scenario === 'failed add'
@@ -60,6 +63,16 @@ test('raw timeline feedback belongs to one capture and project', { timeout: 120_
       const reply = (route, value) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(value) })
       await page.route('**/api/verb/**', route => {
         const name = new URL(route.request().url()).pathname.split('/').at(-1)
+        if (name === 'screen_record.studio_event') return reply(route, { ok: true, result: { last_event: route.request().postDataJSON().event } })
+        if (name === 'screen_record.polish') polishCalls += 1
+        if (name === 'screen_record.stop' && missingCamera) {
+          stopArgs = route.request().postDataJSON()
+          return reply(route, { ok: true, result: {
+            capture_id: `take-${take}`, raw_path: '/fixture/reused-raw.mp4', source: '/fixture/source.mp4',
+            plan: null, presenter_camera_missing: true,
+            notes: ['Presenter video could not be created because the camera recording is missing.'],
+          } })
+        }
         if (name === 'media.import' && holdImport) { heldImport = route; return }
         if (name === 'media.import' && rejectImport) return reply(route, { ok: false, error: { code: 'io', message: 'test import refused' } })
         if (name === 'screen_record.start') take += 1
@@ -85,19 +98,30 @@ test('raw timeline feedback belongs to one capture and project', { timeout: 120_
                       : name === 'screen_record.status' ? { capture_id: `take-${take}`, ready: true, terminal: false, since_first_screen_frame_ms: 0 } : {}
         return reply(route, { ok: true, result })
       })
-      await page.addInitScript(() => localStorage.setItem('shellx-cut.recording-preset.v1', JSON.stringify({
+      await page.addInitScript(raw => localStorage.setItem('shellx-cut.recording-preset.v1', JSON.stringify({
         schema: 'shellx-cut/recording-preset/1', source: { kind: 'display', monitorId: 'display-A' },
         fps: 30, durationMs: null, startCountdownSeconds: 0, audio: false, systemAudio: false,
-        keys: false, raw: true, studio: { background: 'gradient' },
-      })))
+        keys: false, raw, studio: { background: 'gradient' },
+      })), !missingCamera)
       const phase = value => page.waitForFunction(expected => document.querySelector('[data-test-phase]')?.textContent === expected, value)
       const note = () => page.locator('[data-test-export-note]').textContent()
       const record = async () => {
         await page.locator('[data-cut-action="record-start"]').click()
         await phase('recording')
         await page.locator('[data-test-stop]').click()
-        await phase('done')
-        await page.locator('[data-cut-rec-result="saved"]').waitFor()
+        if (missingCamera) {
+          await phase('error')
+          const result = page.locator('[data-cut-rec-result="partial"]')
+          assert.match(await result.innerText(), /camera recording is missing/)
+          assert.equal(stopArgs.autoedit, true)
+          assert.equal(stopArgs.mux_raw, true)
+          assert.equal(polishCalls, 0)
+          assert.equal(await result.locator('[data-cut-action="record-export"]').count(), 0)
+          if (take === 1) assert.equal(imported, false, 'adding the screen requires a choice')
+        } else {
+          await phase('done')
+          await page.locator('[data-cut-rec-result="saved"]').waitFor()
+        }
       }
       try {
         await page.goto(new URL(`/__record_add__${scenario === 'recovery banner' ? '?recovery' : ''}`, server.resolvedUrls.local[0]).href)

@@ -15,8 +15,9 @@ pub(super) struct GraphInput {
     pub(super) path: PathBuf,
     /// True when the asset probed as a still image (probe.kind == "image").
     pub(super) image: bool,
-    /// The selected input is a proxy, so raw-source geometry cannot skip conform.
-    pub(super) proxy: bool,
+    /// Present only when decoding a proxy. Its pixels may already be SDR even
+    /// when the original is HDR, and its geometry always needs conforming.
+    pub(super) proxy_color: Option<super::source_color::SourceColor>,
     /// GPU fast-track: NVDEC-decode THIS input to CUDA frames (graph_args emits
     /// `-hwaccel cuda` for it). Per-INPUT (not whole-graph) because the GPU path
     /// keeps the expensive BASE track on the GPU (NVDEC→scale_cuda→nvenc) while
@@ -165,6 +166,51 @@ pub(super) fn bake_mask_png_atomic(
     }
 }
 
+/// The composition and encoded frame can differ when a project is exported
+/// to another aspect. Resolve both once, including for segmented exports.
+#[derive(Clone, Copy)]
+pub(super) struct RenderGeometry {
+    pub output: (u32, u32),
+    pub picture: (u32, u32),
+}
+
+impl RenderGeometry {
+    pub(super) fn resolve(project: &Project, edl: &Edl, opts: &super::RenderOptions) -> Self {
+        use super::{Fit, Resolution};
+        let output = opts.output_geometry(project, edl);
+        // Explicit contain preserves the preview's coordinate system for all
+        // layers. Cover reframes per clip and MatchSource uses source geometry.
+        let picture =
+            if opts.fit == Fit::Contain && matches!(opts.resolution, Resolution::Explicit { .. }) {
+                let (w, h) = output;
+                let pw = f64::from(project.settings.width.max(1));
+                let ph = f64::from(project.settings.height.max(1));
+                let scale = (f64::from(w) / pw).min(f64::from(h) / ph);
+                (
+                    super::even_size_px(pw * scale, w),
+                    super::even_size_px(ph * scale, h),
+                )
+            } else {
+                output
+            };
+        RenderGeometry { output, picture }
+    }
+
+    /// Add the black bars after the last composition step, including captions.
+    pub(super) fn pad(self, graph: &mut String, video: &mut String) {
+        use std::fmt::Write;
+        if self.picture != self.output {
+            let (w, h) = self.output;
+            writeln!(
+                graph,
+                "[{video}]pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black[vframed];"
+            )
+            .unwrap();
+            *video = "vframed".into();
+        }
+    }
+}
+
 /// Preview output geometry: scale `(w,h)` to height `ph`, preserving aspect and
 /// even yuv420 dimensions. No-op when `ph >= h`; previews never upscale.
 pub(super) fn preview_geometry(w: u32, h: u32, ph: u32) -> (u32, u32) {
@@ -278,7 +324,7 @@ fn add_graph_asset_input(
     inputs.push(GraphInput {
         path,
         image,
-        proxy,
+        proxy_color: proxy.then(|| super::source_color::source_color_from_raw(&probe.raw)),
         gpu_decode: false,
         decode_threads,
     });
@@ -400,7 +446,7 @@ pub(super) fn collect_graph_inputs(
             inputs.push(GraphInput {
                 path: alpha_path,
                 image: false,
-                proxy: false,
+                proxy_color: None,
                 gpu_decode: false,
                 decode_threads: None,
             });
@@ -429,7 +475,7 @@ pub(super) fn collect_graph_inputs(
             inputs.push(GraphInput {
                 path: alpha_path,
                 image: true, // a single still PNG (looped at the input like other stills)
-                proxy: false,
+                proxy_color: None,
                 gpu_decode: false,
                 decode_threads: None,
             });
@@ -455,7 +501,7 @@ pub(super) fn collect_graph_inputs(
                 inputs.push(GraphInput {
                     path: alpha_path,
                     image: true, // a single still PNG (looped at the input like other stills)
-                    proxy: false,
+                    proxy_color: None,
                     gpu_decode: false,
                     decode_threads: None,
                 });

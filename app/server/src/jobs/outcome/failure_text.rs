@@ -27,12 +27,9 @@
 //!   the file by name (the person's own file) and stays; the path in the cause
 //!   is replaced, Cut's reason after it stays.
 //! - [`ErrorMarker::ProbeRejected`]: already fixed sentences; unchanged.
-//! - An `io` error carrying an [`cut_core::error::IoDiagnostic`] came from
-//!   `From<std::io::Error>` or `CutError::file_operation`. Both write Cut's
-//!   own message (`File operation failed`, `Could not <operation> '<path>'`)
-//!   and put the operating system's words into the cause only, so only the
-//!   cause is replaced, as with `OutsideCause`. `file_operation` also sets
-//!   `PathInTextOutsideCause`, whose boundary drops the quoted path tail.
+//! - File conversions use Cut's own words. For `CutError::file_operation`
+//!   the `PathInText` marker identifies the quoted path to remove, leaving
+//!   the operation and the specific reason in the notice.
 //! - No marker: Cut's own text; unchanged.
 //!
 //! What this does and does not guarantee. It guarantees fixed text only for
@@ -101,17 +98,22 @@ pub(crate) fn for_failed_job(job_id: &str, mut error: CutError) -> CutError {
         }
         Some(ErrorMarker::PathInText(path)) => {
             if !path.is_empty() {
-                error.message = error.message.replace(&**path, THE_FILE);
-                error.cause = error.cause.replace(&**path, THE_FILE);
+                // Drop the complete quoted name, even if it includes an apostrophe.
+                let quoted = format!(" '{path}'");
+                if error.io_diagnostic.is_some() && error.message.contains(&quoted) {
+                    error.message = error.message.replace(&quoted, "");
+                    error.cause = IO_CAUSE.into();
+                } else {
+                    error.message = error.message.replace(&**path, THE_FILE);
+                    error.cause = error.cause.replace(&**path, THE_FILE);
+                }
             }
             return clear_provenance(error);
         }
         Some(ErrorMarker::PathInTextOutsideCause(path)) => {
             // Cut's sentence stays without the path; only the cause is outside.
             if !path.is_empty() {
-                // `CutError::file_operation` ends its sentence with the quoted
-                // path ("Could not save the project file '/p/project.json'"):
-                // drop that tail whole instead of leaving "'the file'".
+                // Drop a quoted path at the end instead of leaving "'the file'".
                 let tail = format!(" '{path}'");
                 error.message = match error.message.strip_suffix(tail.as_str()) {
                     Some(sentence) => sentence.to_string(),
@@ -135,15 +137,9 @@ pub(crate) fn for_failed_job(job_id: &str, mut error: CutError) -> CutError {
         }
         None => {
             if error.code == error_codes::IO && error.io_diagnostic.is_some() {
-                // An error saved without its marker, or one built by the bare
-                // `From<io::Error>`: its message is Cut's fixed sentence, its
-                // cause is the operating system's. Only the cause goes.
-                tracing::warn!(
-                    job_id,
-                    code = error.code.as_str(),
-                    "job failed; outside text dropped"
-                );
-                error.cause = fixed_for(&error.code).1.into();
+                // A caller can add outside detail after conversion. Keep the
+                // specific reason in the message and discard any such detail.
+                error.cause = IO_CAUSE.into();
             }
             return clear_provenance(error);
         }
@@ -261,34 +257,39 @@ mod tests {
     }
 
     #[test]
-    fn an_operating_system_io_error_is_mapped_without_a_marker() {
-        let error = CutError::from(std::io::Error::from_raw_os_error(2));
+    fn a_plain_io_notice_keeps_the_reason_and_drops_the_diagnostic() {
+        let mut error = CutError::from(std::io::Error::from_raw_os_error(2));
         assert!(error.io_diagnostic.is_some());
+        error.cause.push_str(MARKER);
         let mapped = for_failed_job("job-1", error);
-        // Cut's own message stays; only the operating system's cause goes.
-        assert_eq!(
-            (mapped.message.as_str(), mapped.cause.as_str()),
-            ("File operation failed", IO_CAUSE)
-        );
+        assert_eq!(mapped.message, "The file or folder was not found");
+        assert_eq!(mapped.cause, IO_CAUSE);
+        assert!(mapped.io_diagnostic.is_none());
         assert!(mapped.suggested_action.is_some());
     }
 
     #[test]
     fn a_failed_file_operation_keeps_cuts_sentence_and_drops_path_and_os_words() {
-        let error = with_context(CutError::file_operation(
+        let mut error = with_context(CutError::file_operation(
             "save the project file",
-            std::path::Path::new("/secret/dir/project.json"),
-            std::io::Error::from_raw_os_error(13),
+            std::path::Path::new("/secret/dir/editor's project.json"),
+            std::io::Error::new(std::io::ErrorKind::StorageFull, "RAW_DETAIL (os error 28)"),
         ));
+        error.cause.push_str(MARKER);
         let mapped = for_failed_job("job-1", error);
-        assert_eq!(mapped.message, "Could not save the project file");
+        assert_eq!(
+            mapped.message,
+            "Could not save the project file. The disk is full"
+        );
         assert_eq!(mapped.cause, IO_CAUSE);
         assert_eq!(mapped.suggested_action.as_deref(), Some("Do this next."));
-        // What the job record shows: the serialized error (the in-process
-        // marker, which holds the path, is never serialized).
+        assert!(mapped.io_diagnostic.is_none());
         let seen = serde_json::to_string(&mapped).unwrap();
         assert!(
-            !seen.contains("secret") && !seen.contains("os error"),
+            !seen.contains("secret")
+                && !seen.contains("project.json")
+                && !seen.contains("RAW_DETAIL")
+                && !seen.contains("os error"),
             "{seen}"
         );
     }

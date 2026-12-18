@@ -1,7 +1,7 @@
 //! Which frame `render.frame` shows at a position, and which render window
 //! holds it.
 //!
-//! The answer is the frame the export has on screen at `at_ms` (row 194): the
+//! The answer is the frame the export has on screen at `at_ms`: the
 //! output frame `k` covers `[k / fps, (k + 1) / fps)`, so it is
 //! `floor(at_ms * fps / 1000)`, with half a millisecond of tolerance because
 //! positions are whole milliseconds and frame starts are not (a playhead put

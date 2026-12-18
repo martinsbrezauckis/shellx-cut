@@ -717,8 +717,9 @@ pub(crate) async fn handle(
             )
         },
     )?;
-    let raw_segments =
+    let mut raw_segments =
         record_core::zoom_segments::keys_to_segments(&plan.zoom).map_err(super::record_err)?;
+    record_core::zoom_segments::fit_automatic_segments(&mut raw_segments, plan.duration_ms);
     let segments: Vec<cut_core::recording::ZoomSegment> =
         serde_json::from_value(serde_json::to_value(&raw_segments)?)?;
     cut_core::recording::validate_segments(&segments)?;

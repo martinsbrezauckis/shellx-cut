@@ -23,7 +23,7 @@ export function LibraryPoster({ item, failed, onFail, size = 'fluid', showDurati
       src={src}
       alt={item.name}
       state={item.media_ok === false ? 'offline' : 'ready'}
-      stateLabel="Source missing"
+      offlineLabelPlacement="adjacent"
       duration={showDuration && item.type !== 'image' ? shortDur(item.probe?.duration_ms) || undefined : undefined}
       onImageError={() => onFail(item.id)}
     />

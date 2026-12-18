@@ -39,6 +39,56 @@ pub(crate) fn test_free_probe_override() -> Option<()> {
     None
 }
 
+/// Keep the install floors for a cold setup or repair. Both cold and model-only
+/// setup can download weights to a separately mounted model or staging folder.
+pub(crate) async fn check_captions_space(
+    warm: bool,
+    selection: cut_perception::EffectiveSttSelection,
+) -> Result<(), CutError> {
+    use cut_perception::captions_installation::{inspect_captions_installation, InstallationState};
+    let mut targets = Vec::new();
+    let mut model_only = false;
+    if warm {
+        let (ready, plan) = tokio::task::spawn_blocking(move || {
+            let installation = inspect_captions_installation();
+            let ready = installation.state == InstallationState::Ready
+                && installation.python.as_deref().is_some_and(|python| {
+                    super::perception_card::selected_runtime_ready(python, &selection)
+                });
+            let plan = cut_perception::ordinary_stt::caption_download_plan(
+                selection.model.as_deref(),
+                selection.language.as_deref(),
+            );
+            (ready, plan)
+        })
+        .await
+        .map_err(|error| {
+            CutError::new(
+                error_codes::IO,
+                "Could not check the space needed for captions.",
+                error.to_string(),
+            )
+            .with_suggested_action("Try installing captions again.")
+        })?;
+        if let Some(plan) = plan {
+            model_only = ready;
+            targets.extend(
+                plan.targets
+                    .into_iter()
+                    .map(|(path, bytes)| (Some(path), bytes.saturating_add(256 * 1024 * 1024))),
+            );
+        }
+    }
+    if !model_only {
+        targets.push((
+            cut_perception::appdata_sidecar_dir(),
+            PERCEPTION_MIN_FREE_BYTES,
+        ));
+        targets.push((cut_media::toolpath::appdata_tools_dir(), UV_MIN_FREE_BYTES));
+    }
+    check_destination_space("Captions and transcription", targets).await
+}
+
 /// Check free space for each `(destination, min_free_bytes)` pair off the async
 /// executor before creating a setup job.
 pub(crate) async fn check_destination_space(

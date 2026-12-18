@@ -32,8 +32,36 @@ fn facts(asset: &cut_core::Asset) -> Option<(ColorFacts, Matrix)> {
         })
 }
 
-/// Bring every YUV clip into BT.709 at its input (naming what it does not name,
-/// by picture size, and converting other matrices there), and end the picture in
+/// The first overlay scale converts a title's ARGB to YUVA. FFmpeg 6.1
+/// defaults to BT.601 here, before the composite takes the base's BT.709 tags.
+pub(super) fn overlay_scale_options(
+    asset: Option<&cut_core::Asset>,
+    input: Option<ColorSpace>,
+    color: &cut_core::ColorConfig,
+    keep_hdr: bool,
+) -> &'static str {
+    if keep_hdr || !color.is_default() || input.unwrap_or_default() != ColorSpace::Rec709 {
+        return "";
+    }
+    let Some((source, _)) = asset.and_then(facts) else {
+        return "";
+    };
+    if matches!(
+        source.pix_fmt.as_deref(),
+        Some("argb" | "rgba" | "bgra" | "abgr")
+    ) && !matches!(
+        source.transfer.as_deref(),
+        Some("smpte2084" | "arib-std-b67")
+    ) && matches!(source.matrix.as_deref(), None | Some("gbr" | "bt709"))
+    {
+        ":out_color_matrix=bt709"
+    } else {
+        ""
+    }
+}
+
+/// Declare missing YUV color facts by picture size, convert matrices that
+/// clip PREP does not handle, and end the picture in
 /// declared BT.709 limited range. Other working or output spaces are left as
 /// they are, and so is the opt-in GPU graph, which cannot convert in video memory.
 pub(super) fn state_sdr_bt709(
@@ -51,7 +79,16 @@ pub(super) fn state_sdr_bt709(
             .assets
             .get(id)
             .and_then(facts)
-            .and_then(|(facts, unnamed)| facts.into_sdr_bt709(unnamed));
+            .and_then(|(facts, unnamed)| {
+                // A named BT.601 picture goes through source_prep after conform.
+                // Its colorspace filter explicitly reads BT.601, so converting
+                // the samples here too would apply the matrix twice.
+                if matches!(facts.matrix.as_deref(), Some("smpte170m" | "bt470bg")) {
+                    facts.declaration(unnamed)
+                } else {
+                    facts.into_sdr_bt709(unnamed)
+                }
+            });
         if let Some(declare) = declare {
             // Each clip chain starts by trimming its input.
             *filter = filter.replace(
@@ -84,4 +121,38 @@ pub(super) fn output_color_args(color: &cut_core::ColorConfig) -> Vec<String> {
         "-color_trc".into(),
         color.output.zs_transfer().to_string(),
     ]
+}
+
+#[test]
+fn overlay_matrix_only_for_sdr_rgb_alpha_video() {
+    let asset = |pix: &str, transfer: &str| {
+        serde_json::from_value(serde_json::json!({
+            "path": "overlay.mov", "hash": "test",
+            "probe": {"kind":"video", "raw":{"streams":[
+                {"codec_type":"video", "pix_fmt":pix, "color_transfer":transfer}
+            ]}}
+        }))
+        .unwrap()
+    };
+    let default = cut_core::ColorConfig::default();
+    let title = asset("argb", "unknown");
+    let scale = |a: &cut_core::Asset, input, color: &cut_core::ColorConfig, hdr| {
+        overlay_scale_options(Some(a), input, color, hdr)
+    };
+    assert_eq!(
+        scale(&title, None, &default, false),
+        ":out_color_matrix=bt709"
+    );
+    assert_eq!(scale(&title, None, &default, true), "");
+    assert_eq!(
+        scale(&title, Some(ColorSpace::Rec2020), &default, false),
+        ""
+    );
+    for other in [
+        asset("yuva420p", "bt709"),
+        asset("argb", "smpte2084"),
+        asset("rgba", "arib-std-b67"),
+    ] {
+        assert_eq!(scale(&other, None, &default, false), "");
+    }
 }

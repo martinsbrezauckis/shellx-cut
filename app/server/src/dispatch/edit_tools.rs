@@ -17,10 +17,11 @@ pub(super) use edit_point::{
 
 mod timeline;
 pub(super) use timeline::{
-    captions_set_range, captions_set_text, edit_crossfade, edit_cut_to_beat, edit_detach_audio,
-    edit_duplicate, edit_fade, edit_fit_to_fill, edit_gain, edit_mark_scenes, edit_move_marker,
-    edit_mute_range, edit_nest, edit_replace, edit_ripple_delete, edit_seek_marker,
-    edit_split_at_scenes, edit_split_edit, edit_trim, edit_trim_edges, edit_update_marker,
+    captions_set_range, captions_set_text, edge_trim_unavailable, edit_crossfade, edit_cut_to_beat,
+    edit_detach_audio, edit_duplicate, edit_fade, edit_fit_to_fill, edit_gain, edit_mark_scenes,
+    edit_move_marker, edit_mute_range, edit_nest, edit_replace, edit_ripple_delete,
+    edit_seek_marker, edit_split_at_scenes, edit_split_edit, edit_trim, edit_trim_edges,
+    edit_update_marker,
 };
 
 mod overwrite;
@@ -56,7 +57,6 @@ mod title_shape;
 use title_shape::place_title_overlay;
 #[cfg(test)]
 pub(super) use title_shape::resolve_slide;
-pub(super) use title_shape::{apply_shape_overrides, inherit_split_metadata};
 mod title_movie_path;
 mod title_proof;
 #[cfg(test)]
@@ -67,7 +67,11 @@ pub(crate) use title_remake::{
     begin_open_title_check, ensure_overlay_movies, is_drawn_overlay, remake_overlays_at_open,
 };
 mod overlay_metadata;
-pub(super) use overlay_metadata::{split_effect_ids, validate_split_metadata_projection};
+mod overlay_specs;
+pub(super) use overlay_metadata::{
+    split_effect_ids, validate_portable_overlays, validate_split_metadata_projection,
+};
+pub(super) use overlay_specs::{capture_portable_overlays, OverlaySpecs};
 pub(crate) use title_shape::{build_shape_spec, build_title_spec, ShapeArgs, TitleArgs};
 pub(super) use title_shape::{
     edit_add_shape, edit_slide, shape_update, title_add, title_templates, title_update,

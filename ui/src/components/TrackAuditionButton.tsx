@@ -208,7 +208,7 @@ export function TrackAuditionButton({
   return (
     <>
       <IconButton
-        size="xs"
+        size={surface === 'timeline' ? 'track' : 'xs'}
         variant="quiet"
         className={`track-audition track-audition--${surface}`}
         data-cut-action="track-listen"

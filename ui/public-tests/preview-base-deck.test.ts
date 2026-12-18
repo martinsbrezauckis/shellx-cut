@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { activeVideo, baseTransformStyle } from '../src/panels/Preview/model'
-import { continuesInPlace, continuousBaseVideoEnd, EMPTY_DECK, nextDeck, PREROLL_MS, upcomingBaseVideo, type DeckState } from '../src/panels/Preview/baseDeckPlan'
+import { continuesInPlace, continuousBaseVideoEnd, EMPTY_DECK, nextDeck, proxyForSource, PREROLL_MS, upcomingBaseVideo, type DeckState } from '../src/panels/Preview/baseDeckPlan'
 import { liveBaseGap, MAX_OVERLAYS, resolveOverlays, resolveUpcomingOverlays } from '../src/panels/Preview/composite'
 
 // The base preview video is a deck of two elements: the clip under the
@@ -19,6 +19,14 @@ const issue2: any = { assets: { a: { proxy: '/a.mp4' } }, tracks: [
 const none = new Set<string>()
 const at = (project: any, ms: number) => activeVideo(project, ms, none)
 const next = (project: any, ms: number) => upcomingBaseVideo(project, ms, none)
+
+const newProxy = at({ ...issue2, assets: { a: { proxy: '/proxies/a.mp4' } } }, 1000)!
+const original = { ...newProxy, src: '/original', kind: 'source' as const }
+assert.ok(proxyForSource(original, { ...newProxy, srcMs: 1200 }))
+for (const edit of [{ assetId: 'other' }, { trackId: 'other' }, { clipId: 'other' }, { srcInMs: 300 },
+  { startMs: 20 }, { speed: 2 }, { reverse: true }, { freezeAtMs: 230 }, { kind: 'source' as const }]) {
+  assert.equal(proxyForSource(original, { ...newProxy, ...edit }), false, JSON.stringify(edit))
+}
 
 // --- what is parked: the next base clip, at its own first frame, within the horizon
 assert.equal(PREROLL_MS, 3000)

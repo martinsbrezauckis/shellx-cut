@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use record_core::{EventTrack, Monitor as RMonitor, Result, Settings};
+use record_core::{EventTrack, Monitor as RMonitor, Result};
 
 use windows_capture::{
     capture::GraphicsCaptureApiHandler,
@@ -49,7 +49,7 @@ mod util;
 pub(crate) use util::{
     cap_err, even_capture_dimension, list_monitors, list_windows, observe_wgc_start,
 };
-use util::{capture_fps, ffmpeg_bin, ffprobe_bin};
+use util::{capture_fps, capture_settings, ffmpeg_bin, ffprobe_bin};
 use windows::Win32::Foundation::HWND;
 
 /// Live Windows capture backend.
@@ -63,6 +63,8 @@ impl WindowsCapture {
 
 impl Capture for WindowsCapture {
     fn capture(&self, cfg: &CaptureConfig, stop: Arc<AtomicBool>) -> Result<CaptureOutput> {
+        // Held until this function returns, i.e. past the encoder's close.
+        let _capture_slot = crate::reserve_windows_screen_capture()?;
         // WGC frames and the low-level mouse hook use physical per-monitor
         // coordinates. Hold this guard for every monitor lookup, Region crop,
         // and input-map calculation in this capture worker.
@@ -153,15 +155,7 @@ impl Capture for WindowsCapture {
             Src::Window(_) => None,
         }
         .filter(|range| range.width == w && range.height == h);
-        let accepted = WgcAcceptedCapture::new(
-            Settings {
-                width: w,
-                height: h,
-                fps: fps as f32,
-                audio_rate: 48_000,
-            },
-            range,
-        )?;
+        let accepted = WgcAcceptedCapture::new(capture_settings(w, h, fps), range)?;
         let mut selected_window_segment_started = false;
         let current_wgc_timing = Arc::new(Mutex::new(None));
         let factory_wgc_timing = current_wgc_timing.clone();
@@ -170,7 +164,8 @@ impl Capture for WindowsCapture {
                              reserved_start_ms: u64,
                              provisional: bool,
                              selected_crop: Option<NativePixelCrop>,
-                             fit_to_recording: bool|
+                             fit_to_recording: bool,
+                             stage: Option<record_recovery::SharedPrivateStaging>|
          -> Result<WgcStartedControl<LiveWgcControl>> {
             let started_origin = anchor.qpc_origin();
             let timed_clock = started_origin
@@ -271,6 +266,7 @@ impl Capture for WindowsCapture {
                 fps,
                 path: destination.display().to_string(),
                 crop: selected_crop,
+                stage,
                 readiness: (!provisional).then(|| cfg.readiness.clone()).flatten(),
                 source_lifecycle: (!provisional).then(|| source_lifecycle.clone()).flatten(),
                 stop: if provisional {
@@ -461,7 +457,7 @@ impl Capture for WindowsCapture {
                         &anchor,
                         &accepted.settings,
                         checkpoints,
-                        |destination, reserved_start_ms, fresh, selection| {
+                        |destination, reserved_start_ms, fresh, selection, stage| {
                             let (target, chosen_crop, fit_to_recording) =
                                 source::select_for_wgc_start(
                                     cfg,
@@ -478,6 +474,7 @@ impl Capture for WindowsCapture {
                                 fresh,
                                 chosen_crop,
                                 fit_to_recording,
+                                stage,
                             )?;
                             let timing = current_wgc_timing
                                 .lock()
@@ -494,7 +491,7 @@ impl Capture for WindowsCapture {
                 }
                 None => {
                     let mut control =
-                        start_wgc(&src, Path::new(&path), 0, false, crop, false)?.control;
+                        start_wgc(&src, Path::new(&path), 0, false, crop, false, None)?.control;
                     let Some((start, _)) = anchor.wait_started(&stop, || Ok(()))? else {
                         crate::windows_continuous::stop_capture(cfg, &stop, Instant::now());
                         let _ = control.close();
@@ -564,12 +561,7 @@ impl Capture for WindowsCapture {
             webcam_video: None,
             audio,
             microphone_outcome,
-            settings: Settings {
-                width: w,
-                height: h,
-                fps: fps as f32,
-                audio_rate: 48_000,
-            },
+            settings: capture_settings(w, h, fps),
             capture_quality: None,
             verified_media,
         })

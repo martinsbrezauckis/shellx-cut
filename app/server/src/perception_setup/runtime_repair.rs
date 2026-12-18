@@ -431,11 +431,8 @@ mod tests {
         fs::create_dir_all(live.join("bin")).unwrap();
         let marker = tmp.path().join("probed");
         let python = live.join("bin/python");
-        fs::write(
-            &python,
-            format!("#!/bin/sh\nprintf probed > {:?}\n", marker),
-        )
-        .unwrap();
+        let script = format!("#!/bin/sh\nprintf probed > {marker:?}\n");
+        fs::write(&python, script).unwrap();
         fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
         let mut repair = RuntimeRepair::begin(&live).unwrap();
         fs::create_dir(repair.stage()).unwrap();
@@ -455,23 +452,46 @@ mod tests {
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("marker"), b"person").unwrap();
         std::os::unix::fs::symlink(&outside, &backup).unwrap();
-        fs::write(
-            tmp.path().join(".venv.captions-repair-active"),
-            REPAIR_MARKER,
-        )
-        .unwrap();
+        let marker = tmp.path().join(".venv.captions-repair-active");
+        fs::write(marker, REPAIR_MARKER).unwrap();
         let error = RuntimeRepair::begin(&live).unwrap_err();
         assert!(error.message.contains("link"));
-        assert!(fs::symlink_metadata(&backup)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        let metadata = fs::symlink_metadata(&backup).unwrap();
+        assert!(metadata.file_type().is_symlink());
         assert_eq!(fs::read(outside.join("marker")).unwrap(), b"person");
         assert!(!live.exists());
     }
 
+    // A concurrent fork in another test can retain our lock until exec. Run
+    // immediate re-lock checks alone so drop closes the last file descriptor.
+    #[cfg(unix)]
+    fn ran_in_isolated_process(test: &str) -> bool {
+        const CHILD: &str = "SHELLX_CUT_REPAIR_LOCK_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(test) {
+            return false;
+        }
+        let name = format!("perception_setup::runtime_repair::tests::{test}");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name])
+            .env(CHILD, test)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "isolated {name} failed or did not run:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        true
+    }
+
     #[test]
     fn external_repair_holds_the_appdata_lock_until_it_is_finished() {
+        #[cfg(unix)]
+        if ran_in_isolated_process("external_repair_holds_the_appdata_lock_until_it_is_finished") {
+            return;
+        }
+
         let base = tempfile::tempdir().unwrap();
         let appdata = base.path().join("appdata");
         let external = base.path().join("external");
@@ -483,11 +503,16 @@ mod tests {
         repair.hold_global_lock(Some(global));
         assert!(RuntimeRepair::lock_only(&default).is_err());
         drop(repair);
-        assert!(RuntimeRepair::lock_only(&default).is_ok());
+        RuntimeRepair::lock_only(&default).expect("repair should release its appdata lock");
     }
 
     #[test]
     fn recovery_markers_are_specific_to_each_runtime() {
+        #[cfg(unix)]
+        if ran_in_isolated_process("recovery_markers_are_specific_to_each_runtime") {
+            return;
+        }
+
         let base = tempfile::tempdir().unwrap();
         let a = base.path().join("a");
         let b = base.path().join("b");
@@ -498,6 +523,7 @@ mod tests {
         assert!(base.path().join("a.captions-repair-active").is_file());
         drop(RuntimeRepair::begin(&a).unwrap());
         assert_eq!(fs::read(a.join("old")).unwrap(), b"old");
+        assert!(!base.path().join("a.captions-repair-active").exists());
     }
 
     #[test]

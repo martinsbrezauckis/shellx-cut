@@ -19,7 +19,7 @@ Still-picture admission (`media.import`, Library import, `assets.fetch`, generat
 media import, `import.otio` replace, `media.relink`, `media.relink_apply`) includes
 one non-looped decode under a ten-second limit. A damaged picture is refused
 before registration/repath with `unreadable_media`, its filename, `cause` and
-`suggested_action`: obtain a fresh copy and import it again. `media.probe` also
+`suggested_action`: obtain a fresh copy and import it again. The internal probe also
 checks a still's decode before storing its probe. Existing projects
 still open. `media.check` preserves `exists` as file existence and adds
 `readable`; false also covers undecodable stills, included in `offline_count`.
@@ -57,7 +57,7 @@ a changed source or call `media.relink` from an Agent Chat turn.
 | Original transcript for each imported file | `transcript.get`; Source view |
 | Speakers and dubbing | `media.diarize`, `audio.dub` |
 | Start, area, length & pause | `screen_record.start`, `screen_record.pause`, `screen_record.resume` — Pause and Resume act on every selected stream together; the camera stays on but saves nothing while paused. If no take runs, Start one first. |
-| Live scene controls / live timer controls | `screen_record.scene_activate`, `screen_record.scene_timer` |
+| Live timer controls | `screen_record.scene_timer` |
 | Export review availability | `system.doctor` field `details.judge_ready`; review uses `verify.judge`; Agent Chat remains separate |
 | Check setup | `system.doctor`; Settings (Re-scan button) |
 | Captions and transcription | `system.setup_perception`, `media.transcribe`; broader media analysis remains `media.perception` |
@@ -89,8 +89,8 @@ no license acceptance flag is needed). Example: "FFmpeg is missing. It has a
 separate license: GNU GPL version 3 (https://www.gnu.org/licenses/gpl-3.0.html).";
 call `system.fetch_tool {"tool":"ffmpeg"}`.
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.206; published=0.6.205 -->
-> **Engine v0.6.206 candidate.** Prepublication source guide (release status is recorded in the marker above).
+<!-- shellx-cut-release-truth: candidate; version=0.6.207; published=0.6.206 -->
+> **Engine v0.6.207 candidate.** Prepublication source guide (release status is recorded in the marker above).
 > Synced to the contract (`schema/verbs.json` — the single
 > machine-readable source of truth; if this guide and that file disagree, trust
 > the file): **341 verbs across 34 domains** under the public verb contract.
@@ -161,6 +161,13 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   launches a CLI turn by itself. A speech-service, render, delivery, or
 >   verification request must navigate the human to Transcript Tools, Clips, or
 >   Review > Quality checks rather than claiming Chat can perform that denied work.
+>   For privacy edits, confirm the clip, time span and area before editing.
+>   Use a readable current frame to locate the area when available. Agent Chat
+>   cannot call `render.frame`. If you cannot see the frame, say so and offer
+>   a mask or timed redaction alongside cropping. Ask the person to pause there
+>   and draw the area in **Mask / privacy**, or give the time range and two
+>   opposite corners as percentages from the top left. Leave the project
+>   unchanged if the target is unclear.
 >   **Conversation history.** Every Agent Chat turn is kept in the open project, so
 >   an agent can find earlier work instead of asking again: `agent.chat_list{}`
 >   lists the project's conversations (`id`, `title`, `origin` agent or human,
@@ -193,14 +200,14 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   `generate.storyboard` power the editor-side Generate tab: reusable
 >   templates, prompt-planned editable visuals, non-mutating PNG previews,
 >   undoable timeline inserts, and multi-scene storyboard IR. The
->   prompt/storyboard PLANNER ships as bundled adapters that route to the
->   user's LOCAL CLI subscription agent (claude/codex/grok, `agent:"auto"` =
->   first installed; no CLI → honest `not_run`) — an agent driving the verbs
->   can either call them directly (the engine plans) or produce the plan/IR
->   itself per `craft/generate-storyboard-planning.md`. For v0.6.114, Motion
->   qualification is limited to read-only discovery. The existing connection
->   routes below remain unqualified and are outside this release's testing;
->   do not report them as a completed integration. Motion-backed
+>   planner can send a brief to a local CLI. With `agent:"auto"` it tries
+>   available providers in order (Claude Code, Codex, Grok). After a failure
+>   another provider may receive the brief. Choose an explicit agent to limit
+>   it to one provider. Check provider terms and usage limits. Direct API
+>   and MCP clients can request a plan. Brokered Chat can clarify the brief
+>   and hand it off to Generate. See `craft/generate-storyboard-planning.md`.
+>   Motion discovery is read-only. Check the installed bridge and the
+>   requested capability separately before promising an edit. Motion-backed
 >   templates lower through `motion.template_to_cut` or `motion.script_to_cut`,
 >   which call ShellX Motion and import rendered media when the user chooses
 >   Insert. Cut supplies a stable path-private workspace caller id on every
@@ -335,7 +342,7 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   busy-device, and no-frame failures never
 >   fall back to another device. In a confirmed recording Pause, use
 >   `screen_record.configure_paused` to stage a display, window, region, camera
->   device or layout, microphone, or system sound change for that take. Send
+>   device or layout, microphone, or computer sound change for that take. Send
 >   the current paused `settings_revision` for Configure and for Resume with a
 >   staged draft. Start with `screen_record.status` for the exact capture and use
 >   Configure’s returned revision after staging. If a Pause or Resume reply is
@@ -353,10 +360,14 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   Cut-server restart and is neither auth nor a native target/ticket. Send the
 >   pair as `expected_generation` and `expected_lease_nonce`. A stale pair is
 >   rejected without changing a newer or restarted-server preview.
->   Recording Scenes freezes named Screen and
->   Presenter PiP presets at Start; `screen_record.scene_activate` and
->   `screen_record.scene_timer` durably
->   save transitions on the one recorded-time clock before acknowledging them.
+>   Record sets the initial Screen or Presenter PiP scene before Start.
+>   Live scene switching is agent-only. Use `POST /api/verb/screen_record.scene_activate`
+>   or MCP `screen_record_scene_activate`. Agent Chat cannot call it.
+>   Send the live `capture_id` and the exact `scene_id` and `preset_revision`
+>   frozen at Start. Presenter PiP requires an admitted camera. Check for
+>   `saved:true` and matching identifiers. Scene changes and the editor's
+>   `screen_record.scene_timer` actions use the same recorded-time clock
+>   and acknowledge changes only after saving them.
 >   Paused time is excluded. During Pause or Resume transitions, or while paused,
 >   they refuse with "Resume to change the scene." or "Resume to change the timer.";
 >   call `screen_record.resume` and wait for recording state before retrying.
@@ -505,6 +516,9 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   and Polished; optional copy or Export destination selection follows Stop.
 >   Explicit API callers may still use authorized `raw_path`. A later
 >   `screen_record.polish` error is processing failure, not a live capture.
+>   If Stop reports `presenter_camera_missing:true`, explain that Presenter
+>   needs a camera recording. Offer the saved screen MP4 at `raw_path` if
+>   present. Do not polish or automatically add a substitute clip.
 >   The Record outcome choice has only Raw MP4 and Polished clip in Edit. Both
 >   call Stop with `mux_raw:true`; Polished also requests `autoedit:true` and
 >   inserts an editable polished clip with framing and, when source geometry is
@@ -554,12 +568,15 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   one current opaque Doctor token into private endpoint storage; public labels
 >   are generic `Microphone N`, Linux stays System Default only, and an absent
 >   saved choice refuses mic-enabled start rather than changing source.
->   When the user deliberately chooses **Test system audio**, call
+>   When the user deliberately chooses **Test computer sound**, call
 >   `system_audio_probe{max_ms?:500..5000}` while a short sound is playing. This
 >   is the bounded consenting path: it may open the macOS Audio Capture prompt,
 >   reports real packet delivery and separately whether the samples contain a
 >   signal, retains no audio, and does not start a screen recording or require a
 >   project. Do not call an all-silent delivered stream ready.
+>   A live meter confirms packet delivery and `raw_has_system` confirms stream
+>   inclusion. Relay quiet computer sound warnings from Stop's `notes`. Silence
+>   alone does not establish that access was denied.
 >   `recovery_status{after?,limit?}` is read-only and process-free: page only
 >   with an emitted `next_cursor`, treat an unknown cursor as rejected, and use
 >   its path-safe receipt/loss facts for Settings → Health & recovery rather than
@@ -599,12 +616,12 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   folder it cannot write. Count
 >   a recording timer from `first_screen_frame_unix_ms` (status or active), not
 >   from the Start reply.
->   On Windows 10 build 20348 or newer, system audio uses native,
+>   On Windows 10 build 20348 or newer, computer sound uses native,
 >   endpoint-independent process loopback instead of opening the physical render
 >   driver. Security software may ask to allow audio capture for a new Cut binary;
 >   if access is blocked, screen and microphone recording continue and the missing
 >   `system.wav` is reported in the capture log/raw-stream result.
->   On macOS 14.2 or newer, the installed signed app captures system audio through
+>   On macOS 14.2 or newer, the installed signed app captures computer sound through
 >   a Core Audio process tap alongside ScreenCaptureKit. Approve the separate
 >   Screen Recording and Audio Capture prompts on first use (they come with the
 >   first `screen_record.doctor{mode:"check"}` or recording start, not when Record
@@ -786,7 +803,7 @@ Linked timeline trims: `edit.slip`, `edit.roll` and `edit.slide_edit` take `link
   `cut_words`/`assemble`), `transcript.ignore_words` (non-destructive source-word
   ignore: captions/reels skip it, audio/timing stay intact), `transcript.assemble`
   (non-contiguous highlight reel), `render.storyboard` (Timeline contact sheet; contact-sheet
-  overview), `media.waveform`.
+  overview).
 - **Reviewed caption replacement.** Use `captions.bulk_preview` with one
   caption track, literal `find`/`replace_with`, `match_mode:"contains"` or
   `"whole_word"`, explicit case choice, and optional `range_ms`; inspect its
@@ -1024,8 +1041,14 @@ sample, use `project.create {name, starter:"first-edit"}` and pass the returned
 `starter_asset_path` through the normal `media.import` path. `project.state {}`
 returns the full materialized timeline (assets, tracks, markers, checkpoints) plus
 path-free `project_identity:{schema:"shellx-cut/project-identity/1",origin_path_sha256,project_name}`;
-the canonical project path remains server-local. Drop a
-checkpoint before any editing pass: `project.checkpoint {name:"pre-edit"}`.
+the canonical project path remains server-local.
+
+Before editing an open project, use the agent-only `project.checkpoint` via
+`POST /api/verb/project.checkpoint` or the direct MCP tool `project_checkpoint`
+with `{"name":"pre-edit"}` and an optional `rationale`. Agent Chat cannot call
+this tool. The reply includes `result.checkpoint.id` for `project.diff` or
+`project.revert`. Review → Compare edits reads existing points. Running a recipe
+saves one automatically before the first stage. Previewing a plan does not.
 
 An active native capture pins its owner project until native teardown releases its
 reservation. While the currently open project is that capture's owner,
@@ -1100,12 +1123,18 @@ when needed and moving the playhead to `at_ms`.
 
 **Deleting things:** `project.forget {id|path}` only drops the recent-index
 entry; `project.delete {id|path}` PERMANENTLY removes the `.cutproj` directory on disk +
-forgets it (guardrailed: only a `*.cutproj` dir, never the open project). To remove a
-single imported file from the open project, `media.remove {asset}` — the inverse of
-`media.import`: drops the asset + its regenerable proxy/thumbnails (the SOURCE file is
-kept), replay-safe, and refuses while clips, replacement backgrounds, recordings or ignored
-transcript ranges still refer to it. Keep the media or remove those uses before retrying;
-the asset removal itself is not undoable. Both relink replies list at most 200 affected
+forgets it (guardrailed: only a `*.cutproj` dir, never the open project).
+
+**Remove media with care.** `media.remove {asset}` removes the asset record
+and its derived files. Ordinary external originals stay on disk. Removing the
+last asset pointing to a project-owned file directly under `assets/generated`
+can also delete that source and its provenance sidecar. This cannot be undone.
+Confirm that the user wants those files removed before proceeding. If clips,
+replacement backgrounds, recordings or ignored transcript ranges still use
+the asset, keep it or resolve those uses first. Check `source_deleted`,
+`source_kept` (null on deletion) and `freed` before reporting what remains.
+
+Both relink replies list at most 200 affected
 locked tracks and report the omitted count as `locked_tracks_affected_more`. Track IDs
 are project data; display names are cleaned.
 
@@ -1192,14 +1221,13 @@ infer deletion authority from directory size, file age alone, or
 
 ### 2. Import and wait for perception
 
-`media.import {path}` returns `{asset_id, job_id, enrich_job}` — it registers the
-asset (one op) and kicks the import job **probe → auto-place →
-ready-to-edit** (fast). Proxy and filmstrip run in a separate `proxy_job`.
-Transcribe + perception run as a SEPARATE background
-**enrich** job (`enrich_job`) so slow transcription on long footage NEVER blocks
-editing (and a missing/failed sidecar degrades to a warning, not a failed
-import). Transcript-driven verbs (captions/cut_words/remove_fillers) need the
-ENRICH job finished — wait on `enrich_job`. Wait by either:
+`media.import {path}` returns `asset_id`, `job_id` and the registration op.
+Poll `jobs.status {job_id}` for the import job. Once it succeeds, check
+`result.result.ready_to_edit` in the full response. The same object supplies
+`enrich_job` and `proxy_job` when scheduled. Use those IDs for the separate
+background jobs. You can edit before the proxy is ready. For captions or
+transcript edits, wait for enrichment and check that a transcript is available.
+Use either of these ways to track each job.
 
 - polling `jobs.status {job_id}` (every 2–5 s, not a hot loop) until
   `state` is `done` or `failed`, or
@@ -1305,7 +1333,8 @@ uses one source range for both picture and linked audio at
 the current timeline playhead; it does not change Program playback while
 auditioning the source. Audio-bearing sources also expose the same cached
 `media.waveform` projection used by the timeline, with In/Out/current markers
-and pointer or keyboard seeking bound to the Source transport.
+and pointer or keyboard seeking bound to the Source transport. This is an
+internal UI operation. Use `inspect.media` for agent inspection.
 An online still image opens in that same monitor as an image preview. Choose a
 bounded `duration_ms` on one unlocked video destination for **Overwrite still**
 at the live playhead; the still surface has no source In/Out, transport, range
@@ -1338,12 +1367,11 @@ provenance, and live timeline occurrences distinct. Index entries stale against
 project metadata are excluded; a checked source changed on disk remains listed
 with `changed:true`, `available:false`, `cause`, and `suggested_action`. Do not
 preview that hit until the person resolves the source in Assets.
-Creating visual embeddings is separate: `media.index` is an advanced explicit
-API operation, not a Find moment control and not an Agent Chat route. It needs
-the local perception runtime and SigLIP2 model; ordinary installed mode uses
-the optional `torch` and `transformers` extras with `AutoModel`/`AutoProcessor`
-resolution for the default model. Cut has no separate SigLIP fetch/install
-flow. Do not represent **Prepare search** as triggering that work.
+The legacy `media.index` and `media.search` verbs are internal. Use
+`media.index_status` only to inspect existing visual indexes. **Prepare search**
+and `media.intelligence_rebuild` never create missing visual embeddings.
+If visual coverage is missing, search available evidence such as transcripts
+or markers and tell the person which sources you used.
 In Find → Moment, **Preview** opens the registered source at its anchor and
 **Timeline** jumps only to the nearest real occurrence in the active sequence.
 An offline or unused source remains an honest citation without a fabricated
@@ -1499,6 +1527,10 @@ error keeps its diagnostic in `cause` and supplies `suggested_action`: install o
 repair the captions tools in Settings > AI & transcription, or call `system.setup_perception`,
 wait for its job, then retry. This applies to `media.transcribe` and
 `media.perception`; inspect the completed job's error, not only its start reply.
+The ordinary `system.doctor` perception card reports `details.tier:"full"` for
+Full captions and transcription. With `warm_model:true`, setup checks the
+model, staging and download cache drives. On `not_enough_space`, relay the
+drive and space needed before retrying.
 Captions on Windows need the Microsoft Visual C++ Redistributable; ShellX Cut
 tells you when it is missing and gets it from Microsoft for you. It is ONE tool:
 doctor card `vc-runtime` (Windows only; `details`: `installed`, `version`,
@@ -1580,7 +1612,7 @@ reverse. Do not copy that mapping into clients.
 
 | Verb | Arguments | Result |
 |---|---|---|
-| `screen_record.zoom_list` | `{clip}` | `{clip,take,source:{w,h},duration_ms,segments:[segment & {timeline:{start_ms,end_ms}|null}],stale,applied_plan,pending_plan,missing_video,missing_video_reason,next_action}` |
+| `screen_record.zoom_list` | `{clip}` | `{clip,take,source:{w,h},duration_ms,segments:[segment & {timeline:{start_ms,end_ms}\|null}],stale,applied_plan,pending_plan,missing_video,missing_video_reason,next_action}` |
 | `screen_record.zoom_set` | `{clip,segments,rationale?}` | `{clip,segments,stale}`; empty disables zoom |
 | `screen_record.zoom_add` | `{clip,at_ms? or timeline_ms?,duration_ms?=2000,scale?=2,cx?,cy?}` | `{segment,stale}`; target defaults to pointer |
 | `screen_record.zoom_update` | `{clip,id,target?:"pointer",start_ms?,end_ms?,scale?,cx?,cy?,ramp_in_ms?,ramp_out_ms?}` | `{segment,stale}`; pins manual |
@@ -1597,6 +1629,9 @@ For zoom_add send EXACTLY ONE of recording `at_ms` or absolute project
 outside the clip refuse (move inside or use at_ms), and frozen stretches refuse
 (unfreeze or use at_ms). Returned segment times remain recording-clock ms.
 The default add is a two-second, 2× pointer-target zoom.
+Adding a zoom replaces any automatic zooms it overlaps. Overlapping a manual
+zoom is refused. Choose a free span or change that zoom with zoom_update.
+Automatic zooms end within the recording, including on older editable takes.
 
 `screen_record.zoom_update{clip,id,target:"pointer"}` resets cx/cy to the last
 recorded pointer sample at start_ms (center fallback), normalized and clamped at
@@ -1932,7 +1967,7 @@ the source RenderReceipt, or infer source/caption/word-cut/current-timeline fact
 |---|---|---|
 | `cut_on_word` | No EDL boundary lands inside a spoken word (boundaries vs STT word spans) | Any fail names the clip + at_ms — undo the bad op (`edit.restore` if latest, else `project.revert{to}`) + re-cut via transcript verb |
 | `lufs` | Integrated loudness + true peak vs target (applies only with `normalize_loudness` or an explicit content type for quality checks) | The measured number is a fact — report it even on pass (e.g. −16.2 LUFS, TP −1.8 dB) |
-| `caption_presence` | Captions exist where speech exists, and cue text is sane (`repeated_word_ratio` catches doubled-word generation) | Fail → re-run `captions.generate` or inspect the caption track |
+| `caption_presence` | Checks caption segments, overlap with media and cue text. Inspect the finished video to confirm visible captions (`repeated_word_ratio` catches doubled-word generation) | Fail → re-run `captions.generate` or inspect the caption track |
 | `black_or_frozen_frames` | No dead video in the output | Evidence points at timecodes — eyeball with `render.frame {at_ms}` |
 | `uniform_border` | No baked-in letterbox/pillarbox beyond tolerance | Fix the source with `edit.crop` to its perception `content_bbox`, or use deliberate `fit:"cover"` |
 | `silence_at_edges` | Output doesn't start/end on dead air | Usually a missed trim at timeline edges |
@@ -1941,14 +1976,14 @@ the source RenderReceipt, or infer source/caption/word-cut/current-timeline fact
 `verify.judge {render_id?, backend?}` is the perceptual visual review — a JOB
 (returns `{job_id}`). Its backend union remains Claude → Codex → Antigravity →
 Grok, but detection is not admission. Claude requires restricted Read capability
-at version 2.1.248 or later plus a safe copied-frame workspace; Grok requires
-version 1.0.21 or later with its no-model-tools policy. Codex supports
+at version 2.1.248 or later plus a safe copied-frame workspace. Grok must advertise the required judge flags and support the no-model-tools policy. Codex supports
 direct-frame review
 when Doctor reports `judge.codex.details.judge_ready:true` after image/schema
 and tool-free admission; finding the binary is insufficient. Antigravity
-remains unready for render judging. An explicit unready backend returns
-`status:"not_run"` with its recorded reason before review work; this does not
-alter Agent Chat or generation availability. Auto keeps that configured order,
+remains unready for render judging. A named provider excluded from the runtime
+can return `invalid_args` before a job. Resolve render and receipt errors
+first. An admitted request for an unready backend reports `status:"not_run"`
+with the reason. Chat and generation have separate readiness checks. Auto keeps that configured order,
 skips unready rungs, and may continue after an attempted ready-rung
 infrastructure error. A named backend never falls back. `not_run` means *not
 reviewed*, never *passed*; report its recorded reason and never fabricate
@@ -2145,7 +2180,7 @@ Retry clears the error and starts another attempt. Not now keeps the error visib
 - `ui.dismiss_note {job_id}` dismisses a status note listed in `ui.state.notices` after you have read it; the job record stays.
 - `ui.theme {theme:"dark"|"light"}` applies the selected window's appearance. Its reply has `window`; read `ui.state.theme` and `ui.state.state_window`. A current choice succeeds with `changed:false`.
 - `ui.keymap` reads and changes shortcuts in the selected window, applies presets, and transfers profile JSON without file paths. Its reply has `window`.
-- `ui.update` reads update status or asks the update server for the latest release. A check is rate-limited and never downloads or installs; changing update settings and installing need the person.
+- `ui.update` reads update status or asks the update server for the latest release. Follow `update.install` for the options currently available in About. Checks are rate-limited and never download or install updates. Only the person can install or change update settings.
 - To show a person where a control is, bring Cut's window forward with
   `ui.focus_window {}` if needed, then call `ui.open {panel:"assets"}`. Read
   `result.selector` from its reply and pass that exact value to
@@ -2182,10 +2217,10 @@ curl -s $V/project.create -d '{"name":"launch"}'
 # {"ok":true,"result":{"path":"…/launch.cutproj","project":{…}}}
 
 curl -s $V/media.import -d '{"path":"/home/example/footage/take3.mp4","rationale":"raw take"}'
-# {"ok":true,"result":{"asset_id":"a1","job_id":"job_001","enrich_job":"job_enrich","op":{…}},"op_ids":["op_000002"]}
+# {"ok":true,"result":{"asset_id":"a1","job_id":"job_001","op":{…}},"op_ids":["op_000002"]}
 
 curl -s $V/jobs.status -d '{"job_id":"job_001"}'   # poll 2-5s until state is done or failed
-# {"ok":true,"result":{"job_id":"job_001","kind":"import_chain","state":"done","outcome":"succeeded","progress":1.0}}
+# {"ok":true,"result":{"job_id":"job_001","kind":"import_chain","state":"done","outcome":"succeeded","result":{"ready_to_edit":true,"enrich_job":"job_enrich"}}}
 
 curl -s $V/jobs.status -d '{"job_id":"job_enrich"}' # wait for successful enrichment before transcript edits
 
@@ -2217,7 +2252,7 @@ curl -s $V/project.diff -d '{"from":"pre-edit","to":"rough-cut"}'
 curl -s $V/captions.generate -d '{"style_ref":"brand1","rationale":"YT captions"}'
 # {"ok":true,"result":{"track_id":"cap1","caption_count":42,"op":{…}},"op_ids":["op_000013"]}
 
-curl -s $V/render.final -d '{"rationale":"v1 render for review"}'
+curl -s $V/render.final -d '{"profile":"talking_head","normalize_loudness":-16,"rationale":"v1 render for review"}'
 # {"ok":true,"result":{"job_id":"job_002","render_id":"render_001"}}
 # wait for receipt_ready on WS (or poll jobs.status job_002, then verify.checks)
 
@@ -2226,11 +2261,12 @@ curl -s $V/verify.checks -d '{"render_id":"render_001"}'
 #   "output_hash":"sha256:…","duration_ms":46800,"pass":true,"checks":[
 #   {"name":"cut_on_word","pass":true,"details":"31 boundaries, min word-edge distance 46ms","evidence":"…"},
 #   {"name":"lufs","pass":true,"details":"integrated -16.2 LUFS (target -16 ±2 LU), true peak -1.8 dBTP","evidence":"…"},
-#   {"name":"caption_presence","pass":true,"details":"speech 0–61s, captions cover 98.7%","evidence":"…"},
+#   {"name":"caption_presence","pass":true,"details":"42 caption cues, no orphan cues","evidence":"…"},
 #   {"name":"black_or_frozen_frames","pass":true,"details":"none","evidence":"…"},
 #   {"name":"uniform_border","pass":true,"details":"max inset 0px (<=8px tol)","evidence":"…"},  # no baked-in letterbox
 #   {"name":"silence_at_edges","pass":true,"details":"lead-in 180ms, tail 240ms","evidence":"…"},
-#   {"name":"duration_matches_edl","pass":true,"details":"46.80s == 46.80s","evidence":"…"}]}}
+#   {"name":"duration_matches_edl","pass":true,"details":"46.80s == 46.80s","evidence":"…"},
+#   {"name":"silent_output","pass":true,"details":"sound detected","evidence":"…"}]}}
 
 curl -s $V/verify.judge -d '{"render_id":"render_001"}'
 # {"ok":true,"result":{"job_id":"job_003"}}   → jobs.status until done, then read result:
@@ -2240,9 +2276,10 @@ curl -s $V/export.srt -d '{}'                       # {"path":"…/exports/capti
 curl -s $V/export.xml -d '{"format":"fcpxml"}'      # {"path":"…/exports/timeline.fcpxml","format":"fcpxml"}
 ```
 
-Honest completion report: *"Rendered render_001.mp4 — all 7 receipt checks PASS
-(−16.2 LUFS, 14.3 s removed across 6 ops, diff reviewed); judge review not_run
-(no supported CLI/runtime available). SRT + FCPXML exported."*
+Read each result before counting it. List skipped, inapplicable and unmeasured checks separately.
+For the sample receipt above, report *"Rendered render_001.mp4. All 8 measured checks passed.
+The output measured −16.2 LUFS. Reviewed the diff and removed 14.3 s across 6 edits.
+Judge review was unavailable. Exported SRT and FCPXML."*
 
 ## Anti-patterns
 
@@ -2289,16 +2326,16 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 
 | Tool or condition | Needed for | Get it |
 |---|---|---|
-| Video processing (FFmpeg) `ffmpeg` | Import and relink media; Transcription; Silences, scenes, beats and loudness; Word edits, transcript search, chapters and generated captions; Speaker labels; Dubbing; Motion tracking and the visual search index; Remove background; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg"}`; Download (`ui.open {panel:"settings-video-performance"}`); FFmpeg has a separate license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html); tell the person which license applies. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first.; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
+| Video processing (FFmpeg) `ffmpeg` | Import and relink media; Transcription; Silences, scenes, beats and loudness; Word edits, transcript search, chapters and generated captions; Speaker labels; Dubbing; Motion tracking and internal visual indexing; Remove background; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg"}`; Download (`ui.open {panel:"settings-video-performance"}`); FFmpeg has a separate license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html); tell the person which license applies. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first.; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
 | Media inspection (ffprobe) `ffprobe` | Import and relink media; Word edits, transcript search, chapters and generated captions; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg"}`; Download (`ui.open {panel:"settings-video-performance"}`); comes with FFmpeg: the same download and separate license as FFmpeg; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
 | Stabilization in FFmpeg (vid.stab) `ffmpeg_vidstab` | Stabilize | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed (on a Mac: Homebrew's ffmpeg-full); the steps are in system.doctor's ffmpeg card, details.setup |
 | Caption burn-in in FFmpeg (libass) `ffmpeg_libass` | Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed; the steps are in system.doctor's ffmpeg card, details.setup |
 | Color management in FFmpeg (zimg) `ffmpeg_zimg` | Project color management (optional); Preview frames, comparisons, timeline contact sheets and scopes (optional); Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed; the steps are in system.doctor's ffmpeg card, details.setup |
 | Faster exports (GPU encoder) `gpu_encoder` | Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); needs a supported graphics card, its driver and an FFmpeg built with its encoder; the steps are in system.doctor's gpu-encode card, details.enable_help |
 | GPU render path (CUDA) `cuda_render` | Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); needs an NVIDIA GPU with its driver and an FFmpeg with CUDA filters |
-| Captions and transcription `captions_runtime` | Transcription; Silences, scenes, beats and loudness; Translation of captions and transcripts; Speaker labels; Dubbing; Motion tracking and the visual search index; Smart reframe and directed cuts; Output checks; Import and relink media (optional); Redaction (blur or cover a region, faces, text) (optional); Visual search (optional); Export and render (optional) | `system.setup_perception`; Install captions (`ui.open {panel:"settings-ai-transcription"}`); a download of several hundred MB that needs no Python of the person's own. On macOS and Linux it needs no administrator permission; on Windows Microsoft's Visual C++ runtime must be installed first (its own Install in the same Settings page), and Windows asks for administrator permission for that step. Tools that were already set up but could not run need repair; read the original reason in the tools report instead of treating them as a missing optional install |
+| Captions and transcription `captions_runtime` | Transcription; Silences, scenes, beats and loudness; Translation of captions and transcripts; Speaker labels; Dubbing; Motion tracking and internal visual indexing; Smart reframe and directed cuts; Output checks; Import and relink media (optional); Redaction (blur or cover a region, faces, text) (optional); Internal visual search (optional); Export and render (optional) | `system.setup_perception`; Install captions (`ui.open {panel:"settings-ai-transcription"}`); a download of several hundred MB that needs no Python of the person's own. On macOS and Linux it needs no administrator permission; on Windows Microsoft's Visual C++ runtime must be installed first (its own Install in the same Settings page), and Windows asks for administrator permission for that step. Tools that were already set up but could not run need repair; read the original reason in the tools report instead of treating them as a missing optional install |
 | Speech-to-text model `speech_model` | Transcription | `system.setup_perception`; Install captions (`ui.open {panel:"settings-ai-transcription"}`); comes with Install captions; system.set_stt_model chooses the model |
-| Microsoft Visual C++ Redistributable `vc_runtime` (windows) | Transcription; Silences, scenes, beats and loudness; Motion tracking and the visual search index; Smart reframe and directed cuts; Setup and environment | `system.fetch_tool {"tool":"vc-runtime"}`; Install (`ui.open {panel:"settings-ai-transcription"}`); Microsoft's own installer from Microsoft (aka.ms/vc14), checked for Microsoft's signature; Windows asks for administrator permission; or install it from https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist; license: Microsoft Software License Terms for the Microsoft Visual C++ Redistributable (https://aka.ms/VCRedistLicense) |
+| Microsoft Visual C++ Redistributable `vc_runtime` (windows) | Transcription; Silences, scenes, beats and loudness; Motion tracking and internal visual indexing; Smart reframe and directed cuts; Setup and environment | `system.fetch_tool {"tool":"vc-runtime"}`; Install (`ui.open {panel:"settings-ai-transcription"}`); Microsoft's own installer from Microsoft (aka.ms/vc14), checked for Microsoft's signature; Windows asks for administrator permission; or install it from https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist; license: Microsoft Software License Terms for the Microsoft Visual C++ Redistributable (https://aka.ms/VCRedistLicense) |
 | Background removal `matte_runtime` | Remove background | `system.setup_matte`; Install (`ui.open {panel:"settings-ai-transcription"}`); license: GPL-3.0 (RobustVideoMatting upstream code) (https://www.gnu.org/licenses/gpl-3.0.html) |
 | Premium background removal `matte_premium` | Remove background (optional) | `system.setup_matte {"model":"matanyone"}`; Install premium (`ui.open {panel:"settings-ai-transcription"}`); Premium has a separate license: S-Lab License 1.0 (non-commercial use), https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt. It needs an NVIDIA GPU; license: S-Lab License 1.0 (non-commercial) (https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt) |
 | Render review (a signed-in agent CLI) `review_judge` | Render review | the person installs the CLI and signs in to it themselves; Cut never signs in for anyone. Then Re-scan (system.doctor {refresh:true}) |
@@ -2307,7 +2344,7 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 | Dubbing service `dub_service` | Dubbing | start the dubbing service and set its address (CUT_DUB_ENDPOINT); see system.doctor's dub card |
 | Speaker labeling service `diarize_service` | Speaker labels | start the speaker labeling service and set its address (CUT_DIARIZE_ENDPOINT); see system.doctor's diarize card |
 | ShellX Motion `motion_runtime` | ShellX Motion templates and tracking | `system.motion_status`; ShellX Motion is installed separately |
-| An open project `open_project` | Project, sequences, history and timeline edits; Project color management; Import and relink media; Transcription; Silences, scenes, beats and loudness; Edits from the analysis (scenes, beats, silences, emphasis, speaker energy); Word edits, transcript search, chapters and generated captions; Translation of captions and transcripts; Speaker labels; Dubbing; Motion tracking and the visual search index; Redaction (blur or cover a region, faces, text); Visual search; Remove background; Color match, auto balance and multicam audio sync; Stabilize; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Agent Chat conversation history; Stock media and b-roll; ShellX Motion templates and tracking; Screen recording; Recording results and recovery; Voiceover | `project.open`; open or create a project (project.open {path} or project.create {name}) |
+| An open project `open_project` | Project, sequences, history and timeline edits; Project color management; Import and relink media; Transcription; Silences, scenes, beats and loudness; Edits from the analysis (scenes, beats, silences, emphasis, speaker energy); Word edits, transcript search, chapters and generated captions; Translation of captions and transcripts; Speaker labels; Dubbing; Motion tracking and internal visual indexing; Redaction (blur or cover a region, faces, text); Internal visual search; Remove background; Color match, auto balance and multicam audio sync; Stabilize; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Agent Chat conversation history; Stock media and b-roll; ShellX Motion templates and tracking; Screen recording; Recording results and recovery; Voiceover | `project.open`; open or create a project (project.open {path} or project.create {name}) |
 | A usable export folder `export_folder` | Export and render; Recording results and recovery | `project.set_output_dir`; choose another export folder, or clear the choice to use the project's exports folder |
 | Free disk space `disk_space` | Setup and environment; Export and render (optional) | `project.cache_purge`; free space on the drive; Settings > Health & recovery can preview and remove Cut's aged cache files (Preview cache cleanup) |
 | A transcript of the asset `transcript` | Word edits, transcript search, chapters and generated captions; Translation of captions and transcripts; Dubbing; Output checks | `media.transcribe`; a transcript is made after a clip is imported while Captions and transcription is installed. A person can select a clip and use Transcript Tools > Transcribe clip or Transcribe again. Repeating transcription replaces the previous transcript after confirmation in the app. |
@@ -2316,7 +2353,7 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 | Microphone access `microphone_permission` | Voiceover; Screen recording (optional) | a person must allow it in the system's privacy settings (Windows: Settings > Privacy & security > Microphone; macOS: Privacy & Security > Microphone) |
 | System sound capture `system_audio` | Screen recording (optional) | a person must allow it (macOS asks separately for Audio Capture) |
 | The editor window `ui_client` | Driving the editor window | open the app; system.doctor gives the local address to open in a browser |
-| Internet connection `network` | Stock media and b-roll; Setup and environment; Visual search (optional) | connect to the internet and retry |
+| Internet connection `network` | Stock media and b-roll; Setup and environment; Internal visual search (optional) | connect to the internet and retry |
 <!-- generated:requirements:end -->
 
 For the screen recording permission on a Mac, the Record page's capture-readiness card (shown when the check says permission is needed) has a button, "Ask and open privacy settings". It asks macOS for screen recording access once per run of Cut, and only when access is not already granted, then opens System Settings > Privacy & Security > Screen & System Audio Recording. The grant itself is always the person's: no verb presses the button or grants access. On Windows the same button reads "Open privacy settings" and only opens the page; on Linux it is not offered. After the person allows Cut, Cut must be quit and reopened, and the check run again (`screen_record.doctor {mode:"status"}` reads the result).
@@ -2327,7 +2364,7 @@ For `assets.generate`, a known missing or signed-out provider is refused before 
 
 When every delivery in `render.queue` fails, the queue job keeps the first refusal code, cause, and suggested action; inspect its delivery results for the others.
 
-When scene markers or capture markers cannot be added, inspect their `errors` for the cause and suggested action. If system audio import fails during `screen_record.polish`, the refusal keeps the import error details.
+When scene markers or capture markers cannot be added, inspect their `errors` for the cause and suggested action. If computer sound import fails during `screen_record.polish`, the refusal keeps the import error details.
 
 `edit.insert` refuses an audio-track insert with `invalid_args` when the source probe explicitly says `has_audio:false`; choose a source with audio or a video track. Unknown audio facts are not treated as soundless. Existing projects with such clips can still open.
 

@@ -7,13 +7,14 @@ import { useMediaUrl } from '../../lib/MediaImage'
 import { openFreshMediaLink } from '../../lib/MediaDownloadLink'
 import { callVerb, exportUrl, type Comment, type Project } from '../../lib/client'
 import { messageWithNextStep } from '../../lib/jobFailureText'
-import { createCommentChatTimelineTarget } from '../../lib/chatTimelineTarget'
+import { commentTargetConflicts, createCommentChatTimelineTarget, type ChatTimelineTarget } from '../../lib/chatTimelineTarget'
 import { resolveCommentTime, type ResolvedCommentTime } from '../../lib/commentAnchors'
 import { pickReviewFeedback } from '../../lib/tauri'
 import { Availability, AvailabilityGroup, availabilitySentence, explainIfUnavailable, useAvailability, useControl } from '../../lib/availability'
 import { Button, IconButton, Tabs } from '../../ds/controls'
 import { TextField } from '../../ds/inputs'
 import { Panel } from '../../ds/containers'
+import { Dialog } from '../../ds/overlays'
 import { EmptyState } from '../../ds/feedback'
 import { humanFailureMessage, publishUserActionDone, publishUserActionHint, publishUserActionMessage } from '../../lib/userActionFeedback'
 import { stepFor } from '../drawers/StartState'
@@ -53,6 +54,7 @@ export default function Comments({
   const [filter, setFilter] = useState<Filter>('all')
   const [text, setText] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
+  const [pending, setPending] = useState<{ target: ChatTimelineTarget; text: string; conflicts: string[] } | null>(null)
   const [handoffBusy, setHandoffBusy] = useState<'export' | 'import' | null>(null)
   const [reviewPackage, setReviewPackage] = useState<string | null>(null)
   const reviewPackageUrl = useMediaUrl(reviewPackage)
@@ -72,9 +74,9 @@ export default function Comments({
     .map((comment) => ({
       comment,
       time: resolveCommentTime(project, comment),
-      target: createCommentChatTimelineTarget({ project, comment, selectedClipIds, selectedRange }),
+      target: createCommentChatTimelineTarget({ project, comment }),
     }))
-    .sort((a, b) => a.time.atMs - b.time.atMs), [comments, filter, project, selectedClipIds, selectedRange])
+    .sort((a, b) => a.time.atMs - b.time.atMs), [comments, filter, project])
 
   const add = useCallback(async () => {
     const value = text.trim()
@@ -118,17 +120,24 @@ export default function Comments({
     done(`Imported ${count} review ${count === 1 ? 'note' : 'notes'}.`)
   }, [handoffBusy, project, importAvailability.state])
 
-  const askAgent = useCallback((comment: Comment) => {
-    const target = createCommentChatTimelineTarget({ project, comment, selectedClipIds, selectedRange })
-    if (!target) return hint('Open the project first.')
+  const sendComment = (target: ChatTimelineTarget, text: string) => {
+    setPending(null)
+    if (project?.project_revision !== target.project_revision ||
+        project.project_identity?.origin_path_sha256 !== target.project_identity.origin_path_sha256 ||
+        !comments.some(comment => comment.id === target.comment_id && comment.text === text)) {
+      return hint('The project changed. Open the comment again to check its timing.')
+    }
     document.dispatchEvent(new CustomEvent('cut:open-chat', {
-      detail: {
-        prompt: `Make this change: ${comment.text}`,
-        target,
-        submit: true,
-      },
+      detail: { prompt: `Make this change: ${text}`, target, submit: true },
     }))
-  }, [project, selectedClipIds, selectedRange])
+  }
+
+  const askAgent = (comment: Comment, target: ChatTimelineTarget | null) => {
+    if (!target) return hint('Open the project first.')
+    const conflicts = commentTargetConflicts(target, { project, selectedClipIds, selectedRange })
+    if (conflicts.length) setPending({ target, text: comment.text, conflicts })
+    else sendComment(target, comment.text)
+  }
 
   useEffect(() => {
     if (!focus?.id) return
@@ -222,9 +231,22 @@ export default function Comments({
             )}
           </div>
         ) : shown.map(({ comment, time, target }) => (
-          <CommentRow key={comment.id} comment={comment} time={time} targetLabel={target?.label ?? null} selected={selected === comment.id} onToggle={() => setSelected((current) => current === comment.id ? null : comment.id)} onSeek={() => onSeek(time.atMs)} onAskAgent={() => askAgent(comment)} onDone={() => void resolve(comment.id, comment.status === 'addressed' ? 'open' : 'addressed')} onDismiss={() => void resolve(comment.id, comment.status === 'dismissed' ? 'open' : 'dismissed')} />
+          <CommentRow key={comment.id} comment={comment} time={time} targetLabel={target?.label ?? null} selected={selected === comment.id} onToggle={() => setSelected((current) => current === comment.id ? null : comment.id)} onSeek={() => onSeek(time.atMs)} onAskAgent={() => askAgent(comment, target)} onDone={() => void resolve(comment.id, comment.status === 'addressed' ? 'open' : 'addressed')} onDismiss={() => void resolve(comment.id, comment.status === 'dismissed' ? 'open' : 'dismissed')} />
         ))}
       </div>
+      {pending && (
+        <Dialog size="sm" role="alertdialog" title="Use the comment’s timing?" data-cut-comment-target-conflict
+          description="The timeline selection differs. Agent Chat will use the comment’s timing and can edit the project."
+          onClose={() => setPending(null)}
+          closeProps={{ 'data-cut-comment-target-close': '' }}
+          footer={<>
+            <Button data-autofocus data-cut-comment-target-cancel onClick={() => setPending(null)}>Cancel</Button>
+            <Button variant="primary" data-cut-comment-target-confirm onClick={() => sendComment(pending.target, pending.text)}>Use comment</Button>
+          </>}>
+          <strong>{pending.target.label}</strong>
+          {pending.conflicts.map(label => <div key={label}>{label}</div>)}
+        </Dialog>
+      )}
     </Panel>
     </AvailabilityGroup>
   )

@@ -28,7 +28,5 @@ export const editingRules: readonly AvailabilityRule[] = [
   { id: 'history.seek', family: 'kind', sentence: 'This edit has no position on the timeline.',
     absent: (_, s) => s.operation?.timelinePosition === null },
   { id: 'manual.editor-target', family: 'kind', sentence: 'This article has no control to show in the editor.',
-    absent: (_, s) => s.article?.editorTarget === false && s.article.featureId !== 'cut.top.export.archive' },
-  { id: 'manual.archive', family: 'system', sentence: 'Archive export is not available in this release.',
-    absent: (_, s) => s.article?.featureId === 'cut.top.export.archive' },
+    absent: (_, s) => s.article?.editorTarget === false },
 ]

@@ -49,7 +49,7 @@ for (const file of ['Clips/index.tsx', 'Kinetic/index.tsx', 'Review/QC.tsx', 'Ti
   assert.match(readFileSync(new URL(`../src/panels/${file}`, import.meta.url), 'utf8'), /noTranscriptKind/, file)
 }
 
-// The place the pane is (WP20): an empty place with its starting action until a file has words.
+// Show the starting action until a file has a transcript.
 import { transcriptPlace } from '../src/panels/Transcript/transcriptAvailability'
 const base = { hasProject: true, hasAssets: true, hasWords: false, captionsReady: true, transcribingNow: false }
 assert.equal(transcriptPlace({ ...base, hasProject: false }), 'no-project')

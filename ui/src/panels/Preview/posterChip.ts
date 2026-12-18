@@ -17,7 +17,7 @@ export interface PosterChip {
   /** Quiet note (not work in progress): drawn without the pulsing accent. */
   note: boolean
   /** Which state, for the debug selector. */
-  kind: 'proxy' | 'composed' | 'live-failed' | 'end' | 'gap'
+  kind: 'proxy' | 'composed' | 'live-failed' | 'end' | 'gap' | 'pending'
   assetId?: string
 }
 
@@ -32,6 +32,7 @@ export interface PosterChipInput {
   imageAssets: ReadonlySet<string>
   /** No still is visible while its frame request has failed. */
   frameFailed?: boolean
+  pendingEnd?: boolean
   /** Overlay video layers drawn above the base at the playhead. */
   overlayCount: number
 }
@@ -50,6 +51,9 @@ function baseClipAsset(project: Project, atMs: number): string | null {
 
 /** The chip for a poster frame, or null when the frame needs no explanation. */
 export function posterChip(input: PosterChipInput): PosterChip | null {
+  if (input.pendingEnd) {
+    return { label: 'LOADING LAST FRAME…', title: 'The exact last frame is still loading.', note: true, kind: 'pending' }
+  }
   if (input.proxyBuilding) {
     return { label: 'PROXY RENDERING…', title: 'Building a smooth preview of this clip.', note: false, kind: 'proxy' }
   }

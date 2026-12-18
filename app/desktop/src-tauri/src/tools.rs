@@ -42,13 +42,13 @@ pub const ENV_FFMPEG_DIR: &str = "SHELLX_CUT_FFMPEG_DIR";
 /// highest-precedence rung (cut-media toolpath ENV_FFMPEG). The shell only
 /// VALIDATES it for honest reporting; the spawned engine reads it itself.
 pub const ENV_FFMPEG_EXE: &str = "SHELLX_CUT_FFMPEG";
-/// Env var: explicit full path to the ffprobe executable. A Runner-pinned
+/// Env var: explicit full path to the ffprobe executable. A pinned
 /// bundle always supplies this independently of ffmpeg.
 pub const ENV_FFPROBE_EXE: &str = "SHELLX_CUT_FFPROBE";
 /// Env var the perception sidecar reads to locate instruments.py + the venv.
 pub const ENV_SIDECAR_DIR: &str = "SHELLX_CUT_SIDECAR_DIR";
 
-// The focused resolver tests update the shared Runner locator. Keep every
+// The focused resolver tests update the shared runtime locator. Keep every
 // module's environment mutation serial so parallel tests cannot cross-read it.
 #[cfg(test)]
 static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -60,7 +60,7 @@ pub(super) fn lock_test_env() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The desktop's independent observation of the Runner-provided runtime.
+/// The desktop's independent observation of the prepared runtime.
 /// The shell retains it with its normal tool resolution so it can refuse a
 /// present but malformed locator before spawning cutd.
 #[derive(Debug, Clone, Default)]
@@ -157,8 +157,7 @@ fn native_runtime_resolution(
         }
         Ok(Some(schema)) if schema != CONTEXT_CONTRACT => {
             return NativeRuntimeResolution::Rejected {
-                reason: "Runner native runtime context schema is not supported by ShellX Cut"
-                    .into(),
+                reason: "Native runtime context schema is not supported by ShellX Cut".into(),
             };
         }
         Err(reason) => {
@@ -445,8 +444,8 @@ pub struct ToolResolution {
     /// Which ladder rung satisfied ffmpeg detection:
     /// "runner-pinned-bundle" | "env" | "manual-override" |
     /// "bundled-or-appdata" | "system-dir" | "path" | "missing". Reported
-    /// in logs + tools-doctor so a QA log line
-    /// like ffmpeg_ok=true is auditable to its source.
+    /// in logs and tools-doctor. The prepared bundle retains its deprecated
+    /// source label through 0.6.207 for existing receipt readers.
     pub ffmpeg_source: &'static str,
     /// Directory holding the perception sidecar payload (instruments.py + venv).
     pub sidecar_dir: Option<PathBuf>,
@@ -454,13 +453,13 @@ pub struct ToolResolution {
     pub sidecar_ok: bool,
     /// Typed native runtime state independently resolved by the desktop.
     pub native_runtime: NativeRuntimeResolution,
-    /// Typed Runner-pinned ffmpeg+ffprobe observation. When a context is
+    /// Typed pinned ffmpeg+ffprobe observation. When a context is
     /// present it is a hard launch gate; ordinary discovery is not a fallback.
     pub pinned_executable_bundle: PinnedExecutableBundleResolution,
 }
 
 #[derive(Debug, Clone)]
-enum RunnerContextLookup {
+enum RuntimeContextLookup {
     SystemEnv,
     #[cfg(test)]
     Fixed {
@@ -475,7 +474,7 @@ enum RunnerContextLookup {
 /// Homebrew directories, user AppData, or ambient environment variables.
 #[derive(Debug, Clone)]
 pub(crate) struct ToolLookup {
-    runner_context: RunnerContextLookup,
+    runtime_context: RuntimeContextLookup,
     pub(crate) ffmpeg_exe: Option<std::ffi::OsString>,
     pub(crate) ffmpeg_dir: Option<std::ffi::OsString>,
     pub(crate) cut_home: Option<std::ffi::OsString>,
@@ -495,7 +494,7 @@ impl ToolLookup {
         #[cfg(not(target_os = "macos"))]
         let system_tool_dirs = Vec::new();
         Self {
-            runner_context: RunnerContextLookup::SystemEnv,
+            runtime_context: RuntimeContextLookup::SystemEnv,
             ffmpeg_exe: std::env::var_os(ENV_FFMPEG_EXE),
             ffmpeg_dir: std::env::var_os(ENV_FFMPEG_DIR),
             cut_home: std::env::var_os("SHELLX_CUT_HOME"),
@@ -510,7 +509,7 @@ impl ToolLookup {
     #[cfg(test)]
     pub(crate) fn isolated(appdata_root: &Path) -> Self {
         Self {
-            runner_context: RunnerContextLookup::Fixed {
+            runtime_context: RuntimeContextLookup::Fixed {
                 native_runtime: NativeRuntimeResolution::Absent,
                 pinned_executable_bundle: PinnedExecutableBundleResolution::Absent,
             },
@@ -547,9 +546,9 @@ impl ToolResolution {
         resource_dir: &Path,
         lookup: &ToolLookup,
     ) -> Self {
-        let (native_runtime, pinned_executable_bundle) = match &lookup.runner_context {
-            RunnerContextLookup::SystemEnv => {
-                // One fixed Runner locator can carry either the historical Python v1
+        let (native_runtime, pinned_executable_bundle) = match &lookup.runtime_context {
+            RuntimeContextLookup::SystemEnv => {
+                // One runtime locator can carry either the historical Python v1
                 // context or the selected generic executable bundle. Discriminate the
                 // bounded envelope before invoking a typed parser so either supported
                 // schema does not make the other consumer reject it.
@@ -563,7 +562,7 @@ impl ToolResolution {
                 )
             }
             #[cfg(test)]
-            RunnerContextLookup::Fixed {
+            RuntimeContextLookup::Fixed {
                 native_runtime,
                 pinned_executable_bundle,
             } => (native_runtime.clone(), pinned_executable_bundle.clone()),
@@ -762,7 +761,7 @@ impl ToolResolution {
         lines.join("\n\n")
     }
 
-    /// Apply only pre-verified Runner bundle paths to a spawned engine. In the
+    /// Apply only pre-verified bundle paths to a spawned engine. In the
     /// normal no-bundle case this preserves the existing directory hand-off and
     /// all ordinary end-user resolution/download behavior.
     pub fn apply_engine_tool_overrides(&self, command: &mut std::process::Command) {
@@ -871,6 +870,7 @@ mod tests {
     #[test]
     fn native_runtime_resolution_accepts_pins_and_rejects_a_present_bad_locator() {
         let _guard = lock_test_env();
+        assert_eq!(CONTEXT_ENV, "RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT");
         let _restore = EnvRestore::capture(&[CONTEXT_ENV]);
         let temp = std::env::temp_dir().join(format!(
             "scut-native-runtime-resolution-{}",

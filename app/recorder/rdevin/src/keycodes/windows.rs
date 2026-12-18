@@ -2,7 +2,6 @@ use crate::rdevin::Key;
 
 macro_rules! decl_keycodes {
     ($($key:ident, $code:literal, $scancode:literal),*) => {
-        //TODO: make const when rust lang issue #49146 is fixed
         pub fn code_from_key(key: Key) -> Option<u32> {
             match key {
                 $(
@@ -13,7 +12,6 @@ macro_rules! decl_keycodes {
             }
         }
 
-        //TODO: make const when rust lang issue #49146 is fixed
         pub fn key_from_code(code: u32) -> Key {
             #[allow(unreachable_patterns)]
             match code {
@@ -74,8 +72,6 @@ macro_rules! decl_keycodes {
         }
     };
 }
-
-// TODO: 0
 
 // https://docs.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes
 // https://learn.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input

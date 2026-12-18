@@ -6,6 +6,8 @@
 
 import { useId, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, Eye, Grid2x2, List, Lock, Magnet, Play, Scissors, SkipBack, SkipForward, Trash2, Undo2, Volume2, VolumeX, X } from 'lucide-react'
+import { Icon } from '../../icons'
+import { TemporalPoint, TemporalRange } from '../../components/TemporalNavigation'
 import { AvailabilityGroup, useControl } from '../../lib/availability/Greying'
 import { greyAnswer } from '../../lib/availability/greyRules'
 import type { GreyAnswer } from '../../lib/availability/types'
@@ -14,10 +16,13 @@ import { Badge, type BadgeStatus } from './Badge'
 import { Button, type ButtonVariant } from './Button'
 import { Checkbox } from './Checkbox'
 import { Chip } from './Chip'
+import { InlineWord } from './InlineWord'
 import { IconButton, type IconButtonVariant } from './IconButton'
+import { EdgeTab } from './EdgeTab'
 import { Kbd } from './Kbd'
 import { Radio, RadioGroup } from './Radio'
 import { RecordDot } from './RecordDot'
+import { RulerGuide, RulerPin } from './RulerPin'
 import { Segmented } from './Segmented'
 import { SplitButton } from './SplitButton'
 import { Switch } from './Switch'
@@ -183,6 +188,17 @@ export const sheet: SheetFamily = {
       wide: true,
     },
     {
+      id: 'controls/temporal-navigation', title: 'Seek a point or range, keyboard focus, unavailable seek and read-only source range',
+      render: () => row(
+        <TemporalPoint atMs={3456} onActivate={noop} />,
+        <TemporalRange rangeMs={[8430, 11500]} onActivate={noop} />,
+        <TemporalPoint atMs={15300} onActivate={noop} className="ds-sheet-force-focus" />,
+        <TemporalRange rangeMs={[17770, 19300]} onActivate={noop} availability={NO_PROJECT} />,
+        <TemporalRange rangeMs={[22000, 24600]} separator="–" />,
+      ),
+      wide: true,
+    },
+    {
       id: 'controls/button-narrow', title: 'Button in a narrow parent: a long label is cut with an ellipsis and its full text is the tooltip',
       render: () => (
         <div className="ds-sheet__narrow">
@@ -194,12 +210,12 @@ export const sheet: SheetFamily = {
       ),
     },
     {
-      id: 'controls/iconbutton-variants', title: 'Icon button, every variant at xs 24, sm 28, md 32, lg 40, and round',
+      id: 'controls/iconbutton-variants', title: 'Icon button, every variant at track 20 × 18, xs 24, sm 28, md 32, lg 40, and round',
       render: () => (
         <div className="ds-sheet__col">
           {ICON_VARIANTS.map((variant) => (
             <div key={variant} className="ds-sheet__row">
-              {(['xs', 'sm', 'md', 'lg'] as const).map((size) => <IconButton key={size} label={`${variant} ${size}`} icon={<Play />} variant={variant} size={size} />)}
+              {(['track', 'xs', 'sm', 'md', 'lg'] as const).map((size) => <IconButton key={size} label={`${variant} ${size}`} icon={<Play />} variant={variant} size={size} />)}
               <IconButton label={`${variant} round`} icon={<Play />} variant={variant} round />
             </div>
           ))}
@@ -221,6 +237,20 @@ export const sheet: SheetFamily = {
         </div>
       ),
       wide: true,
+    },
+    {
+      id: 'controls/iconbutton-track', title: 'Track controls in a narrow rail',
+      render: () => (
+        <div className="ds-sheet__narrow">
+          {row(
+            <IconButton size="track" label="Listen" icon={<Play />} />,
+            <IconButton size="track" label="Mute" icon={<VolumeX />} pressed />,
+            <IconButton size="track" label="Solo" glyph="S" className="ds-sheet-force-focus" />,
+            <IconButton size="track" label="Record voiceover" variant="record" availability={LOCKED} />,
+            <IconButton size="track" label="Preparing audio" icon={<Play />} busy />,
+          )}
+        </div>
+      ),
     },
     {
       id: 'controls/toolbar', title: 'Toolbar: one tab stop, arrows move, a grayed button stays an item (focus it with Tab, then the arrow keys)',
@@ -329,6 +359,27 @@ export const sheet: SheetFamily = {
         </div>
       ),
     },
+    {
+      id: 'controls/inline-word', title: 'Transcript words with playhead, focus, dragged selection and source edits',
+      render: () => {
+        const events = { onMouseDown: noop, onMouseEnter: noop, onActivate: noop }
+        return (
+          <div>
+            <InlineWord {...events} label="Open source at Regular">Regular</InlineWord>
+            <InlineWord {...events} label="Open source at Active" active>Active</InlineWord>
+            <InlineWord {...events} label="Open source at Focused" className="ds-sheet-force-focus">Focused</InlineWord>
+            <InlineWord {...events} label="Select Dragged" selected>Dragged</InlineWord>
+            <InlineWord {...events} label="Select range" selected>range</InlineWord>
+            <InlineWord {...events} label="Open source at Pending" pending>Pending</InlineWord>
+            <InlineWord {...events} label="Open source at Filler" filler>Filler</InlineWord>
+            <InlineWord {...events} label="Open source at Muted" muted>Muted</InlineWord>
+            <InlineWord {...events} label="Open source at Ignored" ignored>Ignored</InlineWord>
+            <InlineWord {...events} label="Removed" removed>Removed</InlineWord>
+          </div>
+        )
+      },
+      wide: true,
+    },
     { id: 'controls/chip-states', title: 'Chip: filter off and on, count, sm, removable, info, a plain action chip', render: () => <ChipDemo />, wide: true },
     {
       id: 'controls/chip-greyed', title: 'Chip: grayed (off and on), busy, long label in a narrow parent',
@@ -342,6 +393,38 @@ export const sheet: SheetFamily = {
         </div>
       ),
       wide: true,
+    },
+    {
+      id: 'controls/status-actions', title: 'Setup, live jobs, recovery and render checks at full and narrow widths',
+      wide: true,
+      render: () => (
+        <div className="ds-sheet__col">
+          <div className="ds-sheet__row">
+            <Chip icon={<Icon name="success" tone="success" />} onClick={noop}>Setup ready</Chip>
+            <Badge status="running">Updating recording video · 40% complete</Badge>
+            <IconButton size="xs" icon={<X />} label="Cancel updating recording video" onClick={noop} />
+            <Badge status="error">Failed recording export</Badge>
+            <Button size="sm" variant="quiet" onClick={noop}>Review</Button>
+          </div>
+          <div className="ds-sheet__row">
+            <Badge>No renders yet</Badge>
+            <Chip icon={<Icon name="success" tone="success" />} onClick={noop}>6.0s · all checks pass</Chip>
+            <Chip data-result="unmeasured" icon={<Icon name="warning" tone="warn" />} onClick={noop}>6.0s · 2 unmeasured</Chip>
+            <Chip data-result="waived" icon={<Icon name="warning" tone="warn" />} onClick={noop}>6.0s · 1 waived</Chip>
+            <Chip icon={<Icon name="error" tone="danger" />} onClick={noop}>6.0s · 1 failed</Chip>
+          </div>
+          <div className="ds-sheet__row">
+            <Chip icon={<Icon name="spinner" />} onClick={noop}>Checking setup…</Chip>
+            <Badge status="error">Recording preparation finished with problems</Badge>
+            <Button size="sm" variant="quiet" onClick={noop}>Details</Button>
+            <IconButton size="xs" icon={<X />} label="Dismiss recording preparation failure" onClick={noop} />
+            <Button size="sm" variant="quiet" onClick={noop}>+4 more failed</Button>
+          </div>
+          <div className="ds-sheet__narrow">
+            <Chip icon={<Icon name="warning" tone="warn" />} onClick={noop}>6.0s · 2 unmeasured (captions and transcription were not installed at render time)</Chip>
+          </div>
+        </div>
+      ),
     },
     {
       id: 'controls/badge', title: 'Badge, every status at sm 20 and md 24 (the word is mandatory; recording is a neutral badge with the dot)',
@@ -361,6 +444,22 @@ export const sheet: SheetFamily = {
         </div>
       ),
       wide: true,
+    },
+    {
+      id: 'controls/ruler-pins', title: 'Ruler pins in a narrow timeline. Comments above, editable and fixed markers below.',
+      render: () => (
+        <div className="ds-sheet__narrow" style={{ position: 'relative', height: 28 }}>
+          <RulerPin kind="comment" aria-label="Review comment" className="ds-sheet-force-focus" style={{ left: 16 }} />
+          <RulerPin kind="comment" aria-label="Addressed comment" addressed style={{ left: 64 }} />
+          <RulerPin kind="comment" aria-label="Original clip missing" stale style={{ left: 112 }} />
+          <RulerPin kind="marker" aria-label="Marker menu" aria-expanded={false} className="ds-sheet-force-focus" style={{ left: 16 }} />
+          <RulerPin kind="marker" aria-label="Active marker menu" aria-expanded style={{ left: 40 }} />
+          <RulerPin kind="marker" aria-label="Moving marker" dragging style={{ left: 64 }} />
+          <RulerGuide kind="ghost" style={{ left: 88 }} />
+          <RulerGuide kind="beat" tooltip="Beat" style={{ left: 112 }} />
+          <RulerGuide kind="capture" tooltip="Capture started" style={{ left: 136 }} />
+        </div>
+      ),
     },
     {
       id: 'controls/recdot-kbd', title: 'Record dot (idle, live, paused) and key caps',
@@ -383,6 +482,18 @@ export const sheet: SheetFamily = {
           <IconButton label="Delete" icon={<Trash2 />} availability={NO_CLIP} />
           <IconButton label="Play" icon={<Play />} />
         </Toolbar>
+      ),
+    },
+    {
+      id: 'controls/edge-tabs', title: 'Reopen a collapsed panel, with and without a selection',
+      render: () => (
+        <div className="ds-sheet__row ds-sheet__narrow">
+          <EdgeTab side="left" word="Sidebar" tooltip="Show sidebar" />
+          <EdgeTab side="right" word="Tools" tooltip="Open tools" />
+          <EdgeTab side="right" word="Tools" badge="1" aria-label="Open tools for selected clip" tooltip="Open tools" className="ds-sheet-force-focus" />
+          <EdgeTab side="right" word="Tools" tooltip="Open tools" availability={NO_PROJECT} />
+          <EdgeTab side="left" word="Sidebar" tooltip="Show sidebar" busy />
+        </div>
       ),
     },
   ],

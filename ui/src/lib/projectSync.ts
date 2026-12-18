@@ -3,7 +3,15 @@
 // snapshot instead of a guessed client-side timeline replay.
 
 import { callVerb, type OpRecord, type PortableB5RelinkReceipt, type Project, type ProjectIdentity, type VerbResult } from './client'
+import type { CutEvent } from './events'
 import { isProjectIdentity } from './projectIdentity'
+
+// These jobs write derived fields without an op. Pull once on the proxy
+// write-back milestone, never on every transcoded frame.
+export function jobNeedsProjectSync(event: Extract<CutEvent, { type: 'job_progress' }>): boolean {
+  return !!event.terminal || event.kind === 'import_chain' || event.kind === 'enrich'
+    || (event.kind === 'proxy' && event.message === 'editing proxy ready')
+}
 
 /** Ephemeral revision metadata is intentionally kept out of the durable
  * project model: only project.state response consumers need it. */

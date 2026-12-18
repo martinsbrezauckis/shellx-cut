@@ -58,7 +58,7 @@
    room is short: the order is written there). The reserve is 0 when no rail is open and in the one case where the center would
    fall under its floor even so (the rail then floats over it, as before). A docked drawer hides the rail, so it reserves nothing. */
 .app:not([data-cut-drawer="mask"]) .app__middle[data-cut-overlay-rail-open='true'] .app__preview {
-  margin-right: var(--cut-overlay-rail-reserve, 0px);
+  margin-right: var(--cut-overlay-rail-reserve, 0px); /* Reserve no space until the shell supplies its measurement. */
 }
 body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle[data-cut-overlay-rail-open='true'] .app__preview { margin-right: 0; }
 
@@ -72,15 +72,15 @@ body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle[data-cut-overlay-rail
 body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle { padding-right: 420px; }
 .app[data-cut-drawer="mask"] .app__transcript,
 .app[data-cut-drawer="mask"] .app__split > .ds-resizer--x,
-.app[data-cut-drawer="mask"] .app__side-expand--left,
-.app[data-cut-drawer="mask"] .app__side-expand--right,
+.app[data-cut-drawer="mask"] [data-cut-action="expand-left"],
+.app[data-cut-drawer="mask"] [data-cut-action="expand-rail"],
 .app[data-cut-drawer="mask"] .app__comments,
 .app[data-cut-drawer="mask"] .app__rail,
 .app[data-cut-drawer="mask"] .app__middle > .ds-resizer--x,
 body:has(.ds-scrim--drawer.ds-scrim--passive) .app__transcript,
 body:has(.ds-scrim--drawer.ds-scrim--passive) .app__split > .ds-resizer--x,
-body:has(.ds-scrim--drawer.ds-scrim--passive) .app__side-expand--left,
-body:has(.ds-scrim--drawer.ds-scrim--passive) .app__side-expand--right,
+body:has(.ds-scrim--drawer.ds-scrim--passive) [data-cut-action="expand-left"],
+body:has(.ds-scrim--drawer.ds-scrim--passive) [data-cut-action="expand-rail"],
 body:has(.ds-scrim--drawer.ds-scrim--passive) .app__comments,
 body:has(.ds-scrim--drawer.ds-scrim--passive) .app__rail,
 body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { display: none; }
@@ -192,54 +192,6 @@ body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { di
   background: var(--surface);
 }
 
-/* Slim re-expand strips shown in place of a collapsed side panel (left sidebar
-   or right review rail). They remain in normal flex layout so their hit areas
-   never cover preview or timeline controls. */
-.app__side-expand {
-  flex: none;
-  width: 28px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-3) 0;
-  border: none;
-  background: var(--surface);
-  color: var(--ink-3);
-  cursor: pointer;
-}
-.app__side-expand--left { border-right: 1px solid var(--hairline); }
-.app__side-expand--right {
-  border-left: 1px solid var(--hairline);
-  box-shadow: var(--shadow-rail);
-}
-.app__side-expand:hover { color: var(--ink); background: var(--surface-2); }
-.app__side-expand--has-selection {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
-}
-.app__side-expand-selection {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--radius-round);
-  background: var(--accent);
-  color: var(--surface);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-bold);
-  line-height: var(--lh-none);
-}
-.app__side-expand-label {
-  writing-mode: vertical-rl;
-  text-orientation: mixed;
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
-  letter-spacing: var(--ls-caps);
-  color: inherit;
-  user-select: none;
-}
-
 /* Review-comment rail — a LEFT SLIDE-OVER OVERLAY (absolute, not a layout
    column): it floats over the left edge of the editor when open and consumes NO
    layout width, so opening it never reflows/deforms the transcript|preview|rail
@@ -314,52 +266,6 @@ body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { di
   overflow: auto;
   position: relative;
 }
-
-/* Placeholder content used by empty panel states. */
-.panel__placeholder {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-1_5);
-  color: var(--ink-3);
-  font-family: var(--mono);
-  font-size: var(--fs-sm);
-  text-align: center;
-  padding: var(--space-4);
-}
-
-/* ----- status bar ---------------------------------------------------------- */
-.statusbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  height: 100%;
-  padding: 0 var(--space-3);
-  background: var(--surface);
-  border-top: 1px solid var(--hairline);
-  color: var(--ink-2);
-  font-family: var(--mono);
-  font-size: var(--fs-xs);
-  user-select: none;
-}
-
-.statusbar__dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-pill);
-  margin-right: var(--space-1_5);
-  vertical-align: baseline;
-}
-/* family semantics: green connected · orange working · red lost */
-.statusbar__dot--open { background: var(--green); }
-.statusbar__dot--connecting { background: var(--orange); }
-.statusbar__dot--closed { background: var(--err); }
-
-.statusbar__spacer { flex: 1; }
 
 /* ── Icon tones (see --ic-* tokens) ─────────────────────────────────────────
    `cut-ic` is on every <Icon>. A tone sets the glyph colour (Lucide strokes use

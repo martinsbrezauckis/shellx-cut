@@ -69,7 +69,9 @@ export const EXECUTED_PROGRAMS = {
   ps: { kind: 'other-os' },
   sysctl: { kind: 'other-os' },
   // Test-only start sites.
+  '/bin/chmod': { kind: 'other-os', why: 'macOS-only test of ACL inheritance for engine adoption records (httpc.rs)' },
   'cutd-test': { kind: 'other-os', why: 'macOS controller-owner test fixture' },
+  whoami: { kind: 'other-os', why: 'Windows-only recovery test gets the account to set as owner (atomic_output/windows_acl.rs)' },
 }
 
 // Problems for the programs a finished package must declare. `declared` is the

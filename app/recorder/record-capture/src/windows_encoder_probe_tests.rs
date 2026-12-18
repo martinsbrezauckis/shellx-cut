@@ -55,7 +55,7 @@ fn a_slow_hevc_preparation_gives_the_check_and_the_writer_the_same_codec(
         let checked = prepare(640, 480, 30)?;
         let writer = WgcVideoEncoder::new(640, 480, 30, &root.path().join(name))?;
         let written = writer.codec;
-        println!("{name}: check={checked:?} writer={written:?}");
+        eprintln!("{name}: check={checked:?} writer={written:?}");
         assert_eq!(checked, written, "{name}");
         if slow {
             assert_eq!(written, WriterCodec::H264);

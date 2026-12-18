@@ -1,8 +1,8 @@
 /* controls.css -- the controls family of the shared components: Button, Icon button, Split button, Toolbar, Switch,
-   Checkbox, Radio, Segmented control, Tabs, Chip, Badge, Key cap (design 8.1 and 8.2). Owned by the controls lane only.
+   Checkbox, Radio, Segmented control, Tabs, Chip, Badge, Key cap (design 8.1 and 8.2).
    Built on base.css: .ds-focusable (focus ring), .ds-greyable (greyed paint), .ds-icon, .ds-sr-only. Tokens only.
 
-   Rules this file keeps (ds-base HANDOFF section 0):
+   Shared control rules:
    - a variant is ONE class (.ds-btn--primary), so the greyed paint (a two-part selector) always wins;
    - hover and pressed are written  .ds-x:hover:not([aria-disabled="true"])  so a greyed control never reacts;
    - a greyed control keeps a shape cue where the colour carried a state (a pressed toggle, a checked box): never colour alone;
@@ -52,6 +52,12 @@
 .ds-btn--media:hover:not([aria-disabled="true"]) { background: var(--media-action-hover); }
 .ds-btn--media:active:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--media-action-hover) 86%, var(--fill-shade)); }
 
+/* Point and range labels. Long timecodes can wrap inside the transcript's narrow time column. */
+.ds-time { font: var(--type-mono-micro); font-variant-numeric: tabular-nums; color: var(--ink-3); }
+span.ds-time { align-self: center; }
+.ds-time--seek { color: var(--cut-ink); padding-inline: var(--space-1); min-height: var(--control-sm); height: auto; }
+.ds-time--seek > .ds-btn__label { white-space: normal; overflow-wrap: anywhere; }
+
 /* link: an inline text action inside a sentence */
 .ds-link { all: unset; box-sizing: border-box; display: inline; cursor: pointer; color: var(--cut-ink); font: inherit; text-decoration: underline; text-underline-offset: 2px; border-radius: var(--radius-xs); }
 .ds-link:hover:not([aria-disabled="true"]) { text-decoration-thickness: 2px; }
@@ -61,12 +67,26 @@
 .ds-btn[aria-pressed="true"]:not([aria-disabled="true"]) { background: var(--cut-dim); border-color: var(--cut); color: var(--cut-ink); }
 .ds-btn[aria-pressed="true"][aria-disabled="true"] { border-color: var(--disabled-ink); }
 
+/* Edge tab: a vertical quiet Button in normal flex flow. Keep its ring inside the window. */
+.ds-edge-tab {
+  flex: none; align-self: stretch; flex-direction: column; justify-content: flex-start;
+  width: var(--control-sm); height: auto; gap: var(--space-2); padding: var(--space-3) 0;
+  border: none; border-radius: 0; background: var(--surface);
+}
+.ds-edge-tab--left { border-right: 1px solid var(--hairline); }
+.ds-edge-tab--right { border-left: 1px solid var(--hairline); box-shadow: var(--shadow-rail); }
+.ds-edge-tab--counted { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+.ds-edge-tab > .ds-btn__label { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); }
+.ds-edge-tab__word { writing-mode: vertical-rl; font-size: var(--fs-xs); font-weight: var(--fw-medium); letter-spacing: var(--ls-caps); }
+.ds-edge-tab:not([aria-disabled="true"]) .ds-badge--count { background: var(--accent); color: var(--accent-ink); }
+
 /* ---------- Icon button ---------- */
 .ds-iconbtn {
   all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: none;
   width: var(--control-md); height: var(--control-md); border: 1px solid transparent; border-radius: var(--radius-md);
   color: var(--ink-2); cursor: pointer; user-select: none; transition: var(--transition-control);
 }
+.ds-iconbtn--track { width: calc(var(--control-xs) - var(--space-1)); height: calc(var(--control-xs) - var(--space-1_5)); border-radius: var(--radius-sm); }
 .ds-iconbtn--xs { width: var(--control-xs); height: var(--control-xs); border-radius: var(--radius-sm); }
 .ds-iconbtn--sm { width: var(--control-sm); height: var(--control-sm); border-radius: var(--radius-sm); }
 .ds-iconbtn--lg { width: var(--control-lg); height: var(--control-lg); }
@@ -300,3 +320,53 @@
 }
 .ds-kbd-keys { display: inline-flex; align-items: center; gap: var(--space-0_5); }
 .ds-kbd-part { display: inline-flex; }
+
+/* Ruler pins. Zero-width border triangles and round review buttons share the same time origin. */
+.ds-ruler-pin {
+  all: unset; box-sizing: border-box; position: absolute; bottom: 0; z-index: var(--z-marker);
+  transform: translateX(-50%); width: 0; height: 0;
+  border-left: 5px solid transparent; border-right: 5px solid transparent;
+  border-top: 8px solid var(--orange); cursor: default;
+}
+.ds-ruler-pin--marker { cursor: grab; }
+.ds-ruler-pin--marker:hover, .ds-ruler-pin--capture:hover { filter: brightness(1.25); }
+.ds-ruler-pin--marker[aria-expanded="true"] { box-shadow: 0 0 0 var(--focus-width) var(--cut-ink); }
+.ds-ruler-pin--marker.ds-ruler-pin--dragging { cursor: grabbing; filter: brightness(1.4); }
+.ds-ruler-pin--capture { border-top-color: var(--amber); }
+.ds-ruler-pin--beat {
+  border-left-width: 4px; border-right-width: 4px; border-top-width: 7px;
+  opacity: var(--opacity-beat-marker);
+}
+.ds-ruler-pin--beat:hover { opacity: 1; }
+.ds-ruler-pin--ghost {
+  z-index: var(--z-hud); pointer-events: none;
+  border-top-color: var(--cut-ink); opacity: .85; /* ds-allow: opacity a marker drag ghost */
+}
+.ds-ruler-pin--comment {
+  top: 2px; bottom: auto; z-index: var(--z-hud); width: 8px; height: 8px;
+  cursor: pointer; border-radius: var(--radius-round); border: 1.5px solid var(--surface);
+  background: var(--cut-ink);
+  transition: transform var(--motion-fast) ease, background var(--motion-fast) ease;
+}
+.ds-ruler-pin--addressed { background: var(--green); }
+.ds-ruler-pin--stale {
+  background: var(--amber);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--amber) 22%, transparent);
+}
+.ds-ruler-pin--comment:hover { transform: translateX(-50%) scale(1.35); }
+
+/* InlineWord follows the line's type. Focus, playhead and selection can coexist. */
+.ds-word {
+  all: unset; border-radius: var(--radius-xs); cursor: pointer; overflow-wrap: anywhere;
+  padding-inline: var(--focus-width); margin-inline: calc(-1 * var(--focus-width));
+  transition: var(--transition-control);
+}
+.ds-word:hover { color: var(--ink); background: var(--surface-2); }
+.ds-word--filler { text-decoration: underline dotted var(--amber); text-underline-offset: var(--space-1); }
+.ds-word--ignored { color: var(--ink-3); text-decoration: underline dotted; text-underline-offset: var(--space-1); }
+.ds-word--muted { color: var(--ink-3); text-decoration: line-through var(--amber); }
+.ds-word--muted.ds-word--ignored { text-decoration-line: underline line-through; }
+.ds-word[aria-current="time"] { color: var(--ink); box-shadow: inset 0 -2px var(--cut); }
+.ds-word[aria-pressed="true"] { color: var(--ink); background: var(--cut-dim); }
+.ds-word[aria-busy="true"] { color: var(--ink-2); background: var(--cut-dim); text-decoration: underline dashed; }
+.ds-word--removed, .ds-word--removed:hover { cursor: default; background: transparent; color: inherit; text-decoration: line-through; }

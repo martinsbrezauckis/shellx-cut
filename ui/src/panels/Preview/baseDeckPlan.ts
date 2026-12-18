@@ -103,6 +103,14 @@ function slotFor(video: ActiveVideo): DeckSlot {
   return { key: playbackVideoKey(video) ?? '', video, parkMs: video.srcMs }
 }
 
+/** An alternate encoding of exactly the same placement. */
+export function proxyForSource(source: ActiveVideo, proxy: ActiveVideo): boolean {
+  return source.kind === 'source' && proxy.kind === 'proxy'
+    && source.assetId === proxy.assetId && source.trackId === proxy.trackId
+    && playbackVideoKey({ ...source, src: proxy.src }) === playbackVideoKey(proxy)
+    && source.reverse === proxy.reverse && source.freezeAtMs === proxy.freezeAtMs
+}
+
 /** The next deck for the clip under the playhead (`active`) and the clip that
  * starts next (`upcoming`). Stable: a clip keeps the element that already
  * holds it, and the on-screen element keeps playing across a cut that
@@ -129,10 +137,7 @@ export function nextDeck(
     const oldVideo = oldFront === null ? null : slots[oldFront]?.video
     // Keep the original decoder alive while a proxy for this same stopped
     // clip loads on the other element. The caller resets the deck on scope changes.
-    if (paused && oldFront !== null && oldVideo?.kind === 'source' && active.kind === 'proxy'
-        && oldVideo.assetId === active.assetId && oldVideo.trackId === active.trackId
-        && playbackVideoKey({ ...oldVideo, src: active.src }) === entry.key
-        && oldVideo.reverse === active.reverse && oldVideo.freezeAtMs === active.freezeAtMs) {
+    if (paused && oldFront !== null && oldVideo && proxyForSource(oldVideo, active)) {
       front = other(oldFront)
       retained = { index: oldFront, atMs: active.srcMs }
     } else if (paused && previous.retained?.atMs === active.srcMs && slots[front]?.key === entry.key) {

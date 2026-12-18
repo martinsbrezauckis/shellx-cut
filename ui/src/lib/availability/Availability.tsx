@@ -32,6 +32,6 @@ export function Availability({ rule, subject, replacement = null, children }: {
   rule: string; subject?: AvailabilitySubject; replacement?: ReactNode; children?: ReactNode
 }) {
   const answer = useAvailability(rule, subject)
-  // not-now/busy deliberately preserve today's controls until the next release.
+  // Only absence hides a control. useControl and AvailabilityGroup handle not-now and busy in place.
   return <>{answer.state === 'absent' ? replacement : children}</>
 }

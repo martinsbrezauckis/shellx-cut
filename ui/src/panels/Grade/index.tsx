@@ -24,20 +24,22 @@
 // claimed. Sliders step 0.01 so grades applied by the agent API at fine
 // precision stay reproducible/tunable from the UI (0.05 locked them out).
 //
-// Greying (WP15, wp15b): with no video clip selected (or an audio / title clip) the body is ONE sentence
+// Greying: with no video clip selected (or an audio / title clip) the body is ONE sentence
 // (group `grade-clip`); a clip on a locked track shows one line with [Unlock track] and greys the form in
 // place (group `grade-edit`). The browser build has no .cube picker: that button is not drawn (0.6.120).
 //
 // Callers: App.tsx (mounted when open, with the selected clip id). Deps:
 // lib/client, ds/ (shared components).
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { Button, Checkbox } from '../../ds/controls'
 import { Slider } from '../../ds/inputs'
 import { Notice } from '../../ds/feedback'
 import { callVerb, type ClipGrade, type Project } from '../../lib/client'
+import { useTimeDisplay } from '../../lib/timedisplay'
+import { formatClock, layoutTrack } from '../Timeline/layout'
 import { pickCube } from '../../lib/tauri'
 import { emptyFor } from '../toolpanel/emptyFor'
 import { failureSentence, findVideoClip, NO_ANSWER, unlockTrack } from '../toolpanel/toolText'
@@ -48,6 +50,7 @@ export interface GradeDrawerProps {
   project: Project | null
   /** The clip to grade (App passes selectedClipIds[0]). */
   clipId: string | null
+  playheadMs?: number
 }
 
 /** edit.grade result. grade is null when an identity grade cleared it. */
@@ -59,17 +62,6 @@ interface GradeResult {
 
 /** Identity grade (matches cut-core defaults: 1/0/1/1, no temp/lut). */
 const NEUTRAL = { contrast: 1, brightness: 0, saturation: 1, gamma: 1 }
-
-/** The current grade of a clip on a VIDEO track (or null). `found` is false for an audio or title clip. */
-function findMediaGrade(project: Project | null, clipId: string | null): { found: boolean; grade: ClipGrade | null } {
-  if (!findVideoClip(project, clipId).found) return { found: false, grade: null }
-  for (const t of project?.tracks ?? []) {
-    for (const c of t.clips) {
-      if ('asset' in c && c.id === clipId) return { found: true, grade: c.grade ?? null }
-    }
-  }
-  return { found: false, grade: null }
-}
 
 /** A single grade slider (label + live value + slider). Module scope keeps the slider's identity stable
  *  across renders, so a drag runs to completion (a component defined inside GradeDrawer is remounted on
@@ -102,20 +94,29 @@ function GradeSlider({ label, attr, value, set, min, max, step, format, availabi
   )
 }
 
-export default function GradeDrawer({ project, clipId }: GradeDrawerProps) {
-  const { found, grade } = useMemo(() => findMediaGrade(project, clipId), [project, clipId])
-  const place = useMemo(() => findVideoClip(project, clipId), [project, clipId])
+export default function GradeDrawer({ project, clipId, playheadMs }: GradeDrawerProps) {
+  const { place, span } = useMemo(() => {
+    const place = findVideoClip(project, clipId)
+    const track = project?.tracks.find(t => t.id === place.trackId)
+    const span = track && layoutTrack(track).find(item => item.id === clipId)
+    return { place, span }
+  }, [project, clipId])
+  const mode = useTimeDisplay()
+  const start = span && formatClock(span.startMs, project?.settings?.fps ?? 30, mode)
+  const outside = span && playheadMs != null && (playheadMs < span.startMs || playheadMs >= span.startMs + span.durMs)
+  const target = [place.fileName, start && `at ${start}`].filter(Boolean).join(' ')
+  const resetHint = `Reset affects only the selected clip${target ? ` (${target})` : ''}.${outside ? ' The playhead is outside this clip.' : ''}`
   return (
     <section className="gr-embed" data-cut-grade data-cut-grade-open="true" data-cut-grade-embed aria-label="Color grade">
       <div className="tp-stack gr-body">
-        <AvailabilityGroup id="grade-clip" conditions={{ 'selection.no-video-clip': !found }} blocked="replace" renderEmpty={emptyFor()}>
+        <AvailabilityGroup id="grade-clip" conditions={{ 'selection.no-video-clip': !place.found }} blocked="replace" renderEmpty={emptyFor()}>
           <AvailabilityGroup
             id="grade-edit"
             conditions={{ 'track.locked': place.locked }}
             blocked="grey"
             onNext={() => void unlockTrack(place.trackId)}
           >
-            <GradeForm grade={grade} clipId={clipId} fileName={place.fileName} />
+            <GradeForm grade={span?.grade ?? null} clipId={clipId} fileName={place.fileName} resetHint={resetHint} />
           </AvailabilityGroup>
         </AvailabilityGroup>
       </div>
@@ -123,7 +124,10 @@ export default function GradeDrawer({ project, clipId }: GradeDrawerProps) {
   )
 }
 
-function GradeForm({ grade, clipId, fileName }: { grade: ClipGrade | null; clipId: string | null; fileName: string | null }) {
+function GradeForm({ grade, clipId, fileName, resetHint }: {
+  grade: ClipGrade | null; clipId: string | null; fileName: string | null; resetHint: string
+}) {
+  const resetHintId = useId()
   const shared = useControl('grade-controls')
   const greyed = shared.state === 'ready' ? undefined : shared
   const gradeSeedKey = [
@@ -312,6 +316,7 @@ function GradeForm({ grade, clipId, fileName }: { grade: ClipGrade | null; clipI
           : 'Optional color look from a .cube file. Apply puts it on the clip.'}</p>
       </div>
 
+      <p className="tp-note" id={resetHintId} data-cut-grade-reset-target>{resetHint}</p>
       <div className="tp-row">
         <div className="tp-grow">
           <Button
@@ -330,6 +335,7 @@ function GradeForm({ grade, clipId, fileName }: { grade: ClipGrade | null; clipI
           variant="quiet"
           data-cut-action="grade-reset"
           data-cut-grade-reset
+          aria-describedby={resetHintId}
           availability={greyed}
           busy={busy === 'reset'}
           onClick={reset}
@@ -337,8 +343,6 @@ function GradeForm({ grade, clipId, fileName }: { grade: ClipGrade | null; clipI
           Reset to neutral
         </Button>
       </div>
-
-      <p className="tp-note">The preview refreshes to show the graded frame. An all-neutral grade clears it.</p>
 
       {err && <Notice tone="error" live="assertive"><span data-cut-grade-error>{err}</span></Notice>}
 

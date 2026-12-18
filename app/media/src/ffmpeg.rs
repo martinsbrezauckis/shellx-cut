@@ -13,6 +13,9 @@ use std::process::Command;
 
 mod decode_counts;
 pub use decode_counts::ffprobe_decode_counts;
+mod encode;
+pub(crate) use encode::run_ffmpeg_frames_atomic_output;
+use encode::run_normalized_ffmpeg;
 pub mod escape;
 mod graph_file;
 #[cfg(test)]
@@ -553,7 +556,7 @@ fn soft_limit_available() -> Result<bool, CutError> {
     }
 }
 
-fn is_owner_interruption(error: &CutError) -> bool {
+pub(crate) fn is_owner_interruption(error: &CutError) -> bool {
     error.code == error_codes::RENDER_CANCELLED || error.message == "operation timed out"
 }
 
@@ -719,36 +722,6 @@ fn stderr_cause(stderr: &[u8]) -> String {
     } else {
         details.into_owned()
     }
-}
-
-fn run_normalized_ffmpeg(normalized_args: &[String]) -> Result<(), CutError> {
-    let bin = ffmpeg_bin_for_args(normalized_args)?;
-    let mut command = Command::new(&bin);
-    let (normalized_args, _graphs) = graph_file::long_graphs_from_files(&bin, normalized_args)?;
-    let normalized_args = &normalized_args; // `_graphs` lives until ffmpeg exits
-    command
-        .args(["-hide_banner", "-nostdin", "-y"])
-        .args(normalized_args);
-    let out = process::command_output_with_current_control(&mut command, "ffmpeg")?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let tail: String = stderr
-            .chars()
-            .skip(stderr.chars().count().saturating_sub(2000))
-            .collect();
-        return Err(CutError::new(
-            error_codes::FFMPEG,
-            "ffmpeg exited with an error",
-            if tail.trim().is_empty() {
-                format!("ffmpeg exited with {}: video processing stopped without an error detail", out.status)
-            } else {
-                format!("ffmpeg exited with {}: {tail}", out.status)
-            },
-        )
-        .with_outside_cause()
-        .with_suggested_action("Check the source file and the video tool in Settings > Video tool, then retry the export or preview that stopped."));
-    }
-    Ok(())
 }
 
 /// Run ffmpeg where the last arg is the output path, publishing it atomically.

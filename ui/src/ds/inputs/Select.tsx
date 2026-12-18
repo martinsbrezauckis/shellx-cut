@@ -29,11 +29,11 @@
 // An option that never applies is not passed in.
 //
 // The keys it uses are stopped before the app's shortcuts see them: the button is not
-// an <input>, so lib/dom.ts isEditableTarget does not know it (NEEDS-FROM-BASE.md).
+// an <input>, so lib/dom.ts isEditableTarget does not know it.
 
 import { Check, ChevronDown } from 'lucide-react'
 import {
-  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type ButtonHTMLAttributes, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type Ref,
 } from 'react'
 import type { ControlAnswer } from '../../lib/availability/types'
@@ -122,12 +122,14 @@ function OptionBody({ option, selected, reason, id }: { option: SelectOption<Sel
   )
 }
 
-/** A plain option row. Most rows have no `title`, and a list may have thousands of rows: a row without a title carries no tooltip hook at all
+/** Moving the highlight changes two rows. Reuse the others, including their labels and icons.
+ * Most rows have no `title`, and a list may have thousands of rows: a row without a title carries no tooltip hook at all
  * (nothing measured, no state, no handlers per row); only a row with its own `title` becomes TitledOption. Long labels WRAP in the list (they are
  * never cut), so a title is the only text a row's tooltip can carry. */
-function PlainOption<V extends SelectValue>(props: OptionRowProps<V>) {
+const OptionRow = memo(function OptionRow(props: OptionRowProps<SelectValue>) {
+  if (props.option.availability && props.option.availability.state !== 'ready') return <GreyOption {...props} />
   return props.option.title ? <TitledOption {...props} /> : <BareOption {...props} />
-}
+})
 
 function optionProps<V extends SelectValue>({ id, option, index, selected, active, onChoose, onHover, onPointerUp }: OptionRowProps<V>) {
   return {
@@ -559,9 +561,7 @@ export function Select<V extends SelectValue = string>(props: SelectProps<V>) {
                 onPointerUp: onOptionPointerUp,
                 register: registerExplain,
               }
-              return row.option.availability && row.option.availability.state !== 'ready'
-                ? <GreyOption key={row.key} {...rowProps} />
-                : <PlainOption key={row.key} {...rowProps} />
+              return <OptionRow key={row.key} {...rowProps} />
             })}
           </div>
         </Layer>

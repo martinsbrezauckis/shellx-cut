@@ -28,8 +28,8 @@ const CRAFT_DOCS: [(&str, &str, &str, &str); 12] = [
     ("audio-baseline", "audio-baseline.md", "ShellX Cut craft: audio baseline", "The audio pass: what LUFS and true peak mean, gain, ducking, when gain is not enough."),
     ("platform-deliverables", "platform-deliverables.md", "ShellX Cut craft: platform deliverables", "Exporting for YouTube, Shorts, LinkedIn and podcasts; hand-off to other editors; one master for several platforms."),
     ("fix-failed-checks", "fix-failed-checks.md", "ShellX Cut craft: fix failed checks", "After any failed verify.checks result: how to read each check's evidence and the verbs that fix it, with the two-round limit."),
-    ("generate-director-questioning", "generate-director-questioning.md", "ShellX Cut craft: Generate director questioning", "Guiding Generate storyboard intake in Agent Chat: one focused question per turn, stated, inferred and missing fields."),
-    ("generate-storyboard-planning", "generate-storyboard-planning.md", "ShellX Cut craft: Generate storyboard planning", "Planning a multi-scene Generate storyboard: real template ids, missing assets named, evidence before any preview or insert claim."),
+    ("generate-director-questioning", "generate-director-questioning.md", "ShellX Cut craft: Generate director questioning", "Clarify a storyboard brief one question at a time. Agent Chat hands the brief back to the user for planning in Generate or through authorized direct MCP."),
+    ("generate-storyboard-planning", "generate-storyboard-planning.md", "ShellX Cut craft: Generate storyboard planning", "Plan scenes in Generate or through authorized direct MCP. Use real template IDs, name missing assets and verify previews or insertions."),
 ];
 
 /// The text of the full-reference resource, with the verb count taken from the

@@ -52,11 +52,21 @@ export function RecordingLiveControls({
   return (
     <section className="rec-live-controls" data-cut-rec-live-controls aria-label="Live recording controls">
       <div className="rec-live-controls__transport">
-        <div className={`rec-live-controls__state${paused || transition ? ' rec-live-controls__state--neutral' : ''}`} data-cut-rec-hud>
-          {!transition && <span className={paused ? 'rec__hud-pause' : 'rec__hud-dot'} aria-hidden="true" />}
-          <span>
-            <strong data-cut-rec-elapsed>{elapsed}</strong>
-            <small>{transition ?? (paused ? 'Paused' : 'Recording')} · {sceneName}</small>
+        <div className="rec-live-controls__status">
+          <div className={`rec-live-controls__state${paused || transition ? ' rec-live-controls__state--neutral' : ''}`} data-cut-rec-hud>
+            {!transition && <span className={paused ? 'rec__hud-pause' : 'rec__hud-dot'} aria-hidden="true" />}
+            <span>
+              <strong data-cut-rec-elapsed>{elapsed}</strong>
+              <small>{transition ?? (paused ? 'Paused' : 'Recording')} · {sceneName}</small>
+            </span>
+          </div>
+          <span
+            className="rec-live-controls__marker-feedback"
+            data-cut-rec-marker-feedback={markerConfirmation ? true : undefined}
+            role="status"
+            aria-live="polite"
+          >
+            {markerConfirmation}
           </span>
         </div>
         <div className="rec-live-controls__actions" role="group" aria-label="Recording actions">
@@ -68,16 +78,6 @@ export function RecordingLiveControls({
           >
             {markerPending ? 'Saving marker…' : 'Flag marker (F12)'}
           </Button>
-          {markerConfirmation && (
-            <span
-              className="rec-live-controls__marker-feedback"
-              data-cut-rec-marker-feedback
-              role="status"
-              aria-live="polite"
-            >
-              {markerConfirmation}
-            </span>
-          )}
           <Button data-cut-action="record-stop" icon={<span aria-hidden="true">■</span>}
             data-cut-rec-stop-retry={stopRetry ? 'true' : undefined} onClick={onStop}>
             {stopRetry ? 'Retry Stop' : 'Stop'} (F9)

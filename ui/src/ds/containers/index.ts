@@ -17,3 +17,4 @@ export { Thumb, type ThumbKind, type ThumbProps, type ThumbState } from './Thumb
 export { Tree, useTreeNode, type TreeItemData, type TreeProps } from './Tree'
 export { DEFAULT_PAGINATION_LABELS, Pagination, runPagerStep, type PaginationLabels, type PaginationProps } from './Pagination'
 export { fromChildControl, shieldChildControls } from './childControl'
+export { MediaPlayer, type MediaPlayerProps } from './MediaPlayer'

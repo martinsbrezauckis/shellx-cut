@@ -118,6 +118,11 @@ assert.equal(chatAgentBadge('codex', null).label, 'Unverified',
   'an absent or failed Doctor response does not claim the provider is uninstalled')
 assert.equal(chatAgentBadge('codex', { ...codexChat!.state!, installed: false }).label, 'Install',
   'only a Doctor-confirmed missing provider receives the Install label')
+for (const unavailable of [{ wired: false }, { capability_verified: false }]) {
+  const badge = chatAgentBadge('codex', { ...codexChat!.state!, ...unavailable, ready: false })
+  assert.equal(badge.kind, 'disabled')
+  assert.equal(badge.hint, 'Could not verify the required Chat capabilities.')
+}
 assert.equal(
   environmentCardStatus({
     id: 'judge.claude', kind: 'judge', status: 'unknown',

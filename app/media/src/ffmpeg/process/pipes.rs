@@ -24,17 +24,26 @@ pub(super) struct Writer {
 /// Write the request away from the operation thread. A child that does not
 /// read its pipe can block this worker, but cancellation/deadline cleanup
 /// closes the owned tree and unblocks it before `finish_writer` returns.
-pub(super) fn start_writer(mut stdin: ChildStdin, input: Vec<u8>) -> Writer {
-    let (tx, done) = mpsc::sync_channel(1);
-    let handle = thread::spawn(move || {
-        let result = match stdin.write_all(&input).and_then(|_| stdin.flush()) {
+pub(super) fn start_writer(stdin: ChildStdin, input: Vec<u8>) -> Writer {
+    start_writer_with(stdin, move |stdin| {
+        match stdin.write_all(&input).and_then(|_| stdin.flush()) {
             // The child closed its input without reading all of it (it exited
             // early, e.g. a stand-in interpreter that only prints a hint). That
             // is not a failure to run it: its exit status and output say what
             // happened, and the caller reports those.
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
             result => result,
-        };
+        }
+    })
+}
+
+pub(super) fn start_writer_with(
+    mut stdin: ChildStdin,
+    write: impl FnOnce(&mut ChildStdin) -> io::Result<()> + Send + 'static,
+) -> Writer {
+    let (tx, done) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || {
+        let result = write(&mut stdin);
         drop(stdin);
         let _ = tx.send(result);
     });

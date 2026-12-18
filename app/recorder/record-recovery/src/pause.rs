@@ -361,13 +361,18 @@ impl ManifestOwner {
                 open_part.accepted_frames
             )));
         }
-        let staging = self.staging.as_ref().ok_or_else(|| {
-            ManifestError::Invalid(
-                "cannot drop open checkpoint without its owned private staging reservation".into(),
-            )
-        })?;
+        let staging_path = self
+            .staging
+            .as_ref()
+            .and_then(crate::staging::PrivateStagingGuard::path)
+            .ok_or_else(|| {
+                ManifestError::Invalid(
+                    "cannot drop open checkpoint without its owned private staging reservation"
+                        .into(),
+                )
+            })?;
         ensure_staging_is_empty(open_part.encoder_path)?;
-        ensure_staging_is_empty(staging.path())?;
+        ensure_staging_is_empty(&staging_path)?;
         let last_checkpoint_end = self
             .manifest
             .checkpoints

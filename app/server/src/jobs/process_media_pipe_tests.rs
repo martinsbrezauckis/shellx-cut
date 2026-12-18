@@ -1,4 +1,4 @@
-//! SEC204-01: media pipes must never reach a generic external worker.
+//! Media pipes must never reach a generic external worker.
 //!
 //! The engine starts external workers (translation, dubbing, generation, Agent
 //! Chat probes ...) through `run_owned` while media work runs on other threads.
@@ -107,7 +107,7 @@ fn media_pipes_never_reach_generic_worker_children() {
         });
     });
     let leaked = leaks.load(Ordering::Relaxed);
-    println!(
+    eprintln!(
         "MIXED_GENERIC checks={CHECKS} leaks={leaked} seconds={}",
         started.elapsed().as_secs()
     );

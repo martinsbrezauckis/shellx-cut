@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import '../../src/theme.css'
 import AssetWords from '../../src/panels/Transcript/AssetWords'
 import Transcript from '../../src/panels/Transcript'
 import { activeCutSpans } from '../../src/panels/Review/shared'
@@ -35,6 +36,15 @@ function Fixture() {
   const [words, setWords] = useState(() => wordsAt([2, 9, Number.MAX_SAFE_INTEGER]))
   const [ticks, setTicks] = useState(0)
   const [restored, setRestored] = useState('')
+  const [seeks, setSeeks] = useState<string[]>([])
+  useEffect(() => {
+    const source = (event: Event) => {
+      const { asset, at_ms } = (event as CustomEvent).detail
+      setSeeks(previous => [...previous, `source-${asset}-${at_ms}`])
+    }
+    document.addEventListener('cut:open-source-monitor', source)
+    return () => document.removeEventListener('cut:open-source-monitor', source)
+  }, [])
   const [panelOps, setPanelOps] = useState(panelInitialOps)
   const cuts = useMemo(() => activeCutSpans(ops), [ops])
   useEffect(() => {
@@ -48,17 +58,18 @@ function Fixture() {
       ...malformed, op('first', [2, 9]), op('huge', [0, Number.MAX_SAFE_INTEGER]),
     ])}>Load cuts</button>
     <button data-fixture-words onClick={() => setWords(wordsAt([3, 10, Number.MAX_SAFE_INTEGER]))}>Load words</button>
-    <AssetWords assetId="fixture" words={words} cuts={cuts} muted={[]} ignored={[]}
-      activeIdx={-1} sel={null} pending={null} onWordDown={() => {}} onWordEnter={() => {}}
+    <AssetWords assetId="fixture" words={words} cuts={cuts} muted={[[100, 180]]} ignored={[[9, 9]]}
+      activeIdx={2} sel={[2, 2]} pending={[Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]} onWordDown={() => {}} onWordEnter={() => {}}
       onWordActivate={() => {}} onRestore={opId => {
         setRestored(opId)
         setOps(current => [...current, {
           ...op(`restore-${opId}`, null), verb: 'edit.restore', args: { op_id: opId },
         }])
       }} />
+    <output data-seeks>{seeks.join(',')}</output>
     <div data-panel-fixture>
       <Transcript project={panelProject} ops={panelOps} transcripts={panelTranscripts} playheadMs={0}
-        onCutWords={() => {}} onSeek={() => {}} onRestore={opId => setPanelOps(current => [...current, {
+        onCutWords={() => {}} onSeek={ms => setSeeks(previous => [...previous, `timeline-${ms}`])} onRestore={opId => setPanelOps(current => [...current, {
           ...op(`panel-restore-${opId}`, null), verb: 'edit.restore', args: { op_id: opId },
         }])} />
     </div>

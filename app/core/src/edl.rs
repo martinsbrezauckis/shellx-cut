@@ -176,7 +176,7 @@ pub struct EdlSegment {
     /// Where this segment sits in the WHOLE timeline when it belongs to a render
     /// window ([`Edl::window`]); `None` in a timeline's own EDL. The renderer
     /// uses it to give a window exactly the frames the whole-timeline render
-    /// has there (row 194): window-local milliseconds cannot say which frame of
+    /// has there: window-local milliseconds cannot say which frame of
     /// a clip a window starts on. Only render windows carry it; it is never
     /// stored in a project and serde-skipped when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]

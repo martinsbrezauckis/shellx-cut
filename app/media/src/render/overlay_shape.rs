@@ -26,6 +26,18 @@ pub(super) fn geometry(
     )
 }
 
+/// Rectangles follow source aspect, independently of canvas fit. A gray
+/// matte uses the same geometry without the foreground's color options.
+pub(super) fn conform_filter(t: &ClipTransform, ow: u32, oh: u32, options: &str) -> String {
+    if t.shape.is_rect() {
+        format!("scale={ow}:{oh}{options},setsar=1")
+    } else {
+        format!(
+            "scale={ow}:{oh}{options}:force_original_aspect_ratio=increase,crop={ow}:{oh},setsar=1"
+        )
+    }
+}
+
 pub(super) fn place_filter(
     t: &ClipTransform,
     w: u32,
@@ -47,13 +59,14 @@ pub(super) fn mask_filter_for(
     d: u32,
     tag: &str,
     keep_hdr: bool,
-    radius_track: Option<(&[(f64, f64)], cut_core::KfInterp, &str)>,
+    fps: &str,
+    radius_track: Option<(&[(f64, f64)], cut_core::KfInterp)>,
 ) -> String {
     if t.shape.is_rect() {
         return String::new();
     }
     let c = (f64::from(d) - 1.0) / 2.0;
-    let (qx, qy, r) = if let Some((points, interp, _)) = radius_track {
+    let (qx, qy, r) = if let Some((points, interp)) = radius_track {
         let curve = super::kf_expr(points, "T", interp);
         let r = format!("min({c},{d}*clip({curve},0,0.5))");
         (
@@ -94,14 +107,15 @@ pub(super) fn mask_filter_for(
         ("0".into(), [0; 4])
     };
     let a = f64::from(rgba[3]) / 255.0;
-    // Keep the existing looped still mask for ordinary layouts. A recorded
-    // radius change is sampled on the same output frame grid as the camera.
+    // Even a looped still must use the project rate. maskedmerge emits at
+    // the ring and ink timestamps too, so extra frames would exhaust the
+    // clip’s frame budget before its end.
     let mask = |format: &str, filter: &str, label: &str| {
-        if let Some((_, _, fps)) = radius_track {
+        if radius_track.is_some() {
             format!("color=c=black:s={d}x{d}:r={fps},format={format},{filter}[{tag}_{label}];")
         } else {
             format!(
-                "color=c=black:s={d}x{d}:r=30,trim=end_frame=1,format={format},{filter},loop=loop=-1:size=1:start=0[{tag}_{label}];"
+                "color=c=black:s={d}x{d}:r={fps},trim=end_frame=1,format={format},{filter},loop=loop=-1:size=1:start=0[{tag}_{label}];"
             )
         }
     };
@@ -179,7 +193,8 @@ mod tests {
             64,
             "cut_mask",
             false,
-            Some((&points, cut_core::KfInterp::Hold, "10")),
+            "10",
+            Some((&points, cut_core::KfInterp::Hold)),
         );
         let graph = format!("[0:v]null{mask}[out]");
         let frames = std::process::Command::new(ffmpeg)

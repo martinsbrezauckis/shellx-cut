@@ -1,14 +1,10 @@
 //! What colour a source really carries, and what a render does with it.
 //!
-//! Every export is SDR BT.709 processed in 8 bits: the render graph pins each
-//! clip to `yuv420p`. An HDR source (HLG `arib-std-b67` or PQ `smpte2084`
-//! transfer, usually BT.2020 primaries, 10-bit) used to be squeezed into that
-//! 8-bit picture with its HDR tags carried through, which made a wrong file:
-//! 8-bit video that players treat as HDR. Now an HDR source is tone-mapped to
-//! SDR BT.709 (zscale + tonemap, the frames leave tagged BT.709), and the plan,
-//! the receipt and the job result say what happened to every source. SDR
-//! sources are untouched, so ordinary renders keep their exact bytes.
-//! Keeping HDR in the export (10-bit HLG/PQ output) is not implemented.
+//! The default 8-bit SDR output needs BT.709 pixels and tags. A source
+//! carrying HLG or PQ is tone-mapped once, either when making its editing
+//! proxy or when rendering from the original. The plan, receipt and job
+//! result describe each source's conversion. Keep HDR uses a separate
+//! 10-bit path for HLG and PQ.
 
 use serde_json::Value;
 
@@ -91,10 +87,14 @@ pub fn source_color_from_probe(probe: &Value) -> SourceColor {
     if probe.get("kind").and_then(Value::as_str) == Some("image") {
         return SourceColor::default();
     }
-    let streams = probe["raw"]["streams"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    source_color_from_raw(&probe["raw"])
+}
+
+/// Colour facts from the measured decoder input's raw ffprobe output.
+pub(super) fn source_color_from_raw(raw: &Value) -> SourceColor {
+    let Some(streams) = raw["streams"].as_array() else {
+        return SourceColor::default();
+    };
     let Some(video) = streams.iter().find(|s| {
         s["codec_type"] == "video" && s["disposition"]["attached_pic"].as_i64().unwrap_or(0) == 0
     }) else {

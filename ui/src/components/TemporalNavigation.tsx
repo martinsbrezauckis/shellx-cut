@@ -1,7 +1,11 @@
 import type { MouseEventHandler, ReactNode } from 'react'
 import type { ControlAnswer } from '../lib/availability/types'
-import { useControlAvailability } from '../ds/base'
+import { formatTemporalTime } from '../lib/formatTemporalTime'
+import { cx } from '../ds/base'
+import { Button } from '../ds/controls'
 import { Hint } from './Hint'
+
+export { formatTemporalTime }
 
 type TemporalFormat = (atMs: number) => string
 type DataAttributes = Record<`data-${string}`, string | undefined>
@@ -35,97 +39,58 @@ interface TemporalRangeProps extends Omit<TemporalPresentationProps, 'atMs'> {
   separator?: string
 }
 
-/** Compact exact time for temporal editor controls. It deliberately has no
- * knowledge of source/media/EDL ownership; consumers provide those values. */
-export function formatTemporalTime(atMs: number): string {
-  const total = Math.max(0, Math.round(atMs))
-  const minutes = Math.floor(total / 60_000)
-  const seconds = Math.floor((total % 60_000) / 1_000)
-  const milliseconds = total % 1_000
-  return `${minutes}:${String(seconds).padStart(2, '0')}.${String(milliseconds).padStart(3, '0')}`
-}
-
 function pointValue(atMs: number): string {
   return String(Math.round(atMs))
 }
 
+function seekButtonProps({
+  atMs, onActivate, onClick, availability, tooltip, className, role, data,
+}: Omit<TemporalPointProps, 'format' | 'ariaLabel' | 'children'>) {
+  const activate: MouseEventHandler<HTMLButtonElement> = (event) => {
+    onClick?.(event)
+    if (!event.defaultPrevented) onActivate(atMs)
+  }
+  return {
+    ...data, role, tooltip, availability, onClick: activate,
+    className: cx('ds-time', 'ds-time--seek', className),
+    variant: 'quiet' as const, size: 'sm' as const,
+  }
+}
+
 /** A point seek whose caller retains the authoritative time/occurrence route. */
-export function TemporalPoint({
-  atMs,
-  format = formatTemporalTime,
-  className,
-  tooltip,
-  ariaLabel,
-  role,
-  children,
-  data,
-  onActivate,
-  onClick,
-  availability,
-}: TemporalPointProps) {
-  const text = children ?? format(atMs)
-  const av = useControlAvailability({ availability, tip: tooltip ? { label: tooltip } : null }, {
-    type: 'button' as const,
-    className,
-    'aria-label': ariaLabel ?? `Seek ${format(atMs)}`,
-    role,
-    ...data,
-    'data-cut-temporal-point': pointValue(atMs),
-    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
-      onClick?.(event)
-      if (!event.defaultPrevented) onActivate(atMs)
-    },
-  })
+export function TemporalPoint({ atMs, format = formatTemporalTime, ariaLabel, children, ...props }: TemporalPointProps) {
   return (
-    <>
-      <button {...av.props} data-cut-temporal-point={pointValue(atMs)}>{text}</button>
-      {av.reason}{av.tooltip}
-    </>
+    <Button
+      {...seekButtonProps({ ...props, atMs })} data-cut-temporal-point={pointValue(atMs)}
+      aria-label={ariaLabel ?? `Seek ${format(atMs)}`}
+    >
+      {children ?? format(atMs)}
+    </Button>
   )
 }
 
 /** An exact range display that becomes a seek control only when the owning
  * consumer supplies a navigation callback. */
 export function TemporalRange({
-  rangeMs,
-  format = formatTemporalTime,
-  className,
-  tooltip,
-  ariaLabel,
-  role,
-  children,
-  data,
-  onActivate,
-  onClick,
-  separator = ' → ',
-  availability,
+  rangeMs, format = formatTemporalTime, ariaLabel, children, onActivate, separator = ' → ', ...props
 }: TemporalRangeProps) {
   const [startMs, endMs] = rangeMs
   const text = children ?? `${format(startMs)}${startMs === endMs ? '' : `${separator}${format(endMs)}`}`
   const rangeValue = `${pointValue(startMs)}-${pointValue(endMs)}`
-  const av = useControlAvailability({ availability, tip: tooltip ? { label: tooltip } : null }, {
-    type: 'button' as const,
-    className,
-    'aria-label': ariaLabel ?? `Seek ${format(startMs)}${startMs === endMs ? '' : ` to ${format(endMs)}`}`,
-    role,
-    ...data,
-    'data-cut-temporal-range': rangeValue,
-    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
-      onClick?.(event)
-      if (!event.defaultPrevented) onActivate?.(startMs)
-    },
-  })
   if (!onActivate) {
     return (
-      <Hint tip={tooltip} className={className} aria-label={ariaLabel} role={role} {...data} data-cut-temporal-range={rangeValue}>
+      <Hint tip={props.tooltip} className={cx('ds-time', props.className)} aria-label={ariaLabel}
+        role={props.role} {...props.data} data-cut-temporal-range={rangeValue}>
         {text}
       </Hint>
     )
   }
   return (
-    <>
-      <button {...av.props} data-cut-temporal-range={rangeValue}>{text}</button>
-      {av.reason}{av.tooltip}
-    </>
+    <Button
+      {...seekButtonProps({ ...props, atMs: startMs, onActivate })} data-cut-temporal-range={rangeValue}
+      aria-label={ariaLabel ?? `Seek ${format(startMs)}${startMs === endMs ? '' : ` to ${format(endMs)}`}`}
+    >
+      {text}
+    </Button>
   )
 }

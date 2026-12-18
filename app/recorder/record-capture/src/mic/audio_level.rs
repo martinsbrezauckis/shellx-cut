@@ -111,25 +111,6 @@ impl RollingAudioLevel {
         self.observe_i16_at(samples, Instant::now());
     }
 
-    /// Observe normalized floating-point PCM delivered by the stream's existing
-    /// callback. Non-finite samples are treated as silence so a malformed input
-    /// cannot poison a live status projection.
-    pub fn observe_f32(&self, samples: &[f32]) {
-        self.observe_f32_at(samples, Instant::now());
-    }
-
-    /// Observe unsigned 16-bit PCM delivered by the stream's existing callback.
-    pub fn observe_u16(&self, samples: &[u16]) {
-        self.observe_u16_at(samples, Instant::now());
-    }
-
-    /// Observe S16LE PCM bytes delivered by an existing system-audio callback.
-    /// A trailing incomplete byte is ignored: its enclosing backend owns packet
-    /// validation and must decide whether that packet is writable.
-    pub fn observe_s16le_bytes(&self, bytes: &[u8]) {
-        self.observe_s16le_bytes_at(bytes, Instant::now());
-    }
-
     /// Take a bounded rolling measurement at the current monotonic instant.
     pub fn snapshot(&self) -> AudioLevelSnapshot {
         self.snapshot_at(Instant::now())
@@ -169,6 +150,7 @@ impl RollingAudioLevel {
         self.observe_block(BlockStats::from_i16(samples), observed_at);
     }
 
+    /// Non-finite samples count as silence.
     pub(super) fn observe_f32_at(&self, samples: &[f32], observed_at: Instant) {
         self.observe_block(BlockStats::from_f32(samples), observed_at);
     }
@@ -177,6 +159,8 @@ impl RollingAudioLevel {
         self.observe_block(BlockStats::from_u16(samples), observed_at);
     }
 
+    /// Ignore an incomplete trailing byte. The backend validates packet boundaries.
+    #[cfg(any(test, all(target_os = "linux", feature = "capture-linux")))]
     pub(crate) fn observe_s16le_bytes_at(&self, bytes: &[u8], observed_at: Instant) {
         self.observe_block(BlockStats::from_s16le_bytes(bytes), observed_at);
     }
@@ -381,6 +365,7 @@ impl BlockStats {
         )
     }
 
+    #[cfg(any(test, all(target_os = "linux", feature = "capture-linux")))]
     fn from_s16le_bytes(bytes: &[u8]) -> Self {
         Self::from_normalized(
             bytes

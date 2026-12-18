@@ -37,8 +37,6 @@ pub enum SceneError {
     InvalidTimerTransition,
     #[error("logical timer duration overflowed")]
     TimerOverflow,
-    #[error("scene persistence schema is unsupported")]
-    UnsupportedSceneSchema,
     #[error("scene persistence value is invalid")]
     InvalidScenePersistence,
     #[error("scene presentation requires a sealed camera source")]

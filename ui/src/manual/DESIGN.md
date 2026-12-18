@@ -1,5 +1,8 @@
 # ShellX Cut real-frontend manual
 
+This document describes the intended interactive design. For the shipped web
+manual and generated help text, see [the manual source](../../../docs/public/site/manual/README.md).
+
 ## User job
 
 Find a Cut feature, understand its purpose and prerequisites, then reveal the

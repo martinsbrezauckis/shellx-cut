@@ -1,3 +1,4 @@
+import { usesNativeDevicePoll } from './recordDoctorRead'
 import { recordingNotice } from './recordingUiModel'
 import { Availability, AvailabilityGroup, useControl } from '../../lib/availability'
 import type { GreyConditions } from '../../lib/availability'
@@ -39,6 +40,7 @@ interface Props {
   onOpenPrivacySettings?: () => Promise<PermissionSettingsReply>
   /** The system-audio test runs: the microphone input and this test wait for it. */
   otherTestRunning?: boolean
+  polledBlock?: MicrophoneBlocked | null
   /** Browser devicechange is allowed to refresh only in this phase. */
   idle: boolean
   /** Explicit Refresh sources also refreshes this independent doctor read. */
@@ -122,11 +124,12 @@ function MicChoice({ sound, selection, microphones, onChoose, draftValue }: {
 }
 
 /** Public Record control: tokens + sanitized labels only, never native identity. */
-export function MicInputControl({ audio, disabled = false, lock, pausedChoice, onStopRecording, onOpenPrivacySettings = () => openPermissionSettings('microphone'), otherTestRunning = false, idle, refreshSequence, onAudioChange, onTestingChange }: Props) {
+export function MicInputControl({ audio, disabled = false, lock, pausedChoice, onStopRecording, onOpenPrivacySettings = () => openPermissionSettings('microphone'), otherTestRunning = false, polledBlock, idle, refreshSequence, onAudioChange, onTestingChange }: Props) {
   const [state, setState] = useState<TestState>({ kind: 'idle' })
   const [microphones, setMicrophones] = useState<PublicMicrophone[]>([])
   const [selection, setSelection] = useState<MicrophoneSelection>({ mode: 'system_default', status: 'ready' })
-  const [blocked, setBlocked] = useState<MicrophoneBlocked | null>(null)
+  const [selectionBlock, setBlocked] = useState<MicrophoneBlocked | null>(null)
+  const blocked = idle && polledBlock !== undefined ? polledBlock : selectionBlock
   const [privacyLine, setPrivacyLine] = useState<string | null>(null)
   const requestId = useRef(0)
   const previousAudio = useRef(audio)
@@ -195,6 +198,7 @@ export function MicInputControl({ audio, disabled = false, lock, pausedChoice, o
   }, [audio, onTestingChange, pausedChoice, testMicrophone])
 
   useEffect(() => {
+    if (usesNativeDevicePoll()) return
     if (!idle || !navigator.mediaDevices?.addEventListener) return
     const refresh = () => { void refreshSelection() }
     navigator.mediaDevices.addEventListener('devicechange', refresh)

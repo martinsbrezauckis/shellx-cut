@@ -7,6 +7,8 @@ mod loopback_pcm;
 mod stream;
 mod stream_callback;
 mod stream_callbacks;
+#[cfg(all(windows, test))]
+mod wasapi_clock_tests;
 mod wav;
 mod wav_layout;
 #[cfg(windows)]

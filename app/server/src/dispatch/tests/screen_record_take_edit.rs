@@ -601,9 +601,56 @@ async fn recording_zoom_verbs_stale_and_old_project_guard() {
     );
 }
 
+// Reproduce a take saved before automatic zooms were bounded by the recording.
+async fn edit_short_take(state: &AppState) {
+    async fn call(state: &AppState, verb: &str, args: Value) -> Value {
+        let reply = dispatch(state, verb, args, test_actor()).await;
+        assert!(reply.ok, "{verb}: {:?}", reply.error);
+        reply.result.unwrap()
+    }
+    let list = call(state, "screen_record.zoom_list", json!({"clip":"c1"})).await;
+    assert_eq!(list["segments"][0]["end_ms"], 3137);
+    assert_eq!(list["stale"], false);
+
+    // A clear span keeps the old suggestion and publishes a bounded plan.
+    call(
+        state,
+        "screen_record.zoom_add",
+        json!({"clip":"c1","at_ms":100,"duration_ms":600}),
+    )
+    .await;
+    let list = call(state, "screen_record.zoom_list", json!({"clip":"c1"})).await;
+    assert_eq!(list["segments"][1]["origin"], "auto");
+    assert_eq!(list["segments"][1]["end_ms"], 3137);
+    let pending = std::fs::read(list["pending_plan"].as_str().unwrap()).unwrap();
+    let plan: record_core::EditPlan = serde_json::from_slice(&pending).unwrap();
+    assert_eq!(plan.zoom.keys.last().unwrap().t_ms, 3137);
+
+    // The reported interval intersects the suggestion, but no manual zoom.
+    let added = call(
+        state,
+        "screen_record.zoom_add",
+        json!({"clip":"c1","at_ms":900,"duration_ms":1300}),
+    )
+    .await;
+    assert_eq!(added["segment"]["end_ms"], 2200);
+    let conflict = dispatch(
+        state,
+        "screen_record.zoom_add",
+        json!({"clip":"c1","at_ms":1200,"duration_ms":500}),
+        test_actor(),
+    )
+    .await;
+    assert!(!conflict.ok);
+    let redo = call(state, "screen_record.zoom_auto", json!({"clip":"c1"})).await;
+    assert_eq!(redo["segments"].as_array().unwrap().len(), 2);
+    assert_eq!(redo["segments"][1], added["segment"]);
+    assert_eq!(redo["stale"], true);
+}
+
 #[tokio::test]
 async fn recording_refresh_bakes_and_preserves_split_trim_speed_or_refuses_duration() {
-    for old_duration in [3000, 1000] {
+    for old_duration in [3137, 1000] {
         let root = tempfile::tempdir().unwrap();
         let state = AppState::new();
         let dir = root.path().join("refresh.cutproj");
@@ -631,7 +678,7 @@ async fn recording_refresh_bakes_and_preserves_split_trim_speed_or_refuses_durat
                 "-i",
                 "color=c=blue:s=320x180:r=30",
                 "-t",
-                "3",
+                "3.137",
                 "-c:v",
                 "libx264",
                 "-pix_fmt",
@@ -644,10 +691,23 @@ async fn recording_refresh_bakes_and_preserves_split_trim_speed_or_refuses_durat
         assert!(status.success());
         let old_bake = capture.join("old.mp4");
         std::fs::copy(&source, &old_bake).unwrap();
-        let plan = record_core::EditPlan::empty(320, 180, 3000, 30.0);
+        let mut events = record_core::fixtures::generate("click-walkthrough").unwrap();
+        events.clicks.truncate(1);
+        events.clicks[0].t_ms = 2500;
+        events.cursor.clear();
+        events.duration_ms = 3500;
+        let mut plan = record_core::EditPlan::empty(320, 180, 3137, 30.0);
+        plan.zoom = record_engine::build_zoom(&events, &Default::default());
+        let segments = record_core::zoom_segments::keys_to_segments(&plan.zoom).unwrap();
+        assert_eq!(segments[0].end_ms, 3500);
+        events.duration_ms = plan.duration_ms;
         let plan_path = capture.join("plan.json");
         std::fs::write(&plan_path, serde_json::to_vec_pretty(&plan).unwrap()).unwrap();
-        std::fs::write(capture.join("events.json"), b"{}").unwrap();
+        std::fs::write(
+            capture.join("events.json"),
+            serde_json::to_vec(&events).unwrap(),
+        )
+        .unwrap();
         {
             let mut guard = state.project.write().await;
             let s = guard.as_mut().unwrap();
@@ -663,7 +723,7 @@ async fn recording_refresh_bakes_and_preserves_split_trim_speed_or_refuses_durat
                 None,
             )
             .unwrap();
-            s.apply("screen_record.take_link",json!({"recording":{"id":"refresh","capture_folder":capture,"source":source,"events":capture.join("events.json"),"pending_plan":plan_path,"applied_plan":plan_path,"clip_ids":["c1"],"asset":"a1","segments":[]}}),test_actor(),None).unwrap();
+            s.apply("screen_record.take_link",json!({"recording":{"id":"refresh","capture_folder":capture,"source":source,"events":capture.join("events.json"),"pending_plan":plan_path,"applied_plan":plan_path,"clip_ids":["c1"],"asset":"a1","segments":segments}}),test_actor(),None).unwrap();
             s.apply(
                 "edit.split",
                 json!({"track":"v1","at_ms":500}),
@@ -686,14 +746,11 @@ async fn recording_refresh_bakes_and_preserves_split_trim_speed_or_refuses_durat
             )
             .unwrap();
         }
-        let added = dispatch(
-            &state,
-            "screen_record.zoom_add",
-            json!({"clip":"c1","at_ms":500,"duration_ms":2000}),
-            test_actor(),
-        )
-        .await;
-        assert!(added.ok, "{:?}", added.error);
+        edit_short_take(&state).await;
+        assert_eq!(
+            std::fs::read(&plan_path).unwrap(),
+            serde_json::to_vec_pretty(&plan).unwrap()
+        );
         let before = state.project.read().await.as_ref().unwrap().project.clone();
         let refreshed = dispatch(
             &state,

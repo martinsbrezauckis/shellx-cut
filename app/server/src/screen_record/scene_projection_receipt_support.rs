@@ -38,6 +38,33 @@ pub(crate) struct VerifiedSceneReceipt {
     pub(crate) timeline: EditableSceneTimeline,
 }
 
+impl VerifiedSceneReceipt {
+    /// A valid scene can outlive a failed camera. Only a Presenter span in
+    /// the actual replay requires footage, not a preset in the catalog.
+    pub(crate) fn missing_presenter_camera(
+        &self,
+        camera: Option<&ValidatedCameraArtifact>,
+    ) -> Option<CutError> {
+        if camera.is_some()
+            || !self
+                .timeline
+                .camera
+                .iter()
+                .any(|span| span.presenter.is_some())
+        {
+            return None;
+        }
+        Some(CutError::new(
+            error_codes::CONFLICT,
+            "Presenter video could not be created because the camera recording is missing.",
+            "The screen was recorded, but Presenter needs a finished camera recording.",
+        )
+        .with_suggested_action(
+            "Keep the screen recording with screen_record.stop for the same capture_id using mux_raw:true and autoedit:false. Check the camera before recording again.",
+        ))
+    }
+}
+
 /// Locate and fully validate the optional receipt surfaced by `screen_record.stop`.
 pub(crate) fn completed_receipt_for_stop(
     project_dir: &Path,
@@ -130,15 +157,8 @@ pub(super) fn apply_to_edit_plan(
     receipt: &VerifiedSceneReceipt,
     camera: Option<&ValidatedCameraArtifact>,
 ) -> Result<(), CutError> {
-    let has_presenter = receipt
-        .timeline
-        .camera
-        .iter()
-        .any(|segment| segment.presenter.is_some());
-    if has_presenter && camera.is_none() {
-        return Err(receipt_error(
-            "Recording Scenes presenter spans require a verified finalized camera artifact",
-        ));
+    if let Some(error) = receipt.missing_presenter_camera(camera) {
+        return Err(error);
     }
     let source = camera.map(|camera| camera.video_path.display().to_string());
     let clock = camera.map(|camera| camera.artifact.clock.clipped_to_plan(plan.duration_ms));

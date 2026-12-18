@@ -43,7 +43,7 @@ class NativeRuntimeModelsTest(unittest.TestCase):
                         "interpreter": {"path": str(self.root / "python"), "sha256": "d" * 64, "version": "3.12.13"},
                         "imports": [], "models": assets}
         self.write_context()
-        patch = mock.patch.dict(os.environ, {CONTEXT_ENV: str(self.context_path)}, clear=True)
+        patch = mock.patch.dict(os.environ, {"RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT": str(self.context_path)}, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
 

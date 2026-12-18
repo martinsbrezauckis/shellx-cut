@@ -1,3 +1,4 @@
+import type { MicrophoneProblem } from '../../app/microphoneMessages'
 import type { CameraCapability } from './CameraControl'
 import type { MonitorInfo, WindowInfo } from './RecordingSourceControl'
 import type { RecordCard } from './recordingUiModel'
@@ -6,6 +7,7 @@ import type { RecordCard } from './recordingUiModel'
 export type ScreenCheck = 'checked' | 'not_checked' | 'permission_needed' | 'not_applicable'
 
 export interface RecordDoctorRead {
+  microphone_blocked?: MicrophoneProblem | null
   screen_check?: ScreenCheck
   cards: RecordCard[]
   ready: boolean
@@ -43,4 +45,21 @@ export function recordDoctorRead(value: unknown): RecordDoctorRead | null {
       && typeof device.label === 'string' && typeof device.state === 'string'
       && typeof device.detail === 'string'))) return null
   return value as unknown as RecordDoctorRead
+}
+
+// On WebKitGTK even one devicechange listener can start a continuous PulseAudio
+// device scan that exhausts the web process's descriptors. Debouncing the JS
+// callback doesn't stop that scan. Use the existing idle Doctor poll instead.
+export function usesNativeDevicePoll(): boolean {
+  return document.documentElement.classList.contains('engine-webkit') && /^Linux/.test(navigator.platform)
+}
+
+/** Linux has only the system default input. Its availability travels in status. */
+export function polledMicrophoneBlock(read: RecordDoctorRead): MicrophoneProblem | null | undefined {
+  if (!usesNativeDevicePoll()) return undefined
+  const block = read.microphone_blocked
+  if (block == null) return block
+  if (!object(block) || typeof block.reason !== 'string' || typeof block.message !== 'string') return undefined
+  return { reason: block.reason, message: block.message,
+    suggested_action: typeof block.suggested_action === 'string' ? block.suggested_action : undefined }
 }

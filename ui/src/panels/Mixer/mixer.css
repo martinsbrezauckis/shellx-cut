@@ -92,7 +92,7 @@
   border-color: var(--accent);
 }
 /* Solo ON = amber (the shared IconButton's pressed state). The .mx-btn rules below are still
-   used by the Listen button of components/TrackAuditionButton (package WP11): they stay until wave 3. */
+   used by the Listen button of components/TrackAuditionButton. */
 .mx-btn--on {
   background: var(--err-fill);
   border-color: var(--err);

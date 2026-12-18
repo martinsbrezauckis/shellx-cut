@@ -266,7 +266,7 @@ fn run_at_fps(fps: u32) {
     );
     assert_changing_picture(&paths[0], &paths[1], &ffmpeg, fps);
     assert_changing_picture(&paths[1], &paths[2], &ffmpeg, fps);
-    println!(
+    eprintln!(
         "{fps} fps 4K: {} frames, maximum packet gap {maximum_gap:.6}s, both picture seams change, concurrent export complete; files at {}",
         all_times.len(),
         run.path().display(),

@@ -59,6 +59,10 @@
   --space-0_5: 2px; --space-1: 4px; --space-1_5: 6px; --space-2: 8px; --space-3: 12px;
   --space-4: 16px; --space-5: 24px; --space-6: 32px; --space-7: 48px;
 
+  /* Timeline geometry. The shell overrides the default rail width with its measured width. */
+  --cut-overlay-rail-width: 345px;
+  --clip-strip-width: 3px;
+
   /* control heights: four, replaces the 32 measured heights. Icon-only controls are never below 24 x 24. */
   --control-xs: 24px;   /* dense editor chrome: timeline track buttons, chips, ruler tools */
   --control-sm: 28px;   /* compact: inspector, panel toolbars, topbar at narrow width */
@@ -99,6 +103,7 @@
 
   /* opacity for non-text media only (thumbnails, icons while disabled); text never uses opacity to look disabled */
   --opacity-disabled: 0.5;
+  --opacity-beat-marker: 0.55; /* keep a dense beat grid quieter than user markers */
 
   /* ---------- 2. DARK colour roles (default) ---------- */
 

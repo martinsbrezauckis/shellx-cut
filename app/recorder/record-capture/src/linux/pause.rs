@@ -275,5 +275,24 @@ pub(super) fn resume_failure_reason(cause: &str) -> String {
         .chars()
         .take(240)
         .collect();
+    let short = short.trim_end().trim_end_matches('.');
     format!("Can't resume: screen capture could not restart: {short}. The recording is still paused. Choose another source or stop to save what you recorded.")
+}
+
+#[test]
+fn resume_refusal_has_one_sentence_boundary() {
+    let source =
+        "The selected display could not be reopened. Check the screen source and try again.";
+    let reason = resume_failure_reason(source);
+    assert!(
+        reason.contains("try again. The recording is still paused."),
+        "{reason}"
+    );
+    assert_eq!(reason, resume_failure_reason(source.trim_end_matches('.')));
+    assert_eq!(
+        reason,
+        resume_failure_reason(&format!("{source}  \ninternal"))
+    );
+    let refusal = crate::capture_clock::RESUME_SAVE_REFUSAL;
+    assert_eq!(resume_failure_reason(refusal), refusal);
 }

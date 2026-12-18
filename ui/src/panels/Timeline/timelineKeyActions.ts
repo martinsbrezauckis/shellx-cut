@@ -9,9 +9,8 @@ import { SENTENCES, clipPhraseById, couldNotBe, ruleSentence, type ClipNames } f
 import { refuseInWords } from './useLockedClipAttempt'
 import type { LaidItem, TrackRow } from './layout'
 
-/** The toolbar buttons (wp12a's file) a key asks first, so the key says the button's reason.
- * The ids are wp12a's (TimelineToolbar.tsx: useControl('zoom-out' | 'zoom-in' | 'ripple-del' | 'lift-del')). A key
- * whose button is not drawn or is ready falls through to its own behaviour. */
+/** Check the same control IDs as TimelineToolbar so shortcuts give the same
+ * reason as the button. A ready or unmounted button lets the shortcut proceed. */
 export const TOOLBAR_KEY_IDS = { rippleDel: 'ripple-del', liftDel: 'lift-del', zoomIn: 'zoom-in', zoomOut: 'zoom-out' } as const
 
 /** Mark in (I) / Mark out (O): the export range starts or ends at the playhead. With no room left

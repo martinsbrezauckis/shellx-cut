@@ -129,7 +129,10 @@ fn a_take_back_that_finishes_in_time_leaves_no_fence() {
     owner
         .withdraw_resume_within(12_000, Duration::from_secs(10), || {})
         .unwrap();
-    wait_until_gone(dir.path());
+    assert!(
+        !take_back_writer_live(dir.path()),
+        "the helper left a fence"
+    );
     assert_eq!(
         read_manifest(dir.path()).unwrap().open_pause_start_ms(),
         Some(12_000)

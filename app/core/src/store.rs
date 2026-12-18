@@ -90,7 +90,7 @@ pub use cache_io::{
     open_library_media, open_plain_file, plain_file_state, plain_file_state_detailed,
     plain_file_state_with_budget, read_bounded_cache, read_bounded_cache_detailed,
     read_bounded_cache_retry, read_bounded_cache_retry_with_budget, read_bounded_cache_with_budget,
-    replace_project_file, with_plain_file_retry_budget, PlainFileState,
+    read_bounded_file, replace_project_file, with_plain_file_retry_budget, PlainFileState,
 };
 pub use group::{AtomicGroupPreview, AtomicGroupRejectStatus};
 use name_policy::{validate_logged_project_name, validate_project_name};
@@ -365,10 +365,12 @@ fn motion_assets_for_checkpoint(
 }
 
 fn op_sequence_assignments(ops: &[OpRecord]) -> Result<Vec<String>, CutError> {
-    let mut active = DEFAULT_SEQUENCE_ID.to_string();
+    let mut active = DEFAULT_SEQUENCE_ID;
     let mut assignments = Vec::new();
     for op in ops {
         match op.verb.as_str() {
+            // A portable copy can open on any sequence in its snapshot.
+            "project.package_create" => active = history::package_sequence(op)?,
             "project.sequence_create" => {
                 active = op
                     .effects
@@ -383,8 +385,7 @@ fn op_sequence_assignments(ops: &[OpRecord]) -> Result<Vec<String>, CutError> {
                             format!("saved op '{}' has no sequence id in its effects", op.op_id),
                         )
                         .with_suggested_action("keep this project unchanged and contact support with the project and op id")
-                    })?
-                    .to_string();
+                    })?;
             }
             "project.sequence_switch" => {
                 active = op
@@ -398,12 +399,11 @@ fn op_sequence_assignments(ops: &[OpRecord]) -> Result<Vec<String>, CutError> {
                             format!("saved op '{}' has no sequence id in its arguments", op.op_id),
                         )
                         .with_suggested_action("keep this project unchanged and contact support with the project and op id")
-                    })?
-                    .to_string();
+                    })?;
             }
             _ => {}
         }
-        assignments.push(active.clone());
+        assignments.push(active.to_owned());
     }
     Ok(assignments)
 }

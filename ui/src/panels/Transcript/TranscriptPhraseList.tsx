@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import type { TimelineWord } from '../../lib/client'
 import { TemporalRange } from '../../components/TemporalNavigation'
-import { Button } from '../../ds/controls'
+import { Button, InlineWord } from '../../ds/controls'
 import { Select } from '../../ds/inputs'
 import { EmptyState } from '../../ds/feedback'
 import type { Sel } from './model'
@@ -69,6 +69,7 @@ function PhraseRow({
   onSelectPhrase: (phrase: TranscriptPhrase) => void
   labelOf?: (asset: string) => string
 }) {
+  const wordPress = useRef(false)
   const [expanded, setExpanded] = useState(false)
   const range = `${formatTranscriptTime(phrase.startMs)} → ${formatTranscriptTime(phrase.endMs)}`
   const occurrence = phrase.clipId ?? 'unmapped occurrence'
@@ -91,19 +92,24 @@ function PhraseRow({
         ariaLabel={seekLabel}
         onActivate={() => onSeek(phraseTimelineSeek(phrase))}
       >
-        <span className="tpx__range">{formatTranscriptTime(phrase.startMs)} <span aria-hidden="true">→</span> {formatTranscriptTime(phrase.endMs)}</span>
+        {formatTranscriptTime(phrase.startMs)} <span aria-hidden="true">→</span> {formatTranscriptTime(phrase.endMs)}
       </TemporalRange>
       <Hint as="div"
         className="tpx__content"
         tip={seekLabel}
-        onClick={() => onSeek(phraseTimelineSeek(phrase))}
+        onMouseDownCapture={event => { wordPress.current = !!(event.target as Element).closest('[data-cut-timeline-word]') }}
+        onClick={event => {
+          // A drag ending on another word clicks their common ancestor.
+          if (event.detail && wordPress.current) return
+          onSeek(phraseTimelineSeek(phrase))
+        }}
       >
         <p className="tpx__words">
           {phrase.words.map((word) => {
             const selected = wordSelected(word, selection)
             return (
-              <button
-                type="button"
+              <InlineWord
+                selected={selected}
                 key={`${phrase.id}:${word.word_index}`}
                 className={`tpx__word txv__w${selected ? ' txv__w--sel' : ''}`}
                 data-cut-action="timeline-word"
@@ -111,20 +117,13 @@ function PhraseRow({
                 data-asset={word.asset}
                 data-cut-timeline-word={word.word_index}
                 data-cut-transcript-word-time={word.timeline_start_ms}
-                aria-label={`Select word ${word.word}, ${formatTranscriptTime(word.timeline_start_ms)}`}
+                label={`Select word ${word.word}, ${formatTranscriptTime(word.timeline_start_ms)}`}
                 onMouseDown={(event) => onWordDown(word, event)}
                 onMouseEnter={() => onWordEnter(word)}
-                onClick={(event) => event.stopPropagation()}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    onWordActivate(word)
-                  }
-                }}
+                onActivate={() => onWordActivate(word)}
               >
                 {word.word}
-              </button>
+              </InlineWord>
             )
           })}
         </p>

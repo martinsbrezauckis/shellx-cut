@@ -8,7 +8,7 @@ export { cleanEntries, usableCount, menuCommonGrey, menuColumns, renderEntries, 
 export type { MenuCloseReason } from './useMenuRoot'
 export { Popover, type PopoverProps, type PopoverCloseReason, type PopoverSize } from './Popover'
 export { Dialog, DEFAULT_DIALOG_CLOSE_LABEL, BUSY_FLASH_MS, type DialogProps, type DialogCloseReason, type DialogSize } from './Dialog'
-export { Drawer, DEFAULT_DRAWER_CLOSE_LABEL, type DrawerProps, type DrawerCloseReason, type DrawerSize } from './Drawer'
+export { Drawer, DrawerSplit, DEFAULT_DRAWER_CLOSE_LABEL, type DrawerProps, type DrawerCloseReason, type DrawerSize } from './Drawer'
 export { CommandPalette, DEFAULT_PALETTE_LABEL, DEFAULT_PALETTE_LIST_LABEL, type CommandPaletteProps, type PaletteRow } from './CommandPalette'
 export { Highlight, DEFAULT_HIGHLIGHT_CLOSE_LABEL, ringBox, chipPlace, insideWindow, type HighlightProps } from './Highlight'
 export { CloseButton, type CloseButtonProps } from './CloseButton'

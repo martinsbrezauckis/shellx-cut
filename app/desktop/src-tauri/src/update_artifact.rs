@@ -129,7 +129,7 @@ pub(crate) fn verify(
             &update.version,
             platform.as_deref(),
             &update.raw_json,
-            &actual_sha256,
+            Some(&actual_sha256),
             check,
         );
     }
@@ -160,7 +160,7 @@ pub(crate) fn write_identity_failure(
     version: &str,
     platform: Option<&str>,
     raw_json: &Value,
-    actual_sha256: &str,
+    actual_sha256: Option<&str>,
     failure: IdentityCheck,
 ) {
     // Version is the parsed release version, platform comes from the binary,
@@ -176,7 +176,7 @@ pub(crate) fn write_identity_failure(
         );
     let (field, check) = failure.field_and_check();
     let platform = platform.unwrap_or("unavailable");
-    let actual = &actual_sha256[..12];
+    let actual = actual_sha256.map_or("unavailable", |hash| &hash[..12]);
     let version: String = version.chars().take(64).collect();
     let line = format!(
         "[shellx-cut] updater: identity rejected version={version} platform={platform} field={field} check={check} expected_sha256={expected} actual_sha256={actual}\n"
@@ -221,7 +221,8 @@ mod tests {
 
     #[test]
     fn round_two_identity_log_caps_the_logged_version() {
-        let path = std::env::temp_dir().join(format!("cut-log-version-{}", std::process::id()));
+        let dir = crate::engine_log::test_folder("version");
+        let path = dir.join("engine.log");
         let prefix = format!("0.6.206+{}", "x".repeat(56));
         assert_eq!(prefix.len(), 64);
         write_identity_failure(
@@ -229,18 +230,18 @@ mod tests {
             &format!("{prefix}suffix"),
             Some("darwin-aarch64"),
             &Value::Null,
-            &"a".repeat(64),
+            Some(&"a".repeat(64)),
             IdentityCheck::RecordMissing,
         );
         let log = std::fs::read_to_string(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
         assert!(log.contains(&format!("version={prefix} platform=")));
     }
 
     #[test]
     fn artifact_identity_rejects_an_old_signed_package_advertised_as_newer() {
-        // RED regression for CUT-UPDATER-VERSION-BYTES-001: a release writer
-        // can reuse old package bytes and their valid package signature under
+        // A release writer can reuse old package bytes and their
+        // valid package signature under
         // a higher `latest.json` version. The second, signed identity must
         // reject the version mismatch before either native installer runs.
         let bytes = digest(b"officially signed 0.6.105 package bytes");

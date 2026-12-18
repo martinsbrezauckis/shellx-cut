@@ -1,4 +1,4 @@
-//! Row 194: the rendered video carries exactly the timeline's frames.
+//! The rendered video carries exactly the timeline's frames.
 //!
 //! The source frames carry a barcode (sync cell, 3-bit clip id, 12-bit frame
 //! index). Ten 513 ms cuts from a 30 fps source (every cut between source
@@ -198,7 +198,7 @@ fn cuts_between_source_frames_render_exactly_the_timeline() {
     let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let dir = private_dir();
     let src = gen_barcoded(dir.path(), 30);
-    // 60 fps over a 30 fps source: the verifiers lane's case (row 194).
+    // 60 fps output from a 30 fps source exercises frame duplication.
     let p60 = project(&src, 60.0);
     let edl = edl_from_project(&p60);
     assert_eq!(edl.duration_ms, CUTS * CLIP_MS);

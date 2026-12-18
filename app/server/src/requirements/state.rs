@@ -46,7 +46,7 @@ impl State {
     }
 }
 
-const TIERS: [&str; 3] = ["none", "instruments-capable", "full-stt"];
+const TIERS: [&str; 3] = ["none", "instruments-capable", "full"];
 
 fn card_reason(card: &Card) -> Option<String> {
     card.hint.clone().filter(|hint| !hint.trim().is_empty())
@@ -111,7 +111,7 @@ fn one_card(requirement: &Requirement, card: &Card) -> State {
             .and_then(Value::as_str)
             .unwrap_or("none");
         let normalized = match tier {
-            "full" | "prepared-stt-structurally-admitted" => "full-stt",
+            "full-stt" | "prepared-stt-structurally-admitted" => "full",
             other => other,
         };
         let have = TIERS

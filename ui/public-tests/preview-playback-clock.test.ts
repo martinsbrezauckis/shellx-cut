@@ -1,10 +1,40 @@
 import assert from 'node:assert/strict'
-import { playbackBindingKey } from '../src/panels/Preview/playbackClock'
+import { playbackBindingKey, mediaTimingCapability, OverlayDriftTracker, liveOverlayTargetS } from '../src/panels/Preview/playbackClock'
 import { activeVideo } from '../src/panels/Preview/model'
 import { PlaybackHandoff, PlaybackSeekTracker, PlaybackSessionClock, MediaProgressMonitor, acceptPlaybackFrame, canStartPreviewMedia, nextPlaybackBoundaryMs, normalizePlayheadMs, playbackVideoKey } from '../src/panels/Preview/playbackClock'
 import { shouldSeekMonitorAudio } from '../src/panels/Preview/audioSync'
 import { resolveOverlays } from '../src/panels/Preview/composite'
 import { previewPlaybackClockPosition } from '../src/panels/Preview/useVoiceoverPlayback'
+import { runFreeRunClock, type FreeRunState } from '../src/panels/Preview/freeRunClock'
+import { FakeVideo, Sim } from './lib/previewMediaSimulation'
+// A base video callback can enable the 60 ms threshold on WebKitGTK
+// even while overlay delivery is still irregular.
+{
+  const prior = mediaTimingCapability.frameCallbacks
+  mediaTimingCapability.frameCallbacks = true
+  const drift = new OverlayDriftTracker('run')
+  const gtk = (offset: number, now: number) => drift.needsSeek(offset, 1, now, true, 'run')
+  assert.equal(gtk(-85, 104), false, 'do not rewind for one late clock publication')
+  assert.equal(gtk(-40, 145), false)
+  assert.equal(gtk(67, 1350), false, 'brief lag at handback')
+  assert.equal(gtk(-80, 1460), false, 'direction change restarts observation')
+  assert.equal(gtk(-80, 1524), false)
+  assert.equal(gtk(-80, 1556), true, 'persistent drift still seeks')
+  assert.equal(gtk(270, 1600), true, 'large drift corrects immediately')
+  assert.equal(drift.needsSeek(270, 1, 1605, true, 'run', 1600), false, 'do not chase automatic corrections')
+  assert.equal(drift.needsSeek(85, 1, 1610, true, 'seek', 1600), true, 'explicit seek supersedes drift recovery')
+  assert.equal(drift.needsSeek(85, 1, 1620, false, 'seek'), true, 'other engines keep precise sync')
+  assert.equal(drift.needsSeek(85, 2, 1630, true, 'seek'), false, 'normalize drift to playback speed')
+  // Two consecutive React commits 77 ms behind a decoder that is on time.
+  const session = new PlaybackSessionClock(500, 0)
+  const layer = { startMs: 500, durMs: 340, srcInMs: 1000, srcOutMs: 1680, speed: 2 }
+  assert.equal(liveOverlayTargetS(layer, session.syncExternal(649, 0, 226)), 1.452)
+  assert.equal(liveOverlayTargetS(layer, session.syncExternal(749, 0, 326)), 1.652)
+  assert.equal(liveOverlayTargetS(layer, session.syncExternal(749, 0, 340)), null, 'past the cut')
+  assert.equal(liveOverlayTargetS(layer, session.syncExternal(500, 1, 352)), 1, 'seek back to the cut')
+  assert.equal(liveOverlayTargetS(layer, session.syncExternal(499, 2, 368)), null, 'seek before the layer')
+  mediaTimingCapability.frameCallbacks = prior
+}
 const clip = (id: string, a: number, b: number, speed = 1) => ({ id, asset: 'a', src_in_ms: a, src_out_ms: b, speed })
 const project: any = { assets: { a: { proxy: '/a.mp4' } }, tracks: [
   { id: 'v1', kind: 'video', clips: [clip('first', 0, 30000), {kind:'gap', duration_ms:30000}, clip('last', 60000, 90000)] },
@@ -79,7 +109,6 @@ assert.equal(tracker.external(500), true, 'backward external seek detected')
   reverseInClip.markPublished(100, 2410)
   assert.equal(reverseInClip.shouldPublish(120, 2399, nextPlaybackBoundaryMs(-1, { startMs: 2400, durMs: 500 }, null)), true, 'reverse playback publishes when it crosses the start of the clip')
 }
-console.log('PASS preview playback clock guards')
 
 // Boundary update and a same-clip user seek can be batched before React renders
 // the next clip; the handoff must release even when the element has ended.
@@ -169,6 +198,150 @@ assert.equal(debugHandoff.observe(29500, 8), 'seek', 'debug seek matching pendin
   assert.equal(mon.following, 'timeline')
 }
 
+// When canplay arrives late the running timeline has already moved beyond
+// the parked frame. A second seek during slow preroll cancels the first one.
+for (const scenario of ['slow', 'wedged', 'explicit', 'error', 'proxy', '4k', 'parked', 'no-still', 'seeking']) {
+  const sim = new Sim()
+  const video = Object.assign(new FakeVideo(sim, {
+    loadMs: 288, parkedAtS: scenario === 'parked' ? 0 : undefined,
+    seekMs: (_, reloads) => scenario === 'wedged' && !reloads ? null : 1856,
+    frameCallbacks: true,
+    decodeRate: scenario === 'parked' ? 0 : 1,
+  }), scenario === '4k' ? { videoWidth: 4096, videoHeight: 2160 } : { videoWidth: 7680, videoHeight: 4320 })
+  const state: { current: FreeRunState } = { current: {
+    rate: 1, playheadMs: 0, durationMs: 30000, frameMs: 1000 / 60, seekRevision: 0,
+    video: { ...first, kind: scenario === 'proxy' ? 'proxy' : 'source' }, voiceoverPlayback: null,
+  } }
+  // Loaded sample from an earlier stopped position must still be seeked.
+  if (scenario !== 'seeking') video.addEventListener('loadeddata', () => video.parkAt(8.5))
+  video.seeking = scenario === 'seeking'
+  const start = sim.now
+  const landings: number[] = []
+  video.addEventListener('seeked', () => landings.push(sim.now - start))
+  const frames = new Set<number>()
+  const still = { capture() {}, clear() {}, presented() { frames.add(video.currentTime) } }
+  const cleanup = runFreeRunClock({
+    video, callbacks: sim.callbacks, expectedKey: playbackVideoKey(state.current.video), state,
+    still: { current: scenario === 'no-still' ? null : still },
+    sessionClock: new PlaybackSessionClock(0, sim.now), tracker: new PlaybackSeekTracker(0),
+    scheduler: sim.scheduler, publish: () => {}, stop: () => {},
+  })
+  const advance = (ms: number) => {
+    for (let t = 0; t < ms; t += 16) sim.runFrame(video, 16)
+  }
+  advance(960)
+  if (scenario === 'parked') {
+    assert.ok(video.seeks.length === 1 && video.seeks[0] > 0.5, 'no initial write means ordinary drift correction')
+  } else if (['proxy', '4k', 'no-still', 'seeking'].includes(scenario)) {
+    assert.deepEqual(video.seeks, [0.288, 0.896], scenario)
+  } else {
+    assert.deepEqual(video.seeks, [0.288], 'let the opening seek finish')
+    if (scenario === 'explicit') {
+      state.current.playheadMs = 8000
+      state.current.seekRevision++
+      advance(16)
+      assert.equal(video.seeks[1], 8, 'user seek supersedes slow startup immediately')
+    } else if (scenario === 'error') {
+      video.error = { code: 3 } as MediaError
+      advance(16)
+      assert.equal(video.reloads, 1, 'decoder errors still reload immediately')
+    } else {
+      const wedged = scenario === 'wedged'
+      sim.presentFrame(0)
+      assert.equal(frames.size, 0, 'a stale callback cannot release the still')
+      if (!wedged) {
+        sim.presentFrame(video.currentTime)
+        assert.equal(frames.size, 0, 'a target callback must wait for landing')
+      }
+      advance(wedged ? 6848 : 1520)
+      assert.equal(video.reloads, wedged ? 1 : 0, 'reload only if the opening seek never lands')
+      assert.equal(video.seeks.length, wedged ? 2 : 1, 'protect the first seek after reload too')
+      assert.deepEqual(landings, [wedged ? 7440 : 2144])
+      assert.ok(frames.size > 10, 'distinct pictures advance after landing')
+      advance(1712)
+      assert.ok(video.seeks.at(-1)! > (wedged ? 7 : 2), 'correct persistent drift once playback resumes')
+    }
+  }
+  cleanup()
+}
+
+// A cold decoder reaches the requested opening while the session clock has
+// already moved on. A seek here can discard the only playable frames.
+for (const scenario of ['cold', 'short', 'frozen', 'seek', 'error', 'fallback', 'too-late', 'trim', 'proxy', '4k', 'no-still', 'pending']) {
+  const sim = new Sim()
+  const loadMs = scenario === 'short' ? 288 : scenario === 'too-late' ? 2208 : 1248
+  const video = Object.assign(new FakeVideo(sim, {
+    loadMs, seekMs: () => scenario === 'frozen' ? null : 2800,
+    decodeRate: scenario === 'frozen' ? 0 : 0.5, frameCallbacks: true,
+  }), { videoWidth: scenario === '4k' ? 4096 : 7680, videoHeight: scenario === '4k' ? 2160 : 4320 })
+  video.seeking = scenario === 'pending'
+  const state: { current: FreeRunState } = { current: {
+    rate: 1, playheadMs: 0, durationMs: 30000, frameMs: 1000 / 60, seekRevision: 0,
+    video: { ...first, kind: scenario === 'proxy' ? 'proxy' : 'source', srcInMs: scenario === 'trim' ? 1000 : 0 },
+    voiceoverPlayback: null,
+  } }
+  const clock = new PlaybackSessionClock(0, sim.now)
+  const frames = new Set<number>()
+  const still = { capture() {}, clear() {}, presented() { if (!video.seeking) frames.add(video.currentTime) } }
+  const cleanup = runFreeRunClock({
+    video, callbacks: sim.callbacks, expectedKey: playbackVideoKey(state.current.video), state,
+    still: { current: scenario === 'no-still' ? null : still },
+    sessionClock: clock, tracker: new PlaybackSeekTracker(0),
+    scheduler: sim.scheduler, publish() {}, stop() {},
+  })
+  const advance = (ms: number) => {
+    for (let t = 0; t < ms; t += 16) {
+      sim.runFrame(video, 16)
+      state.current.playheadMs = clock.position(sim.now)
+    }
+  }
+  advance(loadMs)
+  if (['too-late', 'trim', 'proxy', '4k', 'no-still', 'pending'].includes(scenario)) {
+    assert.equal(video.seeks[0], loadMs / 1000 + (scenario === 'trim' ? 1 : 0), scenario)
+  } else {
+    assert.equal(video.paused, false)
+    advance(544)
+    assert.deepEqual(video.seeks, [], 'start from the requested opening without a drift seek')
+    assert.equal(state.current.playheadMs, loadMs + 544)
+    if (scenario === 'seek') {
+      state.current.playheadMs = 8000
+      state.current.seekRevision++
+      advance(16)
+      assert.deepEqual(video.seeks, [8])
+    } else if (scenario === 'error') {
+      video.error = { code: 3 } as MediaError
+      advance(16)
+      assert.equal(video.reloads, 1)
+    } else if (scenario === 'frozen') {
+      advance(5856)
+      assert.equal(video.reloads, 1, 'a stuck opening and subsequent stuck seek still reload')
+      advance(loadMs)
+      assert.ok(video.seeks[1] > 7, 'a reload must chase the live position')
+    } else {
+      assert.ok(frames.size > 25)
+      for (let t = 0; t < 2000 && !video.seeking; t += 16) advance(16)
+      assert.equal(video.seeks.length, 1, 'correct growing lag after a bounded opening')
+      const correction = video.seeks[0]
+      if (scenario === 'fallback') {
+        video.b.frameCallbacks = false
+        advance(2800)
+        sim.presentFrame(correction)
+        advance(1008)
+        assert.equal(video.seeks.length, 2, 'a target callback plus advancing currentTime cannot earn more time')
+        cleanup()
+        continue
+      }
+      advance(2800 + 1008)
+      assert.equal(video.seeks.length, 1, 'a late correction gets time to present moving pictures')
+      assert.ok(video.currentTime > correction + 0.45 && !video.seeking)
+      advance(1056)
+      assert.equal(video.seeks.length, 2, 'still correct persistent lag after two seconds')
+      console.log('PASS', scenario, { loadMs, seeks: video.seeks, uniqueFrames: frames.size })
+    }
+  }
+  cleanup()
+}
+
 // Monitor audio avoids redundant seeks within 20 ms (0 -> 0 startup seek).
 assert.equal(shouldSeekMonitorAudio(0, 0), false)
 assert.equal(shouldSeekMonitorAudio(0.015, 0), false)
@@ -181,3 +354,4 @@ assert.deepEqual(previewPlaybackClockPosition(12000, 12000, null, -1), { positio
 assert.deepEqual(previewPlaybackClockPosition(12000, 12000, null, 1), { positionMs: 12000, stop: true })
 assert.deepEqual(previewPlaybackClockPosition(0, 12000, null, -1), { positionMs: 0, stop: true })
 assert.deepEqual(previewPlaybackClockPosition(0, 0, null, 1), { positionMs: 0, stop: true })
+console.log('PASS preview playback clock guards and delayed original startup')

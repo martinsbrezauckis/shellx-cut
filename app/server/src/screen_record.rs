@@ -79,6 +79,7 @@ mod record_tool_alignment;
 mod recording_failure;
 #[cfg(any(windows, test))]
 use recording_failure::log_recording_tool_failure;
+pub use recording_failure::record_err;
 mod recover_camera;
 mod recover_camera_timing;
 pub(crate) mod recover_take;
@@ -87,9 +88,12 @@ pub(crate) mod render_cleanup;
 mod render_files;
 pub(crate) mod take_edit;
 pub(crate) mod take_refresh_job;
-// The macOS-only Region start path receives a ticket only from the private
-// foreground desktop bridge. It still enters the ordinary capture reservation
-// below and has no schema/verb/UI representation.
+// The private foreground bridge submits selections from AppKit or Win32.
+// Only an ordinary Start can consume a ticket for capture. Linux uses the
+// portal instead and exercises shared request handling only during tests.
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub(crate) mod foreground_region_bridge;
 #[allow(
     dead_code,
     reason = "parked private recorder; public controls use the ordinary take coordinator"
@@ -108,24 +112,14 @@ mod macos_pause_session_start;
 )]
 #[cfg(target_os = "macos")]
 mod macos_pause_transition;
-#[cfg(target_os = "macos")]
-pub(crate) mod macos_region_bridge;
-// The Windows-only Region handoff proves foreground ownership and one-use
-// DisplayConfig admission before it enters the ordinary recorder reservation.
-// The live WGC backend crops Direct3D frames on-GPU and maps input against the
-// same physical subsurface. Public geometry admission does not call the picker.
-#[cfg(windows)]
-pub(crate) mod windows_region_bridge;
 #[cfg(windows)]
 mod windows_region_parent;
 
 /// Synchronously retain and scrub the foreground-desktop handoff before the
 /// async runtime exists. Only the host-native private bridge is eligible.
 pub(crate) fn initialize_private_foreground_region_bridge(allow_foreground_bridge: bool) {
-    #[cfg(target_os = "macos")]
-    macos_region_bridge::initialize_from_child_environment(allow_foreground_bridge);
-    #[cfg(windows)]
-    windows_region_bridge::initialize_from_child_environment(allow_foreground_bridge);
+    #[cfg(any(target_os = "macos", windows))]
+    foreground_region_bridge::initialize_from_child_environment(allow_foreground_bridge);
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = allow_foreground_bridge;
 }
@@ -142,29 +136,21 @@ pub(crate) mod live_controls;
 mod media_boundary_tests;
 pub(crate) mod plan_inputs;
 mod polish;
-// REC-PAUSE-01 is a pure internal projection contract. It intentionally has no
-// verb, filesystem writer, or live-worker caller until the pause-aware capture
-// coordinator can produce the journal and sealed run inputs it requires.
+// Projection uses the journal and sealed runs to map recorded time to media time.
 #[allow(dead_code)]
 mod pause_projection;
-// REC-PAUSE-01 strict CFR qualification remains a private pure plan. It has
-// no writer, verb, live capture, or public product surface.
+// Check the projected frames against a constant-rate grid without writing media.
 #[allow(dead_code)]
 mod pause_projection_frame_grid;
-// REC-PAUSE-01 execution remains internal. The bounded macOS pause bridge
-// reaches it only after the native owner seals the durable journal; Windows
-// and Linux have no public pause/resume routing.
+// The macOS pause bridge runs the projection after sealing the journal.
 #[allow(dead_code)] // Linux builds retain the private Windows-only owner seam.
 mod pause_projection_executor;
-// REC-PAUSE-01 private session ownership. Windows WGC and macOS
-// ScreenCaptureKit share this durable owner; only the bounded macOS bridge
-// exposes public controls after its durable transitions.
+// Windows WGC and macOS ScreenCaptureKit share a durable session owner.
 #[allow(dead_code)] // Linux builds retain the private Windows-only owner seam.
 mod pause_session_owner;
 #[cfg(test)]
 mod pause_session_owner_tests;
-// REC-PAUSE-02 is a pure private command/fact protocol. It has no native
-// worker registry, journal, public verb, or lifecycle caller in this slice.
+// Worker commands and facts are independent of device and journal ownership.
 #[allow(dead_code)]
 mod pause_worker_protocol;
 #[cfg(test)]
@@ -189,28 +175,25 @@ mod switchable_microphone;
 pub(crate) mod system_availability;
 // Region tickets retain native/private values; public Start accepts only the
 // reviewed exact-geometry or one-use selector and returns no native topology.
+mod active_capture_preview_handler;
+pub(crate) mod input_hook_startup;
+#[cfg(any(all(test, windows), target_os = "macos"))]
+mod private_pause_capture_projection;
 #[allow(dead_code)]
 mod region_selection;
 #[cfg(test)]
 mod region_selection_tests;
 #[allow(dead_code)]
 mod region_selection_value;
-mod run_seal_coordinator;
-#[cfg(test)]
-mod run_seal_coordinator_tests;
-// Historical private Screen-only receipt seam. Public Recording Scenes uses
-// recording_scenes + scene_projection_start instead; retain this module for
-// its focused legacy tests without letting it surface a second receipt.
-mod active_capture_preview_handler;
-pub(crate) mod input_hook_startup;
-#[cfg(any(windows, target_os = "macos"))]
-mod private_pause_capture_projection;
 #[allow(dead_code)] // Selection-only producer is connected by R1.
 mod region_start_admission;
 #[cfg(test)]
 mod region_start_admission_tests;
 mod region_target;
-#[allow(dead_code)]
+mod run_seal_coordinator;
+#[cfg(test)]
+mod run_seal_coordinator_tests;
+#[cfg(all(test, unix))]
 mod scene_live_start;
 mod scene_projection_receipt_support;
 mod scene_projection_start;
@@ -231,14 +214,12 @@ pub(crate) mod system_audio_capture;
 mod system_audio_pause;
 mod video_encoder_readiness;
 mod windows_path;
-// REC-PAUSE-01 server-only translation. It has no public caller: a later
-// native lifecycle hook must supply a verified screen fragment/event factory.
+// The Windows adapter dispatches pause commands. Event translation is separate.
 #[allow(dead_code)]
 mod windows_pause_adapter;
 #[allow(dead_code)]
 mod windows_pause_adapter_events;
-// REC-PAUSE-01 private owner composition. It is Windows-only in production and
-// has injected Linux ordering tests; it remains absent from every public path.
+// Windows owns the evidence in production. Linux tests inject the event ordering.
 #[allow(dead_code)]
 mod windows_pause_evidence;
 // Private immutable per-run input evidence shared by native pause owners and
@@ -256,11 +237,10 @@ mod windows_pause_session_types;
 // microphone/system-audio streams; every other selected stream is refused.
 #[allow(dead_code)] // It is called only by the Windows-private owner.
 mod windows_pause_private_admission;
-// Windows-only internal capture owner. It uses the ordinary reservation, Stop,
-// project, and recovery path, but remains absent from public start routing.
-#[cfg(windows)]
+// Keep the original screen-only pilot only for its private lifecycle tests.
+#[cfg(all(test, windows))]
 mod windows_pause_capture;
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 mod windows_pause_session_start;
 pub(crate) use autoedit_args::for_capture as autoedit_args_for_capture;
 pub(crate) use capture_artifacts::{
@@ -370,27 +350,10 @@ pub fn new_capture_id() -> String {
     format!("cap_{}_{nanos}_{seq}", std::process::id())
 }
 
-/// A native RecordError may contain an OS path or framework message. Keep its
-/// stable code for clients, but give public replies only Cut-owned sentences.
-pub fn record_err(e: record_core::RecordError) -> CutError {
-    #[cfg(windows)]
-    if e.code == record_core::error_codes::FFMPEG {
-        log_recording_tool_failure(None, &e.code);
-    }
-    let public_code = match e.code.as_str() {
-        "screen_share_cancelled" | "screen_share_denied" | "permission_denied" => e.code.as_str(),
-        record_capture::VIDEO_ENCODER_UNAVAILABLE => record_capture::VIDEO_ENCODER_UNAVAILABLE,
-        record_core::error_codes::NOT_FOUND => record_core::error_codes::NOT_FOUND,
-        record_core::error_codes::INVALID_ARGS => record_core::error_codes::INVALID_ARGS,
-        record_core::error_codes::IO => record_core::error_codes::IO,
-        record_core::error_codes::FFMPEG => record_core::error_codes::FFMPEG,
-        record_core::error_codes::CAPTURE => record_core::error_codes::CAPTURE,
-        record_core::error_codes::UNIMPLEMENTED => record_core::error_codes::UNIMPLEMENTED,
-        record_core::error_codes::GUARDRAIL => record_core::error_codes::GUARDRAIL,
-        _ => record_core::error_codes::CAPTURE,
-    };
-    let (message, cause, action) = recording_failure::public_error_parts(&e);
-    CutError::new(public_code, message, cause).with_suggested_action(action)
+/// Refuse a Windows screen capture start while a timed-out WGC encoder
+/// reaper from an earlier take is still alive. No-op on non-Windows/non-WGC.
+pub(super) fn refuse_windows_screen_capture_if_reaper_active() -> Result<(), CutError> {
+    record_capture::admit_windows_screen_capture().map_err(record_err)
 }
 
 /// Refresh the Recorder tool path while honoring operator overrides.
@@ -679,10 +642,8 @@ where
         audio: audio && !server_microphone,
         microphone_source,
         microphone_level: control.microphone_meter(),
-        // On macOS the SCK backend captures desktop/system audio inside the same
-        // stream (the avfoundation `:default` loopback recorded the MIC, not system audio).
-        // Linux/Windows ignore this field and capture system audio via their parallel loopback
-        // path above; macOS takes the SCK route and the split happens after capture (below).
+        // The macOS backend starts a separate Core Audio process tap.
+        // Linux and Windows use the parallel loopback path.
         system_audio,
         capture_keys: keys,
         omit_macos_pointer_events: !passive_input_capture_active,
@@ -1211,10 +1172,8 @@ fn split_mac_system_audio(source_mp4: &Path) -> Result<(), CutError> {
 fn system_audio_source() -> (&'static str, &'static str) {
     #[cfg(target_os = "macos")]
     {
-        // Superseded on the recording path: macOS captures desktop/system audio
-        // INSIDE the ScreenCaptureKit stream (see `split_mac_system_audio`), so `start_capture`
-        // skips this parallel ffmpeg path on Mac. avfoundation `:default` is the MIC, not system
-        // audio — kept only as the last-resort source for the (ignored) loopback unit test.
+        // AVFoundation's default input is the microphone. Live macOS recordings
+        // use the Core Audio process tap instead of this FFmpeg fallback.
         ("avfoundation", ":default")
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]

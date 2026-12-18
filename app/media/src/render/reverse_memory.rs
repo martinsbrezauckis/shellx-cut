@@ -107,7 +107,7 @@ fn pixel_eighths(pix: &str) -> u64 {
     (planes_eighths + alpha_eighths) * sample
 }
 
-/// What reversing a clip needs at the least (row 197a): the frames of its
+/// What reversing a clip needs at the least: the frames of its
 /// smallest render part, one timeline second (or the whole clip when shorter),
 /// at the source size, pixel format and frame rate, sped up by `speed`.
 /// Longer clips are reversed part by part, so their length does not matter.

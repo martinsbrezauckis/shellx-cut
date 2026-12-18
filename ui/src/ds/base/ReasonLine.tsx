@@ -2,12 +2,9 @@
 // the one sentence that says why a control or a group cannot run now, drawn
 // next to it, plus the rule's next step when the place offers it.
 //
-// The next step (GREYING.md section 5): a rule may name one step
-// (`answer.next.label` = the words on it). The line draws it ONLY when the
-// place asks with `onNext`, because a drawn step is a new control that needs its
-// own UI test and native-sweep row (the lane that offers the first labelled
-// step adds both). Without `onNext` the step stays data for the agent
-// (data-cut-availability-next-*, ui.state.controls), as before wave 1.
+// Show the step named by `answer.next.label` only when the caller provides
+// `onNext`. Otherwise the agent can still read the step through
+// data-cut-availability-next-* and ui.state.controls.
 //   onNext={() => unlockTrack(track.id)}   the place knows THIS track: it runs the step
 //   onNext="surface"                       open the rule's ui.open surface (answer.next.surface)
 // It is a real <button> in the sentence's flow, after the sentence (it performs

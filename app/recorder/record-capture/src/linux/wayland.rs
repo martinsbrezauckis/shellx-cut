@@ -1,5 +1,7 @@
 //! Pause-aware segment ownership; one portal session survives every pause.
 
+mod rollover;
+
 use super::pause::{millis, Command, SegmentGate, WaylandPause};
 use crate::checkpoint::Checkpoints;
 use crate::cursor_correlation::PipewireCursorCapture;
@@ -281,28 +283,30 @@ pub(super) async fn record(
                 control.seal_pause(pause.generation);
             }
         } else {
-            last_end_ms = super::publication::publish(
-                super::publication::Sealed {
-                    result: result.map(|output| {
-                        if let Some(reason) = output.stopped_reason {
-                            retired_region = Some(reason);
-                        }
-                        output.captured
-                    }),
-                    checkpoint: segment.take().expect("active screen checkpoint"),
-                    path: &path,
-                    prepared: prepared.is_some(),
-                    stopped: request.stop.load(Ordering::Acquire),
-                    prior_end_ms: last_end_ms,
-                    origin: request.start,
-                    limit_ms: request.limit_ms,
-                },
+            let (end, reason) = rollover::publish(
+                &request,
                 owner,
                 &control,
                 &mut cursor,
-            )?;
+                rollover::Source {
+                    portal: active_portal.as_ref().unwrap_or(request.portal),
+                    region: active_region,
+                    canvas: fit_canvas,
+                },
+                rollover::Closed {
+                    result,
+                    checkpoint: segment.take().expect("active screen checkpoint"),
+                    prepared,
+                    deadline_ms: gate.deadline_ms(),
+                    prior_end_ms: last_end_ms,
+                },
+            )
+            .await?;
+            last_end_ms = end;
+            if reason.is_some() {
+                retired_region = reason;
+            }
         }
-        drop(prepared);
         if owner.pause_spans().open_start_ms().is_none() {
             control.await_closed_boundary(&request.stop).await?;
         }

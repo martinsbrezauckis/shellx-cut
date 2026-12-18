@@ -100,7 +100,10 @@ export function activeJobLabel(kind: string): string {
 export function activeJobProgress(job: JobView): string {
   if (job.state === 'queued') {
     const queue = job.queue
-    if (!queue) return 'waiting to start'
+    if (!queue) {
+      if (job.kind === 'enrich' && job.waiting_on?.kind === 'proxy' && job.waiting_on.job_id) return 'awaiting proxy'
+      return 'waiting to start'
+    }
     const resource = queue.resource === 'render' || queue.resource === 'render_queue'
       ? 'render capacity'
       : queue.resource === 'analysis' || queue.resource === 'enrich'

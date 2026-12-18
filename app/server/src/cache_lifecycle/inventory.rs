@@ -111,6 +111,14 @@ pub(super) fn scan(
                 )
             })?;
             let name = entry.file_name();
+            // Draft renders own this subtree. Never descend into it or include
+            // its contents in the flat proxy inventory or purge plan.
+            if kind == CacheKind::Proxies
+                && name == "preview-cache"
+                && record_recovery::is_plain_dir(&entry.path()).unwrap_or(false)
+            {
+                continue;
+            }
             let file = identity(kind, name.clone(), &entry.path())?;
             let entry_key = key(kind, &name).ok_or_else(|| {
                 cache_error(

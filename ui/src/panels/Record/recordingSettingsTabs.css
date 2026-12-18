@@ -23,11 +23,6 @@
 .rec-settings-tabs__panel .rec__quality-choice { display: flex; flex-wrap: wrap; }
 .rec-settings-tabs__panel .rec__seg-btn { flex: 1 1 auto; padding-inline: var(--space-2); }
 .rec-settings-tabs__panel .rec__fps-custom { flex-wrap: wrap; }
-.rec-settings-tabs__note {
-  margin: 0;
-  color: var(--ink-2);
-  font: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans);
-}
 .rec-video-timer,
 .rec-video-timer__duration,
 .rec-video-timer__clock { display: grid; gap: var(--space-2); min-width: 0; }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { renderQueueTerminalError } from '../src/lib/renderQueueTerminal.ts'
+import { isRenderQueueCancelled, renderQueueTerminalError } from '../src/lib/renderQueueTerminal.ts'
 
 assert.equal(
   renderQueueTerminalError({ count: 2, succeeded: 2, failed: 0 }),
@@ -26,3 +26,10 @@ assert.equal(
   'Render queue finished without a valid delivery summary.',
   'a legacy or malformed terminal record cannot imply success',
 )
+
+const cancelled = { code: 'job_cancelled', message: "job 'job_014' was canceled", cause: 'stopped' }
+assert.equal(isRenderQueueCancelled({ state: 'failed', outcome: 'cancelled' }), true)
+assert.equal(isRenderQueueCancelled({ state: 'failed', error: cancelled }), true, 'legacy queue cancellation')
+assert.equal(isRenderQueueCancelled({ state: 'running', error: cancelled }), false, 'wait for a terminal record')
+assert.equal(isRenderQueueCancelled({ state: 'failed', outcome: 'failed', error: cancelled }), false, 'explicit failure wins')
+assert.equal(isRenderQueueCancelled({ state: 'failed', error: { ...cancelled, code: 'render_failed' } }), false, 'ignore message text')

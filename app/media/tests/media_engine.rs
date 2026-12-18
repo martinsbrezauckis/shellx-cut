@@ -18,6 +18,13 @@ use cut_media::{
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[path = "media_engine/freeze.rs"]
+mod freeze;
+#[path = "media_engine/overlay_shape.rs"]
+mod overlay_shape;
+#[path = "media_engine/title_overlay.rs"]
+mod title_overlay;
+
 // Normalize test-fixture permissions across developer shells. A cooperative
 // 0002 umask must not make these synthetic output roots fail the production
 // shared-directory protection before the media assertion can run.
@@ -1415,6 +1422,97 @@ fn mask_black_region_scopes_to_the_shape() {
     );
 }
 
+/// The same small black cover must hide the text in the composed frame and
+/// the encoded result, both at rest and after it follows the moving text.
+#[test]
+fn black_mask_feather_covers_text_in_preview_and_export() {
+    use cut_core::{ClipMask, MaskEffect, MaskShape, MaskTrackPoint};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("text.mp4");
+    // Draw "HI" without a font dependency. Center it at x=320 + 160*t.
+    let video = "color=red:s=640x360:r=10:d=1[base];\
+                 color=red:s=24x12:r=10:d=1,\
+                 drawbox=2:0:2:12:white:fill,drawbox=12:0:2:12:white:fill,\
+                 drawbox=2:4:12:2:white:fill,drawbox=20:0:2:12:white:fill[text];\
+                 [base][text]overlay=x=308+160*t:y=174";
+    let args = [
+        "-f", "lavfi", "-i", video, "-c:v", "libx264", "-pix_fmt", "yuv420p",
+    ]
+    .into_iter()
+    .map(String::from)
+    .chain([source.display().to_string()])
+    .collect::<Vec<_>>();
+    cut_media::ffmpeg::run_ffmpeg(&args).unwrap();
+    let mut project = Project::new(
+        "cover",
+        ProjectSettings {
+            width: 640,
+            height: 360,
+            fps: 10.0,
+            ..Default::default()
+        },
+    );
+    add_matte_video_asset(&mut project, "source", &source);
+    project.assets.get_mut("source").unwrap().probe =
+        Some(serde_json::json!({"kind":"video","width":640,"height":360}));
+    let track = vec![
+        MaskTrackPoint {
+            t_ms: 0,
+            cx: 0.5,
+            cy: 0.5,
+        },
+        MaskTrackPoint {
+            t_ms: 1000,
+            cx: 0.75,
+            cy: 0.5,
+        },
+    ];
+    for (name, motion, at_ms, cx) in [("static", None, 0, 320), ("moving", Some(track), 500, 400)] {
+        let mut clip = cut_core::edit::make_media_clip("c1", "source", 0, 1000);
+        clip.mask = Some(ClipMask {
+            shape: MaskShape::Ellipse,
+            points: vec![[0.5, 0.5], [0.05, 0.04]],
+            feather: 0.09,
+            invert: false,
+            effect: MaskEffect::Black,
+            strength: None,
+            range_ms: None,
+            track: motion,
+            regions: vec![],
+        });
+        project.track_mut("v1").unwrap().clips = vec![Clip::Media(clip)];
+        let jpeg = extract_frame(
+            &project,
+            &edl_from_project(&project),
+            dir.path(),
+            at_ms,
+            None,
+        )
+        .unwrap();
+        let preview = dir.path().join("preview.jpg");
+        std::fs::write(&preview, jpeg).unwrap();
+        let export = render_matte_output(&project, dir.path(), &format!("{name}.mp4"));
+        for (path, t) in [(&preview, 0.0), (&export, at_ms as f64 / 1000.0)] {
+            let frame = frame_rgb(path, t, 640, 360);
+            for y in 174..186 {
+                for x in cx - 12..cx + 12 {
+                    let (r, g, b) = px(&frame, 640, x, y);
+                    assert!(
+                        r.max(g).max(b) < 32,
+                        "{name} {path:?} leak at {x},{y}: {r},{g},{b}"
+                    );
+                }
+            }
+            let edge = px(&frame, 640, cx + 40, 180).0;
+            let outside = px(&frame, 640, cx + 160, 180).0;
+            assert!(
+                outside > 230 && edge > 40 && edge < outside - 5,
+                "{name} {path:?} edge={edge}, outside={outside}"
+            );
+        }
+    }
+}
+
 /// Windows render regression: a base clip
 /// carrying both a power window and a non-identity base transform must render.
 /// The region composite previously joined the comma-prefixed transform as
@@ -1938,10 +2036,8 @@ fn tracked_redaction_blur_follows_the_moving_region() {
     );
 }
 
-/// multi-track compositing regression: a second video track renders as an OVERLAY above
-/// the base — full-frame by default, positioned/scaled by ClipTransform
-/// (PiP). Proven at the pixel level: red PiP in the bottom-right quadrant
-/// over a green base while the overlay clip is active, plain green after.
+/// Check the transformed red picture-in-picture over green while active,
+/// its shape and ring in Composed and export, and the green base after it ends.
 #[test]
 fn render_composites_overlay_track_with_transform() {
     let dir = tempfile::tempdir().unwrap();
@@ -2417,208 +2513,6 @@ fn render_layer_order_visibility_and_base_opacity() {
     );
 }
 
-/// Native motion-graphics title regression: a TitleSpec encodes to a transparent
-/// qtrle .mov (encode_title_overlay) that composites through the EXISTING
-/// overlay pipeline with its ALPHA intact — proven at the pixel level. A red
-/// rect title over a green base: inside the rect = red (title), OUTSIDE the
-/// rect = green (the base shows through the transparent area — the alpha
-/// survived). This is the whole load-bearing assumption of the title feature.
-#[test]
-fn title_overlay_composites_with_alpha() {
-    use cut_media::title::{Easing, Keyframe, LayerContent, TitleLayer, TitleSpec};
-    let dir = tempfile::tempdir().unwrap();
-    // Base: 2s solid green.
-    let base = dir.path().join("base.mp4");
-    let args: Vec<String> = [
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=green:s=320x240:r=30:d=2",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-pix_fmt",
-        "yuv420p",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .chain([base.display().to_string()])
-    .collect();
-    cut_media::ffmpeg::run_ffmpeg(&args).expect("base generation");
-
-    // Title: a fully-opaque red rect covering the MIDDLE of the frame; the rest
-    // of the canvas is transparent (resvg draws nothing there).
-    let spec = TitleSpec {
-        width: 320,
-        height: 240,
-        fps: 30,
-        duration_ms: 2000,
-        layers: vec![TitleLayer {
-            content: LayerContent::Rect {
-                color: "#FF0000".into(),
-                opacity: 1.0,
-                radius_px: 0.0,
-            },
-            x: 0.25,
-            y: 0.375,
-            w: 0.5,
-            h: 0.25,
-            keyframes: vec![Keyframe {
-                t: 0.0,
-                opacity: 1.0,
-                tx: 0.0,
-                ty: 0.0,
-                scale: 1.0,
-            }],
-            easing: Easing::Linear,
-        }],
-    };
-    let title_mov = dir.path().join("title.mov");
-    cut_media::render::encode_title_overlay(&spec, &title_mov).expect("title encode");
-    // The .mov must carry a real alpha channel (qtrle).
-    let pf = std::process::Command::new(cut_media::ffmpeg::ffprobe_bin())
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=pix_fmt",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(&title_mov)
-        .output()
-        .expect("ffprobe title");
-    let pix = String::from_utf8_lossy(&pf.stdout);
-    assert!(
-        pix.contains("argb")
-            || pix.contains("rgba")
-            || pix.contains("bgra")
-            || pix.contains("yuva"),
-        "title .mov must have an alpha pix_fmt, got {pix:?}"
-    );
-
-    let mut p = Project::new(
-        "t",
-        ProjectSettings {
-            width: 320,
-            height: 240,
-            fps: 30.0,
-            audio_rate: 48_000,
-            color: cut_core::ColorConfig::default(),
-        },
-    );
-    let mk_asset = |path: &Path, kind: &str| cut_core::Asset {
-        full_file_digest: None,
-        path: path.display().to_string(),
-        hash: "sha256:test".into(),
-        probe: Some(serde_json::json!({"kind": kind})),
-        transcript: None,
-        perception: None,
-        proxy: None,
-        filmstrip: None,
-    };
-    p.assets.insert("base".into(), mk_asset(&base, "video"));
-    p.assets
-        .insert("title".into(), mk_asset(&title_mov, "video"));
-    p.track_mut("v1").unwrap().clips = vec![Clip::Media(MediaClip {
-        id: "c1".into(),
-        asset: "base".into(),
-        src_in_ms: 0,
-        src_out_ms: 2000,
-        effects: vec![],
-        gain_db: 0.0,
-        transform: None,
-        crop: None,
-        fade: None,
-        xfade_in_ms: 0,
-        xfade_kind: None,
-        speed: 1.0,
-        grade: None,
-        matte: None,
-        mask: None,
-        reverse: false,
-        freeze: None,
-        animation: None,
-        keyframes: vec![],
-        eq: None,
-        mute_ranges: vec![],
-        stabilize: None,
-        speed_ramp: None,
-        input_color_space: None,
-        nest: None,
-        grade_stack: vec![],
-        grade_windows: vec![],
-        markers: vec![],
-    })];
-    // Title on a full-frame overlay track (no transform — it's already canvas-sized).
-    p.tracks.push(Track {
-        id: "v2".into(),
-        kind: TrackKind::Video,
-        clips: vec![Clip::Media(MediaClip {
-            id: "t1".into(),
-            asset: "title".into(),
-            src_in_ms: 0,
-            src_out_ms: 2000,
-            effects: vec![],
-            gain_db: 0.0,
-            transform: None,
-            crop: None,
-            fade: None,
-            xfade_in_ms: 0,
-            xfade_kind: None,
-            speed: 1.0,
-            grade: None,
-            matte: None,
-            mask: None,
-            reverse: false,
-            freeze: None,
-            animation: None,
-            keyframes: vec![],
-            eq: None,
-            mute_ranges: vec![],
-            stabilize: None,
-            speed_ramp: None,
-            input_color_space: None,
-            nest: None,
-            grade_stack: vec![],
-            grade_windows: vec![],
-            markers: vec![],
-        })],
-        gain_db: 0.0,
-        gain_windows: vec![],
-        blend_mode: None,
-        visible: true,
-        locked: false,
-        muted: false,
-        solo: false,
-        pan: 0.0,
-    });
-    let edl = edl_from_project(&p);
-    let fence = PathFence::new(dir.path()).unwrap();
-    let out = render_final(
-        &p,
-        &edl,
-        &fence,
-        Path::new("titled.mp4"),
-        &RenderPreset::default(),
-        RenderOptions::default(),
-        None,
-    )
-    .expect("title render");
-    // Centre (inside the rect) = red title; corner (outside) = green base through alpha.
-    let rgb = frame_rgb(&out.path, 1.0, 320, 240);
-    let (r, g, _b) = px(&rgb, 320, 160, 120);
-    assert!(r > 150 && g < 110, "title rect centre is red: ({r},{g},_)");
-    let (r, g, _b) = px(&rgb, 320, 20, 20);
-    assert!(
-        g > 100 && r < 110,
-        "outside the title: green base shows through the alpha ({r},{g},_)"
-    );
-}
-
 /// edit.crop: a source with baked-in letterbox bands renders WITH black
 /// at the frame edge when uncropped, and FILLS the frame (picture at the edge)
 /// when edit.crop removes the bands. Compose order proof: crop runs in source
@@ -2926,129 +2820,6 @@ fn render_reverse_flips_clip_in_time() {
         "reverse preserves duration: normal {} vs reversed {}",
         outn.duration_ms,
         outr.duration_ms
-    );
-}
-
-/// edit.freeze integration test: a GREEN(0–1s)→RED(1–2s) clip frozen on a GREEN frame
-/// (at_ms=200) renders GREEN across its WHOLE 2s slot (the held frame fills the
-/// duration via tpad) — both the early AND late sampled frames are green, where a
-/// normal render would have gone red at 1s. Duration is unchanged. Exercises the
-/// real trim(1 frame),setpts,tpad,conform chain through render_final.
-#[test]
-fn render_freeze_holds_one_frame() {
-    let dir = tempfile::tempdir().unwrap();
-    let src = dir.path().join("greenred_fz.mp4");
-    let args: Vec<String> = [
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=green:s=320x240:r=30:d=1",
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=red:s=320x240:r=30:d=1",
-        "-filter_complex",
-        "[0:v][1:v]concat=n=2:v=1:a=0[v]",
-        "-map",
-        "[v]",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-pix_fmt",
-        "yuv420p",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .chain([src.display().to_string()])
-    .collect();
-    cut_media::ffmpeg::run_ffmpeg(&args).expect("green→red source generation");
-
-    let mut p = Project::new(
-        "t",
-        ProjectSettings {
-            width: 320,
-            height: 240,
-            fps: 30.0,
-            audio_rate: 48_000,
-            color: cut_core::ColorConfig::default(),
-        },
-    );
-    p.assets.insert(
-        "a1".into(),
-        cut_core::Asset {
-            full_file_digest: None,
-            path: src.display().to_string(),
-            hash: "sha256:greenred_fz".into(),
-            probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
-            transcript: None,
-            perception: None,
-            proxy: None,
-            filmstrip: None,
-        },
-    );
-    p.track_mut("v1").unwrap().clips = vec![Clip::Media(MediaClip {
-        id: "c1".into(),
-        asset: "a1".into(),
-        src_in_ms: 0,
-        src_out_ms: 2000,
-        effects: vec![],
-        gain_db: 0.0,
-        transform: None,
-        crop: None,
-        fade: None,
-        xfade_in_ms: 0,
-        xfade_kind: None,
-        speed: 1.0,
-        grade: None,
-        matte: None,
-        mask: None,
-        reverse: false,
-        // freeze on a GREEN frame (200ms into the green first second).
-        freeze: Some(cut_core::ClipFreeze { at_ms: 200 }),
-        animation: None,
-        keyframes: vec![],
-        eq: None,
-        mute_ranges: vec![],
-        stabilize: None,
-        speed_ramp: None,
-        input_color_space: None,
-        nest: None,
-        grade_stack: vec![],
-        grade_windows: vec![],
-        markers: vec![],
-    })];
-    let fence = PathFence::new(dir.path()).unwrap();
-    let edl = edl_from_project(&p);
-    let out = render_final(
-        &p,
-        &edl,
-        &fence,
-        Path::new("frozen.mp4"),
-        &RenderPreset::default(),
-        RenderOptions::default(),
-        None,
-    )
-    .expect("freeze render");
-
-    // The held green frame fills BOTH halves of the slot (no red at 1.5s).
-    let early = frame_rgb(&out.path, 0.5, 320, 240);
-    let late = frame_rgb(&out.path, 1.5, 320, 240);
-    let (re, ge, _) = px(&early, 320, 160, 120);
-    let (rl, gl, _) = px(&late, 320, 160, 120);
-    assert!(
-        ge > 100 && re < 100,
-        "frozen @0.5s should be GREEN ({re},{ge})"
-    );
-    assert!(
-        gl > 100 && rl < 100,
-        "frozen @1.5s should STILL be GREEN ({rl},{gl})"
-    );
-    // Duration unchanged by the freeze (~2s).
-    assert!(
-        out.duration_ms.abs_diff(2000) <= 70,
-        "freeze fills the slot: duration {} ≈ 2000ms",
-        out.duration_ms
     );
 }
 
@@ -7021,6 +6792,80 @@ fn speed_retime_changes_render_duration() {
     );
     let d3 = render(&build(0.5), "s3.mp4");
     assert!(d3.abs_diff(4000) <= 90, "0.5× rendered {d3} ms ≈ 4000");
+}
+
+/// A second BT.601 -> BT.709 conversion changes saturated patches
+/// while leaving neutrals untouched. Check every bar, not just mean luma.
+#[test]
+fn ungraded_color_bars_match_source_in_export_and_composed_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("bars.mp4");
+    let mut args = [
+        "-f",
+        "lavfi",
+        "-i",
+        "smptebars=size=1920x1080:rate=25:duration=1",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-colorspace",
+        "bt470bg",
+    ]
+    .map(String::from)
+    .to_vec();
+    args.push(src.display().to_string());
+    cut_media::ffmpeg::run_ffmpeg(&args).unwrap();
+    let source = frame_rgb(&src, 0.32, 1920, 1080);
+    let mut project = gpu_friendly_project(&src);
+    project.settings.width = 1920;
+    project.settings.height = 1080;
+    project.settings.fps = 25.0;
+    project.track_mut("a1t").unwrap().clips.clear();
+    project.track_mut("v1").unwrap().clips.truncate(1);
+    if let Clip::Media(clip) = &mut project.track_mut("v1").unwrap().clips[0] {
+        clip.src_out_ms = 1000;
+    }
+    let facts = probe(&src).unwrap();
+    assert_eq!(facts.raw["streams"][0]["color_space"], "bt470bg");
+    project.assets.get_mut("a1").unwrap().probe = Some(serde_json::to_value(facts).unwrap());
+    let check = |label: &str, path: &Path, time, width, height| {
+        let rgb = frame_rgb(path, time, width, height);
+        for bar in 0..7 {
+            let at = |w| (2 * bar + 1) * w / 14;
+            assert_near(
+                label,
+                px(&rgb, width, at(width), height / 3),
+                px(&source, 1920, at(1920), 360),
+                6,
+            );
+        }
+    };
+    let edl = edl_from_project(&project);
+    let export = render_final(
+        &project,
+        &edl,
+        &PathFence::new(dir.path()).unwrap(),
+        Path::new("out.mp4"),
+        &RenderPreset::default(),
+        RenderOptions::default(),
+        None,
+    )
+    .unwrap();
+    check("export", &export.path, 0.32, 1920, 1080);
+    for label in ["original", "proxy"] {
+        if label == "proxy" {
+            let proxy = make_proxy(&src, dir.path(), "a1").unwrap();
+            project.assets.get_mut("a1").unwrap().proxy = Some(proxy.display().to_string());
+        }
+        let (bytes, args) =
+            cut_media::render::extract_frame_with_args(&project, &edl, dir.path(), 320, Some(540))
+                .unwrap();
+        assert_eq!(args.iter().any(|a| a.ends_with("a1.mp4")), label == "proxy");
+        let jpg = dir.path().join(format!("{label}.jpg"));
+        std::fs::write(&jpg, bytes).unwrap();
+        check(label, &jpg, 0.0, 960, 540);
+    }
 }
 
 cut_core::isolate_test_process!();

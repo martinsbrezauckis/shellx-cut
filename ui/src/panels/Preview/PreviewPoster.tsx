@@ -1,5 +1,6 @@
-// Keep frame loading/decoding in the browser. Fetch only after an image error.
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+// The browser decodes all frames. Large Linux originals also need a cancellable request.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { usesPausedBaseCanvas } from './pausedBaseFrame'
 import type { CutError } from '../../lib/client'
 import type { DoctorReport } from '../../lib/doctor'
 import { editorMedia } from '../../lib/editorMedia'
@@ -57,17 +58,47 @@ async function refusal(response: Response, url: string): Promise<PreviewFrameFai
 
 interface PosterProps {
   src: string; alt: string; className?: string; style?: CSSProperties; composed?: boolean; active?: boolean
+  abortable?: boolean
+  decodeBeforeLoad?: boolean
   onLoad: () => void; onError: (failure: PreviewFrameFailure) => void; onBusy?: () => void; onRequest?: () => void
 }
 
+// The end poster sits outside the live deck. Keep its element through
+// one paused seek back into a stack, even if its image is still loading.
+// Its late load cannot settle the new seek. The stage key fences projects.
+export function StagePoster({ src, endSrc, seek, duration, waiting, exact, ...props }: Omit<PosterProps, 'src'> & {
+  src: string | null; endSrc: string; seek: number; duration: number; waiting: boolean; exact: boolean
+}) {
+  const endpoint = useRef<{ src: string; seek: number; duration: number } | null>(null)
+  const last = endpoint.current
+  // The exact image can decode before GTK has painted its new layer.
+  // Leave the poster behind it until a complete paint opportunity has passed.
+  const [painted, setPainted] = useState<typeof last>(null)
+  const keep = !src && last?.src === endSrc && last.seek + 1 === seek && last.duration === duration
+    && (waiting || (exact && usesPausedBaseCanvas() && last !== painted))
+  useLayoutEffect(() => {
+    if (!exact || !keep) return
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => setPainted(last)) })
+    return () => cancelAnimationFrame(frame)
+  }, [exact, keep, last])
+  useLayoutEffect(() => {
+    if (!keep) endpoint.current = src === endSrc && props.decodeBeforeLoad ? { src, seek, duration } : null
+  })
+  if (!src && !keep) return null
+  return <PreviewPoster {...props} src={src ?? endSrc} active={!keep} alt={keep ? '' : props.alt}
+    className={keep ? 'pv-stale pv-end-cover' : props.className} />
+}
+
 /** Keep the image mounted so the browser paints the previous frame while the next loads. */
-export function PreviewPoster({ src, alt, className, style, composed, active = true, ...handlers }: PosterProps) {
+export function PreviewPoster({ src, alt, className, style, composed, abortable, decodeBeforeLoad = composed, active = true, ...handlers }: PosterProps) {
   // Retry work belongs to this address, not to the persistent image element.
   const request = useMemo(() => ({ src, timer: null as ReturnType<typeof setTimeout> | null,
     controller: null as AbortController | null, diagnosing: false,
     failures: 0, busyAttempts: 0, undecodable: 0, shownFailure: '',
   }), [src])
-  const [image, setImage] = useState({ request, attempt: 0, hidden: false })
+  const [image, setImage] = useState<{
+    request: typeof request; attempt: number; hidden: boolean; decodedUrl?: string
+  }>({ request, attempt: 0, hidden: false })
   const attempt = image.request === request ? image.attempt : 0
   const hidden = image.request === request && image.hidden
   const callbacks = useRef(handlers)
@@ -76,10 +107,16 @@ export function PreviewPoster({ src, alt, className, style, composed, active = t
   const activeRef = useRef(active)
   activeRef.current = active
   const url = attempt ? `${src}${src.includes('?') ? '&' : '?'}retry=${attempt}` : src
-  const mediaUrl = useEditorMediaUrl(url, message => publish({ url, status: null, error: {
+  // Renew private links while loading. Once the composed bitmap is decoded,
+  // keep its src unchanged: a ticket refresh would replace the visible frame
+  // and restart its latency measurement even when the playhead never moved.
+  const decodedUrl = image.request === request ? image.decodedUrl : undefined
+  const ticket = useEditorMediaUrl(decodedUrl || (abortable && !active) ? null : url, message => publish({ url, status: null, error: {
     code: 'frame_connection_failed', message: 'The preview could not reach Cut.',
     cause: message, suggested_action: 'Check that the engine is running, then try again.',
   } }))
+  const data = usePendingOriginal(abortable && active && !decodedUrl ? ticket : undefined, () => { void diagnose(url) })
+  const mediaUrl = decodedUrl ?? (abortable ? data : ticket)
   // Keep the existing bitmap while the next scoped URL is being acquired.
   // Removing src would clear it before the browser can retain it during load.
   const lastMediaUrl = useRef<string | undefined>(undefined)
@@ -103,6 +140,7 @@ export function PreviewPoster({ src, alt, className, style, composed, active = t
   }
   const updateImage = (hidden: boolean) => setImage(previous => ({ request,
     attempt: previous.request === request ? previous.attempt : 0, hidden,
+    decodedUrl: composed && !hidden ? mediaUrl : decodedUrl,
   }))
   const reload = () => setImage(previous => ({ request,
     attempt: (previous.request === request ? previous.attempt : 0) + 1,
@@ -157,11 +195,51 @@ export function PreviewPoster({ src, alt, className, style, composed, active = t
     } finally { request.diagnosing = false }
   }
   return <img src={mediaUrl ?? lastMediaUrl.current} alt={alt} className={className} style={{ ...style, visibility: hidden ? 'hidden' : undefined }}
-    data-cut-poster data-cut-composed-frame={composed || undefined}
-    onLoad={() => {
+    data-cut-poster data-cut-composed-frame={composed || undefined} data-cut-frame-active={composed && active || undefined}
+    decoding={decodeBeforeLoad ? 'sync' : undefined}
+    onLoad={async ({ currentTarget: poster }) => {
       if (!mediaUrl || !current(url)) return
+      // Showing the exact frame also covers the live base and releases the
+      // playback still. Load alone can precede a drawable bitmap on WebKit.
+      if (decodeBeforeLoad && poster.decode) {
+        const stillWanted = () => current(url) && poster.isConnected && poster.getAttribute('src') === mediaUrl
+        try {
+          await poster.decode()
+        } catch {
+          if (stillWanted()) { updateImage(true); void diagnose(url) }
+          return
+        }
+        if (!stillWanted()) return
+      }
       clearTimer(); request.failures = 0; request.busyAttempts = 0; request.undecodable = 0; request.shownFailure = ''
       updateImage(false); callbacks.current.onLoad()
     }}
     onError={() => { if (mediaUrl && current(url)) { updateImage(true); void diagnose(url) } }} />
+}
+
+// A detached WebKit image can keep the previous Pause render running
+// throughout playback. Abort the pending HTTP request so the engine can
+// cancel its worker. Only the small composed JPEG goes through this path.
+function usePendingOriginal(ticket: string | undefined, onError: () => void) {
+  const [image, setImage] = useState<{ ticket: string; url: string }>()
+  const failure = useRef(onError)
+  failure.current = onError
+  useEffect(() => {
+    if (!ticket) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const reader = new FileReader()
+    const failed = () => { if (!signal.aborted) failure.current() }
+    reader.onerror = failed
+    reader.onload = () => {
+      if (!signal.aborted && typeof reader.result === 'string') setImage({ ticket, url: reader.result })
+    }
+    void fetch(ticket, { signal, redirect: 'error', cache: 'no-store' }).then(async response => {
+      if (!response.ok) { failed(); return }
+      const blob = await response.blob()
+      if (!signal.aborted) reader.readAsDataURL(blob)
+    }).catch(failed)
+    return () => { controller.abort(); reader.abort() }
+  }, [ticket])
+  return image?.ticket === ticket ? image?.url : undefined
 }

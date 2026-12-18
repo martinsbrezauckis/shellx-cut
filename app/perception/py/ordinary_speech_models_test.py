@@ -52,9 +52,16 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
                 (out / name).write_bytes(payloads[name])
         return mock.patch.dict(sys.modules, {"huggingface_hub": types.SimpleNamespace(snapshot_download=snapshot_download)})
 
+    def installed_parakeet(self, name, data):
+        model = "nemo-parakeet-tdt-0.6b-v3"
+        final, stage, _ = models._model_paths(model, self.root)
+        final.mkdir(parents=True)
+        (final / name).write_bytes(data)
+        return model, final, stage
+
     def test_shared_manifest_has_pinned_publication_data(self):
         raw = Path(models.__file__).with_name("caption_model_manifest.json").read_bytes()
-        self.assertEqual(hashlib.sha256(raw).hexdigest(), "e925eeb37bf2d9eb34fd53861424cdbe61685a91838d1990334c8e1d05078cee")
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), "7cd7fa244ad98d26bb35bfbded8865399f78985c5a9cbf4a135452220fddb3a1")
         manifest = json.loads(raw)
         self.assertEqual(manifest, models._MANIFEST)
         self.assertEqual(manifest["version"], 1)
@@ -76,7 +83,8 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
         repo = Path(__file__).resolve().parents[3]
         config = json.loads((repo / "app/desktop/src-tauri/tauri.conf.json").read_text())
         resources = config["bundle"]["resources"]
-        self.assertEqual(resources["../../perception/py/caption_model_manifest.json"], "perception/caption_model_manifest.json")
+        for name in ("caption_model_manifest.json", "ordinary_speech_models.py", "ordinary_speech_paths.py"):
+            self.assertEqual(resources[f"../../perception/py/{name}"], f"perception/{name}")
 
     def test_hash_leaf_is_safe_for_arbitrary_model_identifier(self):
         model = "org/example-model-v7"
@@ -223,6 +231,20 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
         self.assertEqual(outside.read_bytes(), b'PERSON DATA')
         self.assertEqual(temporary.read_bytes(), b'partial')
 
+    def test_verified_shortfall_refuses_before_contacting_the_hub(self):
+        spec = entry({"weights.bin": b"weights"})
+        stage = self.root / ".model.staging"
+        cache = stage / ".cache" / "huggingface"
+        cache.mkdir(parents=True)
+        for low in (stage, cache):
+            def usage(path):
+                return types.SimpleNamespace(free=256 * 1024 * 1024 if path == low else 2**40)
+            with mock.patch.object(models.shutil, "disk_usage", side_effect=usage):
+                with self.assertRaisesRegex(models.OrdinarySpeechModelError, "Not enough free disk space") as error:
+                    models._download_hf(spec, stage, spec["files"])
+                self.assertIn(str(low), str(error.exception))
+        sys.modules["huggingface_hub"].snapshot_download.assert_not_called()
+
     def test_older_hub_snapshot_download_cannot_publish_cache_symlinks(self):
         spec, observed = entry({"weights.bin": b"weights"}), []
         def snapshot_download(*, repo_id, revision, local_dir, allow_patterns, local_dir_use_symlinks="auto"):
@@ -272,10 +294,7 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
         self.assertEqual((final / "encoder.onnx").read_bytes(), b"downloaded")
 
     def test_wrong_hash_in_stage_is_rejected_without_replacing_old_file(self):
-        model = "nemo-parakeet-tdt-0.6b-v3"
-        final, stage, _ = models._model_paths(model, self.root)
-        final.mkdir(parents=True)
-        (final / "config.json").write_bytes(b"old")
+        model, final, stage = self.installed_parakeet("config.json", b"old")
         files = ["config.json", "vocab.txt", "encoder-model.onnx", "encoder-model.onnx.data", "decoder_joint-model.onnx"]
         spec = entry({name: b"correct" for name in files})
         def download(_model, directory, _providers, _missing):
@@ -300,10 +319,7 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
         self.assertEqual((outside / "file.bin").read_bytes(), b"outside")
 
     def test_wrong_size_in_stage_is_deleted_and_old_file_is_kept(self):
-        model = "nemo-parakeet-tdt-0.6b-v3"
-        final, stage, _ = models._model_paths(model, self.root)
-        final.mkdir(parents=True)
-        (final / "weights.bin").write_bytes(b"old")
+        model, final, stage = self.installed_parakeet("weights.bin", b"old")
         spec = entry({"weights.bin": b"complete"})
         def download(_model, directory, _providers, _missing):
             (directory / "weights.bin").write_bytes(b"short")
@@ -331,10 +347,7 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
         self.assertEqual(len(calls), 1, "complete install must not download again")
 
     def test_unverified_same_size_mismatch_is_replaced_by_verified_download(self):
-        model = "nemo-parakeet-tdt-0.6b-v3"
-        final, _, _ = models._model_paths(model, self.root)
-        final.mkdir(parents=True)
-        (final / "model.onnx").write_bytes(b"wrong")
+        model, final, _ = self.installed_parakeet("model.onnx", b"wrong")
         payloads = {"model.onnx": b"right"}
         spec, calls = entry(payloads), []
         with self.no_lock(), mock.patch.object(models, "_model_manifest", return_value=spec), self.fake_hub(payloads, calls):
@@ -344,10 +357,7 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_unverified_exact_size_match_hashes_once_then_uses_record(self):
-        model = "nemo-parakeet-tdt-0.6b-v3"
-        final, _, _ = models._model_paths(model, self.root)
-        final.mkdir(parents=True)
-        (final / "model.onnx").write_bytes(b"right")
+        model, final, _ = self.installed_parakeet("model.onnx", b"right")
         spec = entry({"model.onnx": b"right"})
         with self.no_lock(), mock.patch.object(models, "_model_manifest", return_value=spec), mock.patch.object(models, "_sha256_file", wraps=models._sha256_file) as hashed:
             models.prepare_model(model, self.root)
@@ -356,10 +366,7 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
             self.assertEqual(hashed.call_count, 1)
 
     def test_changed_file_invalidates_verification_record(self):
-        model = "nemo-parakeet-tdt-0.6b-v3"
-        final, _, _ = models._model_paths(model, self.root)
-        final.mkdir(parents=True)
-        (final / "model.onnx").write_bytes(b"right")
+        model, final, _ = self.installed_parakeet("model.onnx", b"right")
         payloads, calls = {"model.onnx": b"right"}, []
         spec = entry(payloads)
         with self.no_lock(), mock.patch.object(models, "_model_manifest", return_value=spec), self.fake_hub(payloads, calls):
@@ -373,10 +380,7 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_bad_staged_replacement_preserves_unverified_same_size_original(self):
-        model = "nemo-parakeet-tdt-0.6b-v3"
-        final, _, _ = models._model_paths(model, self.root)
-        final.mkdir(parents=True)
-        (final / "model.onnx").write_bytes(b"wrong")
+        model, final, _ = self.installed_parakeet("model.onnx", b"wrong")
         spec = entry({"model.onnx": b"right"})
         with self.no_lock(), mock.patch.object(models, "_model_manifest", return_value=spec), self.fake_hub({"model.onnx": b"other"}, []):
             with self.assertRaisesRegex(models.OrdinarySpeechModelError, "integrity"):
@@ -399,10 +403,7 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
                 self.assertTrue(models._known_model_missing_files(model, final))
 
     def test_interrupted_download_keeps_old_and_stage(self):
-        model = "nemo-parakeet-tdt-0.6b-v3"
-        final, stage, _ = models._model_paths(model, self.root)
-        final.mkdir(parents=True)
-        (final / "config.json").write_bytes(b"old")
+        model, final, stage = self.installed_parakeet("config.json", b"old")
         spec = entry({"config.json": b"complete"})
         def interrupted(_entry, directory, _missing):
             (directory / "partial").write_bytes(b"partial")
@@ -423,9 +424,9 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
         self.assertFalse((final / "model.onnx").exists())
         self.assertEqual((stage / "model.onnx").read_bytes(), b"weights")
 
-    def test_runner_context_and_invalid_inputs_refuse_before_download(self):
+    def test_prepared_context_and_invalid_inputs_refuse_before_download(self):
         os.environ[CONTEXT_ENV] = str(self.root / "native-runtime-context.json")
-        with self.assertRaisesRegex(models.OrdinarySpeechModelError, "Runner native context"):
+        with self.assertRaisesRegex(models.OrdinarySpeechModelError, "prepared runtime"):
             models.prepare_model("org/example", self.root)
         del os.environ[CONTEXT_ENV]
         with self.assertRaisesRegex(models.OrdinarySpeechModelError, "nonempty"):
@@ -544,10 +545,7 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
         self.assertEqual((outside / "model.bin").read_bytes(), b"person data")
 
     def test_linked_verification_folder_is_refused_before_writing(self):
-        model = "nemo-parakeet-tdt-0.6b-v3"
-        final, _, _ = models._model_paths(model, self.root)
-        final.mkdir(parents=True)
-        (final / "weights").write_bytes(b"right")
+        model, final, _ = self.installed_parakeet("weights", b"right")
         outside = self.root.parent / "person-receipts"
         outside.mkdir()
         (self.root / ".cut-verified").symlink_to(outside, target_is_directory=True)
@@ -612,57 +610,46 @@ class OrdinarySpeechModelsTest(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 models.main(["--verify-whisperx-vad", "--root", str(self.root)])
 
-    def test_unverified_packaged_vad_is_hashed_once_and_recorded(self):
-        assets = self.root.parent / "runtime" / "assets"
-        assets.mkdir(parents=True)
-        (assets / "pytorch_model.bin").write_bytes(b"right")
-        spec = {"url": "https://example.invalid/whisperx", "files": entry({"pytorch_model.bin": b"right"})["files"]}
-        manifest = {**models._MANIFEST, "whisperx_vad": spec}
-        with self.no_lock(), mock.patch.object(models, "_MANIFEST", manifest), mock.patch.object(models, "_sha256_file", wraps=models._sha256_file) as hashed:
-            models.verify_whisperx_vad(self.root, assets)
-            self.assertEqual(hashed.call_count, 1)
-            models.verify_whisperx_vad(self.root, assets)
-            self.assertEqual(hashed.call_count, 1)
-
-    def test_unreadable_vad_is_a_check_error_not_an_integrity_mismatch(self):
+    def packaged_vad(self, data=b"right"):
         assets = self.root.parent / "runtime" / "assets"
         assets.mkdir(parents=True)
         path = assets / "pytorch_model.bin"
-        path.write_bytes(b"right")
+        path.write_bytes(data)
         spec = {"url": "https://example.invalid/whisperx", "files": entry({"pytorch_model.bin": b"right"})["files"]}
-        manifest = {**models._MANIFEST, "whisperx_vad": spec}
+        return path, {**models._MANIFEST, "whisperx_vad": spec}
+
+    def test_unverified_packaged_vad_is_hashed_once_and_recorded(self):
+        path, manifest = self.packaged_vad()
+        with self.no_lock(), mock.patch.object(models, "_MANIFEST", manifest), mock.patch.object(models, "_sha256_file", wraps=models._sha256_file) as hashed:
+            models.verify_whisperx_vad(self.root, path.parent)
+            self.assertEqual(hashed.call_count, 1)
+            models.verify_whisperx_vad(self.root, path.parent)
+            self.assertEqual(hashed.call_count, 1)
+
+    def test_unreadable_vad_is_a_check_error_not_an_integrity_mismatch(self):
+        path, manifest = self.packaged_vad()
         with self.no_lock(), mock.patch.object(models, "_MANIFEST", manifest), mock.patch.object(models, "_sha256_file", side_effect=PermissionError("unreadable")):
             with self.assertRaises(models.OrdinarySpeechModelError) as raised:
-                models.verify_whisperx_vad(self.root, assets)
+                models.verify_whisperx_vad(self.root, path.parent)
             self.assertNotIsInstance(raised.exception, models.WhisperxVadIntegrityError)
         self.assertEqual(path.read_bytes(), b"right")
 
     def test_packaged_vad_record_is_invalidated_when_file_changes(self):
-        assets = self.root.parent / "runtime" / "assets"
-        assets.mkdir(parents=True)
-        path = assets / "pytorch_model.bin"
-        path.write_bytes(b"right")
-        spec = {"url": "https://example.invalid/whisperx", "files": entry({"pytorch_model.bin": b"right"})["files"]}
-        manifest = {**models._MANIFEST, "whisperx_vad": spec}
+        path, manifest = self.packaged_vad()
         with self.no_lock(), mock.patch.object(models, "_MANIFEST", manifest):
-            models.verify_whisperx_vad(self.root, assets)
+            models.verify_whisperx_vad(self.root, path.parent)
             old_mtime = path.stat().st_mtime_ns
             path.write_bytes(b"wrong")
             os.utime(path, ns=(old_mtime + 2_000_000_000, old_mtime + 2_000_000_000))
             with self.assertRaisesRegex(models.OrdinarySpeechModelError, "voice|verification"):
-                models.verify_whisperx_vad(self.root, assets)
+                models.verify_whisperx_vad(self.root, path.parent)
         self.assertEqual(path.read_bytes(), b"wrong")
 
     def test_wrong_same_size_packaged_vad_is_refused_without_mutation(self):
-        assets = self.root.parent / "runtime" / "assets"
-        assets.mkdir(parents=True)
-        path = assets / "pytorch_model.bin"
-        path.write_bytes(b"wrong")
-        spec = {"url": "https://example.invalid/whisperx", "files": entry({"pytorch_model.bin": b"right"})["files"]}
-        manifest = {**models._MANIFEST, "whisperx_vad": spec}
+        path, manifest = self.packaged_vad(b"wrong")
         with self.no_lock(), mock.patch.object(models, "_MANIFEST", manifest):
             with self.assertRaisesRegex(models.OrdinarySpeechModelError, "voice|verification"):
-                models.verify_whisperx_vad(self.root, assets)
+                models.verify_whisperx_vad(self.root, path.parent)
         self.assertEqual(path.read_bytes(), b"wrong")
 
     def test_missing_mms_runtime_uses_verified_preparer(self):

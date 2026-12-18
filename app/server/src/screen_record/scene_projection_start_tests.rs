@@ -22,6 +22,21 @@ fn fixture(capture_id: &str, logical_duration_ms: u64) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let project_dir = temp.path().join("recording-scenes.cutproj");
     fs::create_dir(&project_dir).unwrap();
+    scene_fixture(
+        temp,
+        capture_id,
+        logical_duration_ms,
+        record_capture::RecordingSceneConfig::default_screen(),
+    )
+}
+
+fn scene_fixture(
+    temp: tempfile::TempDir,
+    capture_id: &str,
+    logical_duration_ms: u64,
+    config: record_capture::RecordingSceneConfig,
+) -> Fixture {
+    let project_dir = temp.path().join("recording-scenes.cutproj");
     let root = CaptureRoot::for_project(&project_dir).unwrap();
     let capture_dir = root.create_capture_dir(capture_id).unwrap();
     fs::write(capture_dir.join("source.mp4"), b"sealed screen source").unwrap();
@@ -34,9 +49,7 @@ fn fixture(capture_id: &str, logical_duration_ms: u64) -> Fixture {
     let mut engine = record_capture::RecordingSceneEngine::create(
         &root,
         capture_id,
-        record_capture::RecordingSceneConfig::default_screen()
-            .accepted_snapshot()
-            .unwrap(),
+        config.accepted_snapshot().unwrap(),
     )
     .unwrap();
     engine.start_at(0).unwrap();
@@ -203,4 +216,103 @@ fn public_scenes_refuse_prepublished_project_owners_before_native_capture() {
     assert!(admit_public_scene_capture_owner(true, true).is_err());
     assert!(admit_public_scene_capture_owner(false, true).is_ok());
     assert!(admit_public_scene_capture_owner(true, false).is_ok());
+}
+
+#[tokio::test]
+async fn missing_presenter_camera_refuses_an_edit_but_returns_the_saved_screen() {
+    use crate::{dispatch::dispatch, state::AppState};
+    use cut_core::Actor;
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    let project_dir = temp.path().join("recording-scenes.cutproj");
+    let created = dispatch(
+        &state,
+        "project.create",
+        json!({
+            "name":"recording-scenes","dir":project_dir
+        }),
+        Actor::system(),
+    )
+    .await;
+    assert!(created.ok, "{:?}", created.error);
+    let id = "cap-presenter";
+    let config = serde_json::from_value(json!({
+        "catalog_revision":1,"initial_scene_id":"presenter",
+        "presets":[{"id":"presenter","name":"Presenter","preset_revision":1,
+            "layout":{"kind":"presenter_pip","corner":"top_right","size_percent":30,"shape":"circle"}}],
+        "timer":{"kind":"off"}
+    })).unwrap();
+    let fixture = scene_fixture(temp, id, 1000, config);
+    let source = fixture.capture_dir.join("source.mp4");
+    assert!(std::process::Command::new(cut_media::toolpath::ffmpeg())
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:rate=30:duration=1",
+            "-c:v",
+            "libx264"
+        ])
+        .arg(&source)
+        .status()
+        .unwrap()
+        .success());
+    publish(&fixture, id);
+    fs::write(&fixture.project_path, &fixture.project_bytes).unwrap();
+
+    let refused = dispatch(
+        &state,
+        "screen_record.stop",
+        json!({
+            "capture_id":id,"autoedit":true
+        }),
+        Actor::system(),
+    )
+    .await;
+    let error = refused.error.unwrap();
+    assert_eq!(error.code, cut_core::error_codes::CONFLICT);
+    assert!(error.message.contains("camera recording is missing"));
+    assert!(error.suggested_action.unwrap().contains("autoedit:false"));
+
+    let exports = project_dir.join("exports");
+    fs::create_dir_all(&exports).unwrap();
+    let saved = dispatch(
+        &state,
+        "screen_record.stop",
+        json!({
+            "capture_id":id,"autoedit":true,"mux_raw":true,
+            "raw_path":exports.join("screen.mp4")
+        }),
+        Actor::system(),
+    )
+    .await;
+    assert!(saved.ok, "{:?}", saved.error);
+    let result = saved.result.unwrap();
+    assert_eq!(result["presenter_camera_missing"], true);
+    assert!(result["plan"].is_null());
+    assert!(result["camera_artifact"].is_null());
+    assert_eq!(result["notes"][0], error.message);
+    assert_eq!(
+        saved.warnings.unwrap()[0].code,
+        "recording_saved_with_problem"
+    );
+    let raw = PathBuf::from(result["raw_path"].as_str().unwrap());
+    assert!(cut_media::probe(&raw).unwrap().duration_ms.unwrap() > 0);
+    assert!(source.is_file());
+
+    let standalone = dispatch(
+        &state,
+        "screen_record.autoedit",
+        json!({
+            "track":result["events"],"scene_receipt":result["scene_receipt"]
+        }),
+        Actor::system(),
+    )
+    .await;
+    assert_eq!(standalone.error.unwrap().message, error.message);
 }

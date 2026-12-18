@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 mod project;
 mod validation;
 mod wav_validation;
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) use project::admit_project_binding;
 pub(crate) use project::verify_project_binding;
 pub(crate) use validation::{

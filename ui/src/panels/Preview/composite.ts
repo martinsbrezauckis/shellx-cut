@@ -20,8 +20,9 @@
 
 import type { CSSProperties } from 'react'
 import { scopeMediaUrl } from '../../lib/mediaScope'
-import { sourceUrl, type CaptionStyle, type ClipGrade, type ClipTransform, type Project } from '../../lib/client'
+import { sourceUrl, type Asset, type CaptionStyle, type ClipGrade, type ClipTransform, type Project } from '../../lib/client'
 import { layoutTrack, type LaidItem } from '../Timeline/layout'
+import { assetMediaKind } from '../Assets/mediaReadiness'
 import { isTakeCamera } from '../Inspector/cameraSectionModel'
 import { effectiveTransform } from './effectiveTransform'
 
@@ -40,9 +41,12 @@ export const OVERLAY_PREROLL_MS = 3000
 export interface OverlayLayer {
   clipId: string
   trackId: string
-  /** Proxy URL when built, else the streamed source. */
+  /** Proxy URL when suitable, else the streamed source. */
   src: string
   kind: 'proxy' | 'source'
+  /** Cut's transparent title/shape movie, which some live decoders cannot play. */
+  isDrawnTitle?: boolean
+  isQtrleTitle?: boolean
   sourceAspect?: number
   assetId: string
   /** Timeline placement of the overlay clip (for master-clock sync). */
@@ -132,22 +136,57 @@ function overlayTracks(project: Project | null, primaryTrackId: string | null) {
   return vids.slice(primaryIdx + 1)
 }
 
+// render_title_asset and title_remake encode QTRLE/ARGB and initially report
+// only geometry and track presence. After reopen, honor the actual ffprobe
+// streams instead. Never infer the codec from a MOV extension or track name.
+function hasTitleEncoding(asset: Asset): boolean {
+  // Package creation clears cached probes. Only the digest-bound marker
+  // identifies an unchanged portable title while its probe is being rebuilt.
+  if (asset.probe == null) return asset.portable_overlay === true
+  const p = asset.probe as {
+    kind?: string; has_video?: boolean; has_audio?: boolean; format?: string; raw?: { streams?: unknown }
+    width?: number; height?: number; duration_ms?: number
+  }
+  if (p.kind !== 'video' || p.has_audio !== false || p.has_video === false) return false
+  if (p.raw === undefined) {
+    return p.has_video === true && p.format === undefined
+      && (p.width ?? 0) > 0 && (p.height ?? 0) > 0 && (p.duration_ms ?? 0) > 0
+  }
+  const streams = p.raw?.streams
+  if (!Array.isArray(streams) || streams.length !== 1) return false
+  const stream = streams[0]
+  return stream?.codec_type === 'video' && stream.codec_name === 'qtrle' && stream.pix_fmt === 'argb'
+}
+
+/** WKWebView and WebView2 reject Cut's generated QTRLE title movies.
+ * Keep them in Composed and avoid opening an unsupported live stream.
+ * WebKitGTK can draw them live. Other formats still use decoder feedback. */
+export function liveOverlayVideoSource(layer: OverlayLayer, nativePlatform: string | null, unsupportedSrc: string | null): string | null {
+  if (layer.isImage || unsupportedSrc === layer.src) return null
+  if (layer.kind === 'source' && layer.isQtrleTitle && (nativePlatform?.startsWith('Mac') || nativePlatform === 'Win32')) return null
+  return layer.src
+}
+
 /** One overlay layer for a laid clip, or null when its asset is unknown. */
 function overlayLayer(project: Project, trackId: string, it: LaidItem, imageAssets: Set<string>, atMs = it.startMs): OverlayLayer | null {
   const asset = it.asset ? project.assets[it.asset] : undefined
   if (!it.asset || !asset) return null
-  // Prefer the proxy; fall back to streaming the source (also when the
-  // media-address guard refuses the proxy address and gives '').
   const probe = asset.probe as { width?: number; height?: number } | undefined
   const sourceAspect = probe?.width && probe?.height ? probe.width / probe.height : undefined
-  // Editing proxies have a fixed 16:9 canvas. Its baked-in bars are not
-  // camera content: stream the source when the aspect differs.
-  const proxySafe = sourceAspect === undefined || Math.abs(sourceAspect - 16 / 9) < 0.01
+  // A rebuilt H.264 proxy loses the transparency of titles and shapes.
+  // Keep the original and its decoder fallback, even on a 16:9 canvas.
+  const isDrawnTitle = assetMediaKind(asset) === 'title'
+  // Other aspect ratios have bars baked into the editing proxy.
+  const proxySafe = !isDrawnTitle && (sourceAspect === undefined || Math.abs(sourceAspect - 16 / 9) < 0.01)
   const proxied = asset.proxy && proxySafe ? scopeMediaUrl(asset.proxy) : ''
   const src = proxied || sourceUrl(it.asset)
   const kind: 'proxy' | 'source' = proxied ? 'proxy' : 'source'
   const clip = project.tracks.find(t => t.id === trackId)?.clips.find(c => 'id' in c && c.id === it.id)
   const keys = clip && 'asset' in clip ? clip.keyframes ?? [] : []
+  // project.state identifies editable clips from their operations, and marks
+  // a packaged movie by digest even on an ordinary track without an edit log.
+  const generated = asset.portable_overlay === true || (!!clip && 'asset' in clip
+    && (typeof clip.title_text === 'string' || typeof clip.shape_kind === 'string'))
   const stored = fullTransform(it.transform)
   return {
     clipId: it.id,
@@ -155,6 +194,8 @@ function overlayLayer(project: Project, trackId: string, it: LaidItem, imageAsse
     src,
     kind,
     sourceAspect,
+    isDrawnTitle,
+    isQtrleTitle: isDrawnTitle && generated && hasTitleEncoding(asset),
     assetId: it.asset,
     startMs: it.startMs,
     srcInMs: it.srcInMs ?? 0,
@@ -292,8 +333,7 @@ export const DEFAULT_CAPTION_STYLE: CaptionStyle = {
  * APPROXIMATE the engine's per-clip grade as a CSS `filter` string.
  * - contrast / saturation: CSS contrast()/saturate() are multiplicative with
  *   1.0 = identity — same convention as ffmpeg `eq` → passed through.
- * - brightness: ffmpeg eq brightness is ADDITIVE (0 = identity, ~[-1,1]); CSS
- *   brightness() is MULTIPLICATIVE (1 = identity) → mapped as 1 + brightness.
+ * - brightness: combine CSS contrast and brightness for an additive offset.
  * - temperature_k: a LIGHT warm/cool tint via sepia()+hue-rotate(), scaled by
  *   the distance from ~6500K neutral and clamped — a hint, not a match.
  * - gamma + LUT: NOT expressible in CSS → omitted (exact stays render path).
@@ -303,10 +343,19 @@ export function gradeFilter(grade: ClipGrade | null | undefined): string {
   if (!grade) return ''
   const parts: string[] = []
   const contrast = grade.contrast ?? 1
-  const brightness = grade.brightness ?? 0
+  // eq shifts Y by ~255 codes per unit. Standard video maps Y=16..235
+  // to the full CSS range. A full-range source may need less correction.
+  const delta = clamp((grade.brightness ?? 0) * 255 / 219, -1, 1)
   const saturation = grade.saturation ?? 1
   if (contrast !== 1) parts.push(`contrast(${clamp(contrast, 0, 4).toFixed(3)})`)
-  if (brightness !== 0) parts.push(`brightness(${clamp(1 + brightness, 0, 4).toFixed(3)})`)
+  if (delta !== 0) {
+    // CSS contrast(k) maps x to k*x + (1-k)/2. Cancel the slope with
+    // reciprocal brightness. Attenuate first to avoid intermediate clipping.
+    const factor = 1 + 2 * Math.abs(delta)
+    const inverse = (1 / factor).toFixed(6)
+    if (delta < 0) parts.push(`brightness(${inverse})`, `contrast(${factor.toFixed(6)})`)
+    else parts.push(`contrast(${inverse})`, `brightness(${factor.toFixed(6)})`)
+  }
   if (saturation !== 1) parts.push(`saturate(${clamp(saturation, 0, 4).toFixed(3)})`)
   const tk = grade.temperature_k
   if (typeof tk === 'number' && tk > 0) {

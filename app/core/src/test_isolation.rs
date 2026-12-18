@@ -64,14 +64,7 @@ pub fn is_isolated_path(path: &std::path::Path) -> bool {
 /// Identity of a directory this process created: `(volume serial number, file
 /// index)` on Windows, `(device, inode)` on unix. `None` for a link, a junction
 /// or a non-directory, so a replaced path is never taken for the original.
-///
-/// The body between the `identity-copy` markers exists three times, because
-/// the two recorder crates do not depend on `cut-core` and so cannot share it:
-/// here, in `test_home` of `app/recorder/record-capture/src/lib.rs` and in
-/// `test_home` of `app/recorder/record-recovery/src/lib.rs`. Keep them equal.
-/// A source check keeps the three copies equal.
 pub fn directory_identity(path: &std::path::Path) -> Option<(u64, u64)> {
-    // identity-copy:begin (byte-equal in the three files named in the doc comment above)
     let meta = std::fs::symlink_metadata(path).ok()?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return None;
@@ -114,7 +107,6 @@ pub fn directory_identity(path: &std::path::Path) -> Option<(u64, u64)> {
             (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
         ))
     }
-    // identity-copy:end
 }
 
 /// Register [`install_for_this_process`] to run when the test binary loads,

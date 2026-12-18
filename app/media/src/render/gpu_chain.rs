@@ -1,10 +1,10 @@
-//! Row 194 on the CUDA fast-track (`build_graph_gpu`): every segment shows the
+//! On the CUDA fast path (`build_graph_gpu`), every segment shows the
 //! same source frames at the same output frames as the software graph.
 //!
 //! The CUDA graph used to trim each clip by milliseconds and always convert
 //! with `fps=`, with no frame lock: each clip came out as a whole number of its
-//! own frames, so every cut moved the later picture late (the software path's
-//! row 194 drift). It now takes the software graph's pieces: the same trim
+//! own frames, so every cut moved the later picture late (the same drift
+//! as in the original software path). It now takes the software graph's pieces: the same trim
 //! (including the start of a clip that holds no source frame), the same
 //! renumbering or `fps=` conversion, the speed-ramp lock and, before the
 //! concat, the slot lock of [`super::frame_budget`]. Every one of these

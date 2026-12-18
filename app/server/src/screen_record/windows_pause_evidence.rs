@@ -2,7 +2,7 @@
 use super::pause_projection::SealedLegacyProjectionRun;
 use super::run_seal_coordinator::{SealedRunEvidence, SessionTimeOrigin};
 use super::windows_pause_adapter::{WindowsPauseAdapterError, WindowsPauseEvidenceFactory};
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_imports))]
+#[cfg(any(all(test, windows), target_os = "macos"))]
 pub(crate) use super::windows_pause_evidence_artifacts::LocalWindowsPauseArtifactVerifier;
 use super::windows_pause_evidence_artifacts::WindowsPauseArtifactVerifier;
 use record_capture::windows_pause_pilot::{

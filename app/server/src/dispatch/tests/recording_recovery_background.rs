@@ -1,4 +1,4 @@
-//! Row 184: opening a project with an interrupted recording answers at once;
+//! Opening a project with an interrupted recording answers at once;
 //! the recording is prepared by a visible `recording_recovery` job.
 
 use std::time::Duration;

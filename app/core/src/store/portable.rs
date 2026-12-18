@@ -10,6 +10,21 @@ use std::path::{Component, Path};
 
 pub const PORTABLE_SNAPSHOT_SCHEMA: &str = "shellx-cut/portable-project-snapshot/1";
 
+impl Asset {
+    /// A sampled cache key alone cannot establish that a relink kept the movie.
+    pub(crate) fn portable_sha256(&self) -> Option<&str> {
+        if is_exact_sha256(&self.hash) {
+            Some(&self.hash)
+        } else if is_usable_asset_hash(&self.hash) && self.hash.starts_with("sha256s:") {
+            self.full_file_digest
+                .as_deref()
+                .filter(|digest| is_exact_sha256(digest))
+        } else {
+            None
+        }
+    }
+}
+
 impl ProjectStore {
     /// Append the one package-local baseline after `project.create`.
     ///
@@ -19,11 +34,11 @@ impl ProjectStore {
     /// sampled cache keys for large media), and no source-machine cache pointers.
     pub fn record_portable_snapshot(
         &mut self,
-        snapshot: Project,
+        mut snapshot: Project,
         manifest_path: &str,
         actor: Actor,
     ) -> Result<OpRecord, CutError> {
-        validate_snapshot(&snapshot, manifest_path).map_err(|message| {
+        prepare_snapshot(&mut snapshot, manifest_path).map_err(|message| {
             CutError::new(
                 codes::INVALID_ARGS,
                 "The project copy cannot be opened",
@@ -62,7 +77,7 @@ pub(super) fn replay_snapshot(project: &mut Project, op: &OpRecord) -> Result<()
             detail.get("schema").and_then(Value::as_str) == Some(PORTABLE_SNAPSHOT_SCHEMA)
         })
         .ok_or_else(|| replay_corrupt(op, "portable snapshot effect payload is missing"))?;
-    let snapshot = detail
+    let mut snapshot = detail
         .get("project")
         .cloned()
         .ok_or_else(|| replay_corrupt(op, "portable snapshot project is missing"))
@@ -71,13 +86,13 @@ pub(super) fn replay_snapshot(project: &mut Project, op: &OpRecord) -> Result<()
                 replay_corrupt(op, format!("portable snapshot is invalid: {error}"))
             })
         })?;
-    validate_snapshot(&snapshot, "package.manifest.json")
+    prepare_snapshot(&mut snapshot, "package.manifest.json")
         .map_err(|message| replay_corrupt(op, format!("portable snapshot is unsafe: {message}")))?;
     *project = snapshot;
     Ok(())
 }
 
-fn validate_snapshot(snapshot: &Project, manifest_path: &str) -> Result<(), String> {
+fn prepare_snapshot(snapshot: &mut Project, manifest_path: &str) -> Result<(), String> {
     if snapshot.name.trim().is_empty() {
         return Err("project name is empty".into());
     }
@@ -85,14 +100,7 @@ fn validate_snapshot(snapshot: &Project, manifest_path: &str) -> Result<(), Stri
         return Err("portable baseline must name package.manifest.json".into());
     }
     for (asset_id, asset) in &snapshot.assets {
-        let complete_identity = is_exact_sha256(&asset.hash)
-            || (is_usable_asset_hash(&asset.hash)
-                && asset.hash.starts_with("sha256s:")
-                && asset
-                    .full_file_digest
-                    .as_deref()
-                    .is_some_and(is_exact_sha256));
-        if !complete_identity {
+        if asset.portable_sha256().is_none() {
             return Err(format!(
                 "asset '{asset_id}' does not have a full SHA-256 identity"
             ));
@@ -112,6 +120,35 @@ fn validate_snapshot(snapshot: &Project, manifest_path: &str) -> Result<(), Stri
                 "asset '{asset_id}' retains a derived cache pointer"
             ));
         }
+    }
+    if !snapshot.portable_overlays.is_empty() {
+        let live = crate::asset_references::all(snapshot)
+            .into_iter()
+            .filter(|reference| reference.primary && reference.track.id.starts_with("title"))
+            .map(|reference| (reference.clip.id.as_str(), reference.asset))
+            .collect::<std::collections::BTreeSet<_>>();
+        for (clip, overlay) in &snapshot.portable_overlays {
+            if !live.contains(&(clip.as_str(), overlay.asset.as_str())) {
+                return Err("portable overlay does not match a title track clip".into());
+            }
+        }
+    }
+    // Recover the original binding even for journals written before it was
+    // stored on the overlay. Never infer it from a later relink destination.
+    for overlay in snapshot.portable_overlays.values_mut() {
+        let digest = snapshot
+            .assets
+            .get(&overlay.asset)
+            .and_then(Asset::portable_sha256)
+            .ok_or("portable overlay has no source asset")?;
+        if overlay
+            .source_sha256
+            .as_deref()
+            .is_some_and(|saved| saved != digest)
+        {
+            return Err("portable overlay does not match the packaged movie".into());
+        }
+        overlay.source_sha256 = Some(digest.to_owned());
     }
     crate::edit::validate_project_timeline(snapshot).map_err(|error| error.cause)?;
     Ok(())
@@ -162,6 +199,52 @@ mod tests {
             reopened.project.assets["a1"].path,
             format!("media/sha256/{}.mov", "a".repeat(64))
         );
+    }
+
+    #[test]
+    fn portable_overlay_requires_a_live_title_clip() {
+        let project = &mut Project::new("copy", Default::default());
+        project.portable_overlays.insert(
+            "c1".into(),
+            crate::asset_references::PortableOverlay {
+                asset: "a1".into(),
+                source_sha256: None,
+                args: json!({"text":"unused","range_ms":[0,1000]}),
+            },
+        );
+        assert!(prepare_snapshot(project, "package.manifest.json").is_err());
+    }
+
+    #[test]
+    fn portable_overlay_binds_legacy_settings_to_the_full_digest() {
+        let mut project = Project::new("copy", Default::default());
+        let asset: Asset = serde_json::from_value(json!({
+            "path": format!("media/sha256/{}.mov", "a".repeat(64)),
+            "hash": format!("sha256s:{}", "b".repeat(64)),
+            "full_file_digest": exact(),
+        }))
+        .unwrap();
+        project.assets.insert("a1".into(), asset.clone());
+        project.assets.insert("a2".into(), asset);
+        edit::add_track(&mut project, crate::TrackKind::Video, Some("title1")).unwrap();
+        edit::insert(&mut project, "a1", "title1", 0, Some([0, 400]), false).unwrap();
+        project.portable_overlays = serde_json::from_value(json!({
+            "c1": {"asset":"a1","args":{"text":"First take","range_ms":[0,400]}}
+        }))
+        .unwrap();
+        prepare_snapshot(&mut project, "package.manifest.json").unwrap();
+        assert!(project.is_portable_overlay("a1"));
+        assert!(!project.is_portable_overlay("a2"));
+
+        // An identical sample cannot identify the movie during a relink.
+        project.assets.get_mut("a1").unwrap().full_file_digest = None;
+        assert!(!project.is_portable_overlay("a1"));
+        project.assets.get_mut("a1").unwrap().full_file_digest =
+            Some(format!("sha256:{}", "c".repeat(64)));
+        assert!(!project.is_portable_overlay("a1"));
+        assert!(prepare_snapshot(&mut project, "package.manifest.json").is_err());
+        project.assets.get_mut("a1").unwrap().full_file_digest = Some(exact());
+        assert!(project.is_portable_overlay("a1"));
     }
 
     #[test]

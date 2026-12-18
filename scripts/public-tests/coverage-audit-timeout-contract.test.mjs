@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import test from 'node:test'
 import { coverageAuditPlan } from '../lib/coverage-audit-policy.mjs'
 
@@ -237,7 +237,7 @@ test('coverage audit refuses existing servers and validates the plan before carg
     chmodSync(cargoStub, 0o755)
     const incompletePlan = spawnSync(BASH, [auditScript], {
       cwd: root,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` },
       encoding: 'utf8',
     })
     assert.notEqual(incompletePlan.status, 0)
@@ -254,7 +254,6 @@ test('cleanup retains evidence when an owned group fails to stop or a process st
   const scratch = join(projectRoot, '.scratch')
   const failureRoot = join(scratch, 'coverage-audit-state.stop-failed')
   const holderRoot = join(scratch, 'coverage-audit-state.holder-live')
-  const holderChild = join(directory, 'holder-child.pid')
   try {
     requireMkdir(failureRoot)
     requireMkdir(holderRoot)
@@ -265,25 +264,23 @@ test('cleanup retains evidence when an owned group fails to stop or a process st
       '/bin/sh -c "sleep 0.05" & failed_pid=$!',
       'AUDIT_RUNTIME_ROOT="$2" CUTD_PID="$failed_pid" coverage_audit_cleanup_runtime "$4"',
       'test -d "$2"',
-      '/bin/sh -c "cd \"$3\" && exec sleep 20" >/dev/null 2>&1 & holder_pid=$!',
+      'wait "$failed_pid"',
+      // Spawn in the holder directory and reap in this shell. A Git Bash PID
+      // does not identify the same process in the native Windows Node runtime.
+      'cd "$3"',
+      'sleep 20 >/dev/null 2>&1 & holder_pid=$!',
+      'trap \'kill "$holder_pid" 2>/dev/null || true; wait "$holder_pid" 2>/dev/null || true\' EXIT',
+      'cd "$4"',
+      'kill -0 "$holder_pid"',
       'AUDIT_RUNTIME_ROOT="$3" CUTD_PID="" coverage_audit_cleanup_runtime "$4"',
       'test -d "$3"',
-      'printf "%s\\n" "$holder_pid" > "$5"',
+      'kill -0 "$holder_pid"',
     ].join('\n')
     const result = spawnSync(BASH, [
-      '-c', script, 'coverage-audit-cleanup-test', runtimeHelper, failureRoot, holderRoot, projectRoot, holderChild,
+      '-c', script, 'coverage-audit-cleanup-test', runtimeHelper, failureRoot, holderRoot, projectRoot,
     ], { encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr)
-    const holderPid = Number.parseInt(readFileSync(holderChild, 'utf8'), 10)
-    assert.ok(Number.isInteger(holderPid) && holderPid > 0)
-    terminateProcess(holderPid, 'SIGTERM')
   } finally {
-    try {
-      const holderPid = Number.parseInt(readFileSync(holderChild, 'utf8'), 10)
-      if (Number.isInteger(holderPid) && holderPid > 0) terminateProcess(holderPid, 'SIGKILL')
-    } catch (error) {
-      if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') throw error
-    }
     rmSync(directory, { recursive: true, force: true })
   }
 })
@@ -343,14 +340,6 @@ function shellSingleQuote(value) {
 function writeExecutable(path, source) {
   writeFileSync(path, source)
   chmodSync(path, 0o755)
-}
-
-function terminateProcess(pid, signal) {
-  try {
-    process.kill(pid, signal)
-  } catch (error) {
-    if (error?.code !== 'ESRCH') throw error
-  }
 }
 
 console.log('coverage audit timeout contract tests passed')

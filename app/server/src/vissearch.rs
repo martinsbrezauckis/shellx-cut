@@ -16,58 +16,14 @@
 //! Primary callers: dispatch.rs (`media.search` + the indexing path). Pure +
 //! deterministic given the stored vectors.
 
+use cut_core::store::read_bounded_file;
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 // At 1 fps a 768-dimensional SigLIP JSON index is about 60 MiB per hour.
 // This admits long recordings while keeping a supplied project cache finite.
 pub(crate) const MAX_VISUAL_INDEX_BYTES: u64 = 512 * 1024 * 1024;
-
-pub(crate) fn read_bounded_file(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
-    let metadata = std::fs::symlink_metadata(path)?;
-    if !plain_regular(&metadata) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "not a regular file",
-        ));
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    let opened = file.metadata()?;
-    if !plain_regular(&opened) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "not a regular file",
-        ));
-    }
-    if opened.len() > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "file exceeds byte limit",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "file exceeds byte limit",
-        ));
-    }
-    Ok(bytes)
-}
 
 fn plain_regular(metadata: &std::fs::Metadata) -> bool {
     metadata.file_type().is_file() && !metadata.file_type().is_symlink() && !is_reparse(metadata)
@@ -646,12 +602,12 @@ mod reparse_tests {
         let path = temp.path().join("index.json");
         let content = "{\"word\":\"compressible\"} ".repeat(8192).into_bytes();
         std::fs::write(&path, &content).unwrap();
-        let status = std::process::Command::new("compact.exe")
+        let output = std::process::Command::new("compact.exe")
             .args(["/C", "/EXE:XPRESS4K"])
             .arg(&path)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success(), "compact.exe /EXE failed: {status}");
+        assert!(output.status.success(), "compact failed: {output:?}");
         let bytes = read_bounded_file(&path, 4 * 1024 * 1024).unwrap();
         assert_eq!(bytes, content);
     }

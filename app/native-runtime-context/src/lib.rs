@@ -1,6 +1,6 @@
-//! Typed consumer for a Release Runner prepared native runtime.
+//! Typed consumer for a prepared native runtime.
 //!
-//! The Runner owns admission, fresh materialization, and final verification.
+//! The caller prepares and seals the runtime before launching Cut.
 //! Cut uses this crate to reject a malformed locator and to select only the
 //! interpreter/import/model identities in the sealed context. It deliberately
 //! contains no sidecar script or product model policy.
@@ -21,6 +21,8 @@ use context_io::read_context;
 pub use context_set::RuntimeContextSet;
 pub use pinned_executable_bundle::{PinnedExecutable, PinnedExecutableBundleContext};
 
+/// Deprecated locator and schema names remain valid through 0.6.207.
+/// Keep them in sync with the Python model reader until the migration.
 pub const CONTEXT_ENV: &str = "RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT";
 pub const CONTEXT_CONTRACT: &str = "release-runner.native-runtime-context/v1";
 pub const PINNED_EXECUTABLE_BUNDLE_CONTEXT_CONTRACT: &str =
@@ -28,8 +30,8 @@ pub const PINNED_EXECUTABLE_BUNDLE_CONTEXT_CONTRACT: &str =
 pub const SET_CONTEXT_CONTRACT: &str = "release-runner.native-runtime-context-set/v1";
 pub const CONTEXT_MAX_BYTES: u64 = 1024 * 1024;
 pub(crate) const MAX_FILES: usize = 131_072;
-// Match Runner's admitted native-runtime envelope. The Windows CUDA Python
-// runtime is larger than 8 GiB even though its context is a small sealed file.
+// Allow for the prepared Windows CUDA Python runtime, which
+// can exceed 8 GiB even though its context is a small sealed file.
 pub(crate) const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const MAX_IMPORTS: usize = 256;
 const MAX_MODELS: usize = 4096;
@@ -74,7 +76,7 @@ pub struct Model {
 }
 
 impl RuntimeContext {
-    /// Load the Runner-owned locator when present. An explicitly supplied but
+    /// Load the prepared runtime locator when present. An explicitly supplied but
     /// invalid locator is an error: consumers must never fall through to a
     /// host Python or model path in that case.
     pub fn from_env() -> Result<Option<Self>, String> {

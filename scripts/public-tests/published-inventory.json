@@ -1,10 +1,10 @@
 {
   "schema": "shellx-cut/published-test-inventory@1",
-  "version": "0.6.206",
+  "version": "0.6.207",
   "contract": {
     "node_test_count": 19,
     "python_test_count": 12,
-    "ui_library_test_count": 194
+    "ui_library_test_count": 195
   },
   "python_tests": [
     "app/perception/py/attempt_evidence_test.py",
@@ -69,7 +69,7 @@
     },
     {
       "path": "scripts/public-tests/judge-adapter.test.mjs",
-      "resources": ["scripts/public-tests/judge-adapter.test.mjs", "scripts/lib/source-test-python.mjs", "scripts/lib/judge-resource-map.mjs", "scripts/public-tests/judge-adapter-validation.py", "scripts/public-tests/restricted-claude-adapter-validation.py", "scripts/public-tests/restricted-claude-windows-validation.py", "scripts/public-tests/judge-project-files-validation.py", "scripts/public-tests/judge-ancestor-links-validation.py", "scripts/public-tests/perception-reparse-rule-validation.py", "scripts/public-tests/perception-current-folder-validation.py", "app/perception/py/instruments.py", "app/perception/py/siglip_index.py", "app/perception/py/dub_runner.py", "app/perception/py/sam2_runner.py", "app/perception/py/matte_runner.py", "app/perception/py/matanyone_runner.py", "app/perception/py/local_media_io.py", "app/perception/py/native_runtime_models.py", "app/perception/py/ordinary_speech_models.py", "app/perception/py/caption_model_manifest.json", "app/perception/py/safe_numbers.py", "app/perception/py/judge/judge.py", "app/perception/py/judge/judge_files.py", "app/perception/py/judge/project_folders.py", "app/perception/py/judge/adapters/ladder_judge.py", "app/perception/py/judge/adapters/cli_judge.py", "app/perception/py/judge/adapters/restricted_claude.py", "app/perception/py/judge/adapters/restricted_claude_windows.py", "app/perception/py/judge/adapters/diagnostics.py", "app/perception/py/judge/adapters/codex_judge.py", "app/perception/py/judge/adapters/antigravity_judge.py", "app/perception/py/judge/adapters/grok_judge.py", "app/perception/py/judge/adapters/grok_tool_policy.py", "app/desktop/src-tauri/tauri.conf.json"],
+      "resources": ["scripts/public-tests/judge-adapter.test.mjs", "scripts/lib/source-test-python.mjs", "scripts/lib/judge-resource-map.mjs", "scripts/public-tests/judge-adapter-validation.py", "scripts/public-tests/restricted-claude-adapter-validation.py", "scripts/public-tests/restricted-claude-windows-validation.py", "scripts/public-tests/judge-project-files-validation.py", "scripts/public-tests/judge-ancestor-links-validation.py", "scripts/public-tests/perception-reparse-rule-validation.py", "scripts/public-tests/perception-current-folder-validation.py", "app/perception/py/instruments.py", "app/perception/py/siglip_index.py", "app/perception/py/dub_runner.py", "app/perception/py/sam2_runner.py", "app/perception/py/matte_runner.py", "app/perception/py/matanyone_runner.py", "app/perception/py/local_media_io.py", "app/perception/py/native_runtime_models.py", "app/perception/py/ordinary_speech_models.py", "app/perception/py/ordinary_speech_paths.py", "app/perception/py/caption_model_manifest.json", "app/perception/py/safe_numbers.py", "app/perception/py/judge/judge.py", "app/perception/py/judge/judge_files.py", "app/perception/py/judge/project_folders.py", "app/perception/py/judge/adapters/ladder_judge.py", "app/perception/py/judge/adapters/cli_judge.py", "app/perception/py/judge/adapters/restricted_claude.py", "app/perception/py/judge/adapters/restricted_claude_windows.py", "app/perception/py/judge/adapters/diagnostics.py", "app/perception/py/judge/adapters/codex_judge.py", "app/perception/py/judge/adapters/antigravity_judge.py", "app/perception/py/judge/adapters/grok_judge.py", "app/perception/py/judge/adapters/grok_tool_policy.py", "app/desktop/src-tauri/tauri.conf.json"],
       "requires": ["python", "ffmpeg", "ffprobe"]
     },
     {
@@ -239,6 +239,7 @@
       "premium-matte-browser.test.mjs",
       "premium-matte-status.test.ts",
       "preview-base-deck.test.ts",
+      "preview-brightness.test.ts",
       "preview-comparison.test.ts",
       "preview-composed-default.test.ts",
       "preview-decode-health.test.ts",

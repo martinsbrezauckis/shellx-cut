@@ -132,6 +132,7 @@ export default function PreviewTransport({
           label="Play/Pause"
           tooltip="Play/Pause"
           shortcut="Space"
+          pressed={rate === 1}
           icon={playing ? <Icon name="pause" size={14} /> : <Icon name="play" size={14} />}
           data-cut-transport-btn="play"
           availability={playback}
@@ -143,7 +144,7 @@ export default function PreviewTransport({
           aria-label="Shuttle forward"
           tooltip="Shuttle forward"
           shortcut="L"
-          pressed={rate > 0}
+          pressed={rate > 1}
           icon={<Icon name="fastForward" size={14} />}
           data-cut-transport-btn="fwd"
           availability={playback}

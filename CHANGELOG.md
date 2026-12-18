@@ -1,5 +1,12 @@
 This changelog records release notes for ShellX Cut. For older versions, see the [GitHub releases page](https://github.com/martinsbrezauckis/shellx-cut/releases).
 
+## 0.6.207 - 2026-12-18
+
+- On an unlocked timeline track, press Tab to reach the crossfade control between two media clips, then Enter or Space to open it.
+- When you stop recording, Cut warns if the computer audio it sampled was silent or very quiet. You can dismiss a recording confirmation when there are no warnings or errors.
+- When you set up captions, Cut checks free space if the drive reports it. You can review available license information for caption tools and models.
+- Bugfixes.
+
 ## 0.6.206 - 2026-12-12
 
 **Install and update**

@@ -191,7 +191,12 @@ try {
 for (const kind of ['video', 'image', 'audio']) {
   for (const target of [null, { id: 'v1', kind: 'video', kindIndex: 0 }, { id: 'v2', kind: 'video', kindIndex: 1 }, { id: 'a1t', kind: 'audio', kindIndex: 0 }, { id: 'a2t', kind: 'audio', kindIndex: 1 }, { id: 'cap1', kind: 'caption', kindIndex: 0 }]) {
     for (const alt of [false, true]) {
-      const plan = planTimelineAssetDrop({ asset: 'source', kind, at_ms: 1000, target: target as any, alt })!
+      const plan = planTimelineAssetDrop({ asset: 'source', kind, at_ms: 1000, target: target as any, alt })
+      if (target && target.kind !== (kind === 'audio' ? 'audio' : 'video')) {
+        assert.equal(plan, null, `${kind} on ${target.id}: never redirect an incompatible drop`)
+        continue
+      }
+      assert.ok(plan)
       assert.equal(plan.ripple, alt, `${kind} on ${target?.id ?? 'empty area'}: plain overwrites, Alt inserts`)
       assert.equal(plan.videoTrack, kind !== 'audio' && target?.kind === 'video' ? target.id : undefined)
       assert.equal(plan.audioTrack, kind === 'audio' && target?.kind === 'audio' ? target.id : undefined)

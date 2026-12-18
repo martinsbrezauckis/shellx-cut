@@ -9,7 +9,8 @@ import { greyAnswer } from '../../lib/availability/greyRules'
 import type { ControlAnswer, GreyAnswer } from '../../lib/availability/types'
 import type { SheetFamily } from '../base'
 import { Checkbox, Switch } from '../controls'
-import { ColorField, DropZone, Field, fieldDescribedBy, KeybindingField, NumberField, PathField, PositionPad, Select, Slider, TextArea, TextField, TimecodeField, type NumberFieldBaseProps, type SelectEntry } from './index'
+import { ColorField, ColorSwatch, ColorSwatches, DropZone, Field, fieldDescribedBy, KeybindingField, MaskGrip, NumberField, PathField, PositionPad, Select, Slider, TextArea, TextField, TimecodeField, type NumberFieldBaseProps, type SelectEntry } from './index'
+import { TransformGrips, type TransformMode } from './TransformGrips'
 
 const grey = (rule: string) => greyAnswer({ [rule]: true }) as GreyAnswer
 const noClip: ControlAnswer = grey('selection.no-clip')
@@ -69,6 +70,19 @@ function DemoPad() {
 function DemoColor() {
   const [value, setValue] = useState('#3B82F6')
   return <ColorField value={value} onChange={setValue} swatchLabel="Caption color" presets={[{ name: 'White', value: '#FFFFFF' }, { name: 'Black', value: '#000000' }, { name: 'Blue', value: '#3B82F6' }]} />
+}
+function DemoSwatches() {
+  const [picked, setPicked] = useState<string | null>(null)
+  const colors = ['#FFFFFF', '#3B82F6', '#DC4355', '#FFC400', '#50B582']
+  return <div className="ds-sheet__col ds-sheet__narrow">
+    <ColorSwatches label="Marker color">
+      <ColorSwatch label="Default color" color={null} pressed={picked === null} onClick={() => setPicked(null)} />
+      {colors.map(color => <ColorSwatch key={color} label={color} color={color} pressed={picked === color}
+        onClick={() => setPicked(color)} />)}
+      <ColorSwatch label="Clip color" color="#A366CC" pressed={false} onClick={noop} availability={noClip} />
+    </ColorSwatches>
+    <ColorSwatches label="Brand palette preview" preview={colors} />
+  </div>
 }
 function DemoTimecode() {
   const [ms, setMs] = useState(3_723_400)
@@ -180,6 +194,27 @@ export const sheet: SheetFamily = {
     { id: 'inputs/colorfield', title: 'Color field: swatch and hex, size md, error, grayed', render: () => (
       <div className="ds-sheet__col"><DemoColor /><ColorField size="md" value="#FFFFFF" onChange={noop} /><ColorField value="#FF0000" onChange={noop} availability={noClip} /></div>
     ) },
+    { id: 'inputs/swatches', title: 'Color choices, selected default, unavailable choice and preview in a narrow parent', render: () => <DemoSwatches /> },
+    { id: 'inputs/mask-grips', title: 'Mask corners and vertices. Ready, hover, focus, selected, dragging and locked.', render: () => (
+      <div className="ds-sheet__col">
+        {[false, true].map(narrow => (
+          <div key={String(narrow)} className={narrow ? 'ds-sheet__narrow' : undefined}
+            style={{ position: 'relative', height: 80, background: 'linear-gradient(115deg, var(--media-well), var(--media-focus))' }}>
+            {['Ready', 'Hover', 'Focus', 'Selected', 'Dragging', 'Locked'].map((state, index) => (
+              [false, true].map(vertex => (
+                <MaskGrip key={state + vertex} data-cut-mask-handle={`${vertex ? 'v' : 'c'}${index}`}
+                  label={`${state} mask ${vertex ? 'vertex' : 'corner'}`} x={(index + 0.5) / 6} y={vertex ? 0.75 : 0.25}
+                  cursor={vertex ? undefined : 'nwse-resize'} onNudge={noop} onStart={noop}
+                  data-ds-hover={state === 'Hover' || undefined} data-ds-focus={state === 'Focus' || undefined}
+                  selected={state === 'Selected' || state === 'Focus'} dragging={state === 'Dragging'}
+                  availability={state === 'Locked' ? grey('track.locked') : undefined} />
+              ))
+            ))}
+          </div>
+        ))}
+      </div>
+    ) },
+    { id: 'inputs/transform-grips', title: 'Selected overlay with keyboard focus, move, corner resize and locked track', render: () => <TransformGripSpecimen />, wide: true },
     { id: 'inputs/pad', title: 'Position pad: dot and nine anchors, read-only, grayed', render: () => (
       <div className="ds-sheet__col"><DemoPad /><PositionPad x={0.2} y={0.3} readOnly onChange={noop} /><PositionPad x={0.6} y={0.4} availability={noClip} onChange={noop} /></div>
     ), wide: true },
@@ -214,4 +249,29 @@ export const sheet: SheetFamily = {
       wide: true,
     },
   ],
+}
+
+function TransformExample({ dragging, locked, focus }: { dragging?: TransformMode; locked?: boolean; focus?: TransformMode }) {
+  const transform = { x: 0.25, y: 0.25, scale: 0.5 }
+  return (
+    <div className={locked || dragging ? 'ds-sheet__narrow' : undefined}
+      style={{ position: 'relative', aspectRatio: '16 / 9', maxWidth: 240,
+        background: 'linear-gradient(145deg, var(--media-well) 50%, var(--media-ink) 50%)' }}>
+      <TransformGrips transform={transform} clipId={dragging ?? (locked ? 'locked' : 'selected')}
+        style={{ left: '25%', top: '25%', width: '50%', height: '50%' }}
+        dragging={dragging} focusExample={focus} availability={greyAnswer({ 'track.locked': !!locked })}
+        onStart={() => {}} onStep={() => {}} onEndStep={() => {}} />
+    </div>
+  )
+}
+
+function TransformGripSpecimen() {
+  return <div className="ds-sheet__col">
+    <TransformExample focus="tl" />
+    <div className="ds-sheet__row">
+      <TransformExample dragging="move" />
+      <TransformExample dragging="br" />
+      <TransformExample locked />
+    </div>
+  </div>
 }

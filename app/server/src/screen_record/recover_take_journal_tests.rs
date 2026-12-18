@@ -1,4 +1,4 @@
-//! Round 4b: the recover reply tells the truth about what it added when the
+//! The recover reply tells the truth about what it added when the
 //! journal failed a check (the dropped parts were saved, not lost; a finished
 //! file is added as it is, with its own length).
 
@@ -131,7 +131,7 @@ fn finished_receipt(capture: &Path, parts: u64) {
 
 #[tokio::test]
 async fn a_finished_video_is_added_when_its_first_part_changed() {
-    // Round 5 item 1: the case the inventories must agree with.
+    // The inventories must report the same verified parts as recovery.
     let (_temp, dir, state) = project("finished-first-changed").await;
     let (id, capture) = interrupted_capture(&dir);
     parts(&capture, 2);
@@ -221,7 +221,7 @@ async fn the_reported_length_is_that_of_the_file_actually_imported() {
 
 #[tokio::test]
 async fn a_missing_finished_file_with_verified_parts_does_not_say_no_part_could_be_checked() {
-    // Round 3: parts verify, the receipt names source.mp4, the file is absent.
+    // Parts verify, the receipt names source.mp4, the file is absent.
     let (_temp, dir, state) = project("missing-result-verified").await;
     let (id, capture) = interrupted_capture(&dir);
     parts(&capture, 2);
@@ -296,7 +296,7 @@ fn quarantined_receipt_without_source(capture: &Path) {
 
 #[tokio::test]
 async fn a_zero_source_receipt_with_verified_parts_does_not_claim_a_missing_file() {
-    // Round 4: NoFile is also a receipt that names no result at all.
+    // NoFile is also a receipt that names no result at all.
     let (_temp, dir, state) = project("zero-source-verified").await;
     let (id, capture) = interrupted_capture(&dir);
     parts(&capture, 2);

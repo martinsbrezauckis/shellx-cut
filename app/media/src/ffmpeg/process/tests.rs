@@ -2,6 +2,10 @@ use super::*;
 use std::time::Duration;
 
 #[cfg(unix)]
+#[path = "frame_tests.rs"]
+mod frames;
+
+#[cfg(unix)]
 #[path = "tool_missing_tests.rs"]
 mod tool_missing;
 

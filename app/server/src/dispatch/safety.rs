@@ -70,8 +70,10 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
     // cancellation, JobManager still sees the real worker until the closure
     // returns and any synchronous child process has been waited/reaped.
     let worker = crate::jobs::begin_current_blocking_worker();
+    let frame_pins = crate::state::PendingFrameReads::worker_pins();
     match tokio::task::spawn_blocking(move || {
         let _worker = worker;
+        let _frame_pins = frame_pins;
         f()
     })
     .await

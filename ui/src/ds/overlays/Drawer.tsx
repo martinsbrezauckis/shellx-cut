@@ -14,7 +14,7 @@
 //     "place anywhere" mode); Escape closes it (top layer only); focus goes in and returns.
 // Switching between the two keeps the same elements, so a form inside keeps its state.
 // `onClose(reason)` is the one way out: a drawer whose fields are dirty asks first, then closes (the caller decides).
-// Sizes: `md` 420 px, `lg` 520 px (Settings, Clips); never wider than the window.
+// Sizes: `md` 420 px, `lg` 520 px, `split` 1040 px with a flush body for DrawerSplit; never wider than the window.
 import {
   useEffect, useLayoutEffect, useRef,
   type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref, type RefObject,
@@ -28,7 +28,7 @@ import { currentOpener, initialFocusTarget, restoreFocus } from './focus'
 import { isolated } from './isolate'
 
 export type DrawerCloseReason = 'escape' | 'scrim' | 'button'
-export type DrawerSize = 'md' | 'lg'
+export type DrawerSize = 'md' | 'lg' | 'split'
 
 /** The default name of the close button (`closeLabel` replaces it). */
 export const DEFAULT_DRAWER_CLOSE_LABEL = 'Close'
@@ -166,6 +166,21 @@ export function DrawerFrame({ modal, size, title, titleId, description, headerAc
       </div>
       <div ref={bodyRef} className="ds-drawer__body">{children}</div>
       {footer ? <div className="ds-drawer__foot">{footer}</div> : null}
+    </div>
+  )
+}
+
+/** A split drawer keeps any search above the panes. The rail and page scroll independently.
+ * Supply equivalent compact navigation for narrow windows. Attributes go on the page. */
+export function DrawerSplit({ rail, compact, children, className, ...page }: HTMLAttributes<HTMLElement> & {
+  rail: ReactNode
+  compact: ReactNode
+}) {
+  return (
+    <div className="ds-drawer__split">
+      <div className="ds-drawer__compact">{compact}</div>
+      <div className="ds-drawer__rail ds-scroll ds-scroll--y">{rail}</div>
+      <main {...page} className={cx('ds-drawer__page', 'ds-scroll', className)}>{children}</main>
     </div>
   )
 }

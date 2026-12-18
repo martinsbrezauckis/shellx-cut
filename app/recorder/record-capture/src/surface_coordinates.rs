@@ -47,8 +47,7 @@ impl CaptureSurface {
         })
     }
 
-    // Used by the bounded REC-REGION-01 geometry module before its native
-    // Windows/macOS consumers land.
+    // Region planning uses global display coordinates on Windows and macOS.
     #[allow(dead_code)]
     pub(super) fn global_geometry(self) -> (f64, f64, f64, f64) {
         (

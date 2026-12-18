@@ -643,7 +643,7 @@ async fn microphone_and_system_sound_without_video_are_placed_together() {
     );
 }
 
-/// Row 185: a recording that asked for system sound but has none on disk says
+/// A recording that asked for system sound but has none on disk says
 /// so in the recovery message; one that did not ask says nothing about it.
 #[tokio::test]
 async fn system_sound_that_could_not_be_recovered_is_named() {

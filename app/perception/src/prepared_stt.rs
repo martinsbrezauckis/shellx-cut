@@ -1,6 +1,6 @@
 //! Product-owned structural admission for the prepared Parakeet STT groups.
 //!
-//! Runner pins the runtime inventory. This module deliberately does not hash or
+//! The context pins the runtime inventory. This module deliberately does not hash or
 //! load a model: it answers whether the selected group has the exact declared
 //! local shape needed before Cut starts Python. The Python sidecar re-hashes the
 //! selected bytes immediately before giving that directory to onnx-asr.

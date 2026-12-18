@@ -17,6 +17,7 @@ import {
   type CaptureRecoveryInventory,
 } from '../src/panels/Environment/captureRecoveryModel'
 import { purgeReconciliation } from '../src/panels/Environment/cacheLifecyclePresentation'
+import { recordCardLabel } from '../src/panels/Record/recordingUiModel'
 
 function page(overrides: Partial<ProjectHealthResult> = {}): ProjectHealthResult {
   return {
@@ -571,11 +572,10 @@ assert.ok(surface.includes('setToolchainScanFailed(true)'), 'a failed system Doc
 
 const recordSurface = readFileSync(new URL('../src/panels/Record/index.tsx', import.meta.url), 'utf8')
 const readinessSurface = readFileSync(new URL('../src/panels/Record/RecordingReadinessSummary.tsx', import.meta.url), 'utf8')
-const recordUiModel = readFileSync(new URL('../src/panels/Record/recordingUiModel.ts', import.meta.url), 'utf8')
-assert.ok(recordSurface.includes('RecordingReadinessSummary') && readinessSurface.includes('recordCardLabel(card.name)') && recordUiModel.includes("system_audio: 'System audio'"), 'Record gives the passive system-audio card a human label through its compact shared readiness summary')
+assert.ok(recordSurface.includes('RecordingReadinessSummary') && readinessSurface.includes('recordCardLabel(card.name)'), 'Record uses shared card labels in its compact readiness summary')
+assert.equal(recordCardLabel('system_audio'), 'Computer sound', 'the passive audio card matches the Record toggle')
 
-// Opening Health & Recovery only shows readiness: it must use the status read
-// (no capture, no system prompt) and offer the full check as its own button.
+// Opening reads status without prompting. Only the button requests a full capture check.
 assert.ok(surface.includes("callVerb('screen_record.doctor', { mode: 'status' })"), 'opening the health page uses the non-capturing status read')
 assert.equal(surface.split("callVerb('screen_record.doctor'").length - 1, 1, 'the page itself makes only the status read')
 assert.equal(surface.split("call('screen_record.doctor', { mode: 'check' })").length - 1, 1, 'the explicit check is one request, made by readCaptureCheck')

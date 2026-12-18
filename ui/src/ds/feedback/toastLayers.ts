@@ -1,6 +1,6 @@
 // Which toasts are drawn under an open dialog and which over it.
 //
-// The rule (release 0.6.200, round 2: two persistent export errors hid the right side of the "Make a copy" dialog):
+// Keep persistent errors from covering a newly opened dialog.
 //   - a modal dialog and its scrim are above the notices that were already on screen when it opened; those stay readable
 //     again as soon as the dialog closes;
 //   - a notice raised while the dialog is open (the result of the dialog's own action) stays above it, where it can be read.

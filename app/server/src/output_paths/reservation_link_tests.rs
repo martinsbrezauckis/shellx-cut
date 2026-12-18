@@ -95,13 +95,13 @@ fn windows_junction_in_the_output_folder_chain_is_refused() {
     std::fs::create_dir_all(&project).unwrap();
     let outside = root.path().join("outside-folder");
     std::fs::create_dir(&outside).unwrap();
-    let status = std::process::Command::new("cmd")
+    let output = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(project.join(".scratch"))
         .arg(&outside)
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success(), "mklink /J failed: {status}");
+    assert!(output.status.success(), "mklink /J failed: {output:?}");
 
     let admitted = ensure_plain_project_relative_dir(&project, Path::new(".scratch/judge"));
 
@@ -120,12 +120,15 @@ fn windows_compressed_reservation_lease_is_an_ordinary_file() {
     let project = project_with_exports(root.path());
     let lease = project.join("exports/.render.mp4.shellx-cut-reservation.lock");
     std::fs::write(&lease, "lease ".repeat(8192)).unwrap();
-    let status = std::process::Command::new("compact.exe")
+    let output = std::process::Command::new("compact.exe")
         .args(["/C", "/EXE:XPRESS4K"])
         .arg(&lease)
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success(), "compact.exe /EXE failed: {status}");
+    assert!(
+        output.status.success(),
+        "compact.exe /EXE failed: {output:?}"
+    );
 
     let reserved = fence_output_path(
         &project,

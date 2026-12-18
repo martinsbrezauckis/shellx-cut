@@ -79,6 +79,7 @@ async fn a_removed_tool_fails_the_proxy_job_and_refreshes_setup() {
         dir,
         "video".into(),
         Some(1000),
+        None,
     );
     let record = tokio::time::timeout(REFRESH_WAIT, async {
         loop {
@@ -102,9 +103,15 @@ async fn a_removed_tool_fails_the_proxy_job_and_refreshes_setup() {
     assert!(!proxies.join("a1.mp4").exists());
     tokio::time::timeout(REFRESH_WAIT, async {
         loop {
-            if let crate::events::Event::DoctorUpdated { report } = events.recv().await.unwrap() {
-                assert!(!report.essential_ok);
-                break;
+            match events.recv().await.unwrap() {
+                crate::events::Event::JobProgress { message, .. } => {
+                    assert_ne!(message.as_deref(), Some("editing proxy ready"));
+                }
+                crate::events::Event::DoctorUpdated { report } => {
+                    assert!(!report.essential_ok);
+                    break;
+                }
+                _ => {}
             }
         }
     })

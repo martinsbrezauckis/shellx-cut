@@ -15,9 +15,11 @@ re-imported asset.
 **Fix:**
 1. Find the op that created the offending boundary: `project.ops` → match the
    effect range to the evidence timestamp.
-2. Undo it: `edit.restore{op_id}` if it is the latest timeline op (restore is
-   tip-only because it recomputes the pre-target journal prefix); if edits landed after it, `project.revert{to}`
-   the nearest checkpoint before it and re-apply the keepers.
+2. Undo the latest timeline op with `edit.restore{op_id}`. For an older op,
+   use `edit.restore{op_id, mode:"rebase"}` to keep independent later edits.
+   If a `guardrail` blocks the restore, stop and review the reported dependencies.
+   Use `project.revert{to}` only when you intend to roll back the entire timeline
+   to an earlier checkpoint.
 3. Recut through the transcript layer: `transcript.cut_words` with the
    `word_range` covering your intent — it pads to word edges by construction.
 4. If the boundary must stay a raw `edit.*` (e.g. a music-track split), move it
@@ -30,9 +32,16 @@ transcript may be stale for this asset (re-run `media.transcribe`, then report).
 
 **Evidence:** measured integrated LUFS, true peak dBTP, the target profile.
 **Fix (loudness):**
-1. `needed_db = target − measured` → `edit.gain{track, db}` on the speech
-   track(s), rationale with the math.
-2. Re-render, re-check — the receipt is the truth, not the arithmetic.
+1. Read the speech track's `gain_db` from `project.state{}`. Estimate the new
+   setting with `new_db = gain_db + (target_lufs − measured_lufs)`.
+2. Set the absolute gain with `edit.gain` on one unlocked audio track at a time.
+   For −18.7 LUFS measured, −14 LUFS target and −3 dB current gain, add
+   4.7 dB and send `edit.gain{track:"a1t", db:1.7}` for track `a1t`.
+   Record the math in `rationale`. The mixer fader spans −60 to +12 dB.
+   The verb does not clamp values to that range.
+3. Run `render.final` again and check both LUFS and true peak in the new
+   `verify.checks` receipt. Other tracks can change how the mix responds.
+
 **Fix (true peak):** gain DOWN until TP ≤ ceiling; the ceiling always wins over
 the loudness target.
 **Escalate if:** meeting TP leaves you >2 dB under loudness target. This needs
@@ -67,8 +76,12 @@ padding); a corrupt source region (probe vs perception disagree).
 1. `render.frame` at the flagged timestamps — SEE the problem.
 2. Gap → close it: `edit.move` the downstream clip up, or
    `edit.ripple_delete{range_ms}` over the hole.
-3. Out-of-bounds trim → `edit.trim` back inside `src_in_ms/src_out_ms` limits
-   from `media.probe`.
+3. For a suspect trim, find the clip's `asset` ID in `project.state{}` and
+   call `inspect.media{asset_ids:[id]}` with that ID. Check the matching
+   asset's `available` and `duration_ms`. If the source is unavailable or
+   its duration is unknown, stop and report it. Otherwise correct an
+   out-of-bounds range with `edit.trim{clip, src_in_ms, src_out_ms}` so
+   `0 ≤ src_in_ms < src_out_ms ≤ duration_ms`.
 4. Suspected source corruption → escalate with the frame captures; editing
    can't fix a broken source.
 

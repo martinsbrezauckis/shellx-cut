@@ -1,4 +1,4 @@
-// The pure conditions of the Transcript panel's greying and empty places (WP20).
+// The pure conditions of the Transcript panel's greying and empty places.
 // Every function answers only what is DEFINITELY true: an unknown fact (the
 // captions check has not answered, the speech check is still running) never
 // greys a control; the action then refuses with its own reason (P6 of the
@@ -34,11 +34,6 @@ export function transcriptPlace(input: {
   // The captions and job states keep their one definition (lib/noTranscript).
   const empty = transcriptEmptyState({ captionsReady: input.captionsReady, transcribingNow: input.transcribingNow })
   return empty === 'empty' ? 'no-words' : empty
-}
-
-/** Tools menu: one condition blocks every item while a pass or a speech action runs. */
-export function toolsGroupConditions(busy: boolean): GreyConditions {
-  return { 'operation.running': busy }
 }
 
 /** Transcribe (this clip's file, or the empty state's button). */

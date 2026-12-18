@@ -11,7 +11,7 @@ import type { RecordingSourceKind } from './regionPickerModel'
 import { useControl } from '../../lib/availability'
 import type { GreyConditions } from '../../lib/availability/types'
 import { Button } from '../../ds/controls'
-import { Disclosure } from '../../ds/containers'
+import { Disclosure, MediaPlayer } from '../../ds/containers'
 import { Notice } from '../../ds/feedback'
 
 type RehearsalState =
@@ -204,16 +204,17 @@ export function RecordingRehearsal({
       </Disclosure>
       {state.kind === 'ready' && (
         <div className="rec-rehearsal__playback" data-cut-rec-rehearsal-playback>
-          <MediaVideo
-            data-cut-rec-rehearsal-video
-            src={engineMediaUrl(`${API_BASE}${state.take.playback_url}`)}
-            controls
-            autoPlay
-            playsInline
-            onKeyDownCapture={recordingRehearsalPlaybackKey}
-            onKeyUpCapture={recordingRehearsalPlaybackKey}
-            onError={() => setState({ kind: 'error', detail: 'The practice recording finished, but Cut could not play it. Try a new practice recording.' })}
-          />
+          <MediaPlayer label="Practice recording" failure="This recording could not play. Try a new practice recording.">
+            <MediaVideo
+              data-cut-rec-rehearsal-video
+              src={engineMediaUrl(`${API_BASE}${state.take.playback_url}`)}
+              autoPlay
+              playsInline
+              onKeyDownCapture={recordingRehearsalPlaybackKey}
+              onKeyUpCapture={recordingRehearsalPlaybackKey}
+              onError={() => setState({ kind: 'error', detail: 'The practice recording finished, but Cut could not play it. Try a new practice recording.' })}
+            />
+          </MediaPlayer>
           <Button
             variant="link"
             data-cut-action="record-rehearsal-discard"

@@ -202,7 +202,7 @@ test('macOS ScreenCaptureKit bridge contract accepts a later compatible patch', 
 
 test('checked-in warning policy is exact, owned, and expiry-bound', () => {
   const policies = Object.values(RUST_WARNING_EXCEPTIONS).flat()
-  assert.equal(policies.length, 13)
+  assert.equal(policies.length, 7)
   for (const scopePolicies of Object.values(RUST_WARNING_EXCEPTIONS)) {
     assert.equal(new Set(scopePolicies.map((policy) => (
       `${policy.advisoryId}:${policy.package}@${policy.version}`
@@ -218,16 +218,22 @@ test('checked-in warning policy is exact, owned, and expiry-bound', () => {
   assert.equal(NPM_TOOLING_EXCEPTION, null)
 })
 
-test('harness warning policy holds only desktop entries for the same crate and version', () => {
-  const desktop = new Map(RUST_WARNING_EXCEPTIONS.desktop.map((policy) => [
-    `${policy.advisoryId}:${policy.package}@${policy.version}`,
-    policy,
-  ]))
-  assert.notEqual(RUST_WARNING_EXCEPTIONS.harness.length, 0)
-  for (const policy of RUST_WARNING_EXCEPTIONS.harness) {
-    const match = desktop.get(`${policy.advisoryId}:${policy.package}@${policy.version}`)
-    assert.ok(match, `harness exception without a desktop twin: ${policy.package}@${policy.version}`)
-    assert.deepEqual(policy, match)
+test('desktop and harness reject warnings removed from their locked graphs', () => {
+  assert.deepEqual(RUST_WARNING_EXCEPTIONS.harness, [])
+  for (const scope of ['desktop', 'harness']) {
+    for (const [id, name, version, kind] of [
+      ['RUSTSEC-2024-0370', 'proc-macro-error', '1.0.4', 'unmaintained'],
+      ['RUSTSEC-2024-0429', 'glib', '0.18.5', 'unsound'],
+      ['RUSTSEC-2026-0543', 'chrono', '0.4.45', 'unmaintained'],
+    ]) {
+      const result = evaluateRustAudit({
+        label: scope,
+        stdout: warningReport(id, name, version, kind),
+        exceptions: RUST_WARNING_EXCEPTIONS[scope],
+      })
+      assert.ok(result.failures.includes(`${scope}: unexpected cargo-audit warning ${id}:${name}@${version}`))
+      assert.deepEqual(result.accepted, [])
+    }
   }
 })
 

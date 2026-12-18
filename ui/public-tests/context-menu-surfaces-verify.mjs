@@ -1,7 +1,8 @@
-// Focused real-browser UX-CONTEXT-01 proof. Requires a local cutd + Vite app:
+// Context menu checks in a browser. Requires a local cutd + Vite app:
 // SWEEP_CUTD=http://127.0.0.1:6193 SWEEP_APP=http://127.0.0.1:5193 \
 // CONTEXT_MENU_MUXED_CLIP=/tmp/muxed.mp4 CONTEXT_MENU_PROJECT_ROOT=/repo/.scratch/context \
 // node public-tests/context-menu-surfaces-verify.mjs
+import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -35,10 +36,6 @@ const check = (name, ok, detail = '') => {
   if (ok) pass++
   else fail++
 }
-const menuItems = async (page, menu, selector) => (await page.locator(menu).locator(selector).evaluateAll((nodes) => nodes.map((node) => ({
-  key: node.getAttribute(selector.slice(1, -1)), disabled: node.hasAttribute('disabled'),
-}))))
-
 const created = await verb('project.create', { name: PROJECT_NAME, dir: PROJECT })
 if (!created.ok) throw new Error(`project.create failed: ${created.error?.message ?? 'unknown'}`)
 const opened = await verb('project.open', { path: PROJECT })
@@ -104,6 +101,7 @@ await page.locator('[data-cut-mode="edit"]').first().waitFor({ state: 'visible',
 await page.waitForTimeout(1000)
 
 async function openRightClick(target, menu) {
+  const page = target.page()
   await page.keyboard.press('Escape').catch(() => {})
   // A trim affordance intentionally overlaps a few edge pixels of a gap. Force
   // sends the real pointer event at the target coordinate, exercising the
@@ -139,7 +137,7 @@ async function openRightClick(target, menu) {
   await page.locator('[data-cut-preview-menu-button]').click()
   const preview = page.locator('[data-cut-preview-menu]').first()
   await preview.waitFor({ state: 'visible', timeout: 2500 })
-  const items = await preview.locator('[data-cut-preview-ctx]').evaluateAll((nodes) => nodes.map((node) => ({ key: node.getAttribute('data-cut-preview-ctx'), disabled: node.hasAttribute('disabled') })))
+  const items = await preview.locator('[data-cut-preview-ctx]').evaluateAll((nodes) => nodes.map((node) => ({ key: node.getAttribute('data-cut-preview-ctx'), disabled: node.matches(':disabled, [aria-disabled=true]') })))
   check('Preview menu exposes exact-base source and marker routes', items.some((item) => item.key === 'preview-open-source' && !item.disabled) && items.some((item) => item.key === 'preview-add-marker' && !item.disabled))
   await preview.locator('[data-cut-preview-ctx="preview-open-source"]').click()
   const source = page.locator(`[data-cut-source-monitor="${assetId}"]`)
@@ -163,29 +161,101 @@ async function openRightClick(target, menu) {
   check('Assets menu dismisses with Escape', await page.locator('[data-cut-asset-menu]').count() === 0)
 }
 
-// Clip-context source reveal owns the same stable action IDs as Source Monitor,
-// but must prove its own exact right-click instance. Browser mode never invokes
-// native shell: it gives an assertive refusal. The Project route then leaves the
-// menu and visibly selects the exact registered asset in the existing tray.
+// The Source fly-out lives in a separate layer. Resolve it through the
+// clicked clip's trigger so another open menu cannot supply an action.
+async function openSourceMenu(clip, menuSelector = '[data-cut-clip-menu]') {
+  const menu = await openRightClick(clip, menuSelector)
+  return sourceSubmenu(menu)
+}
+
+async function sourceSubmenu(menu) {
+  const trigger = menu.locator('[data-cut-ctx="source"]')
+  await trigger.press('ArrowRight')
+  const id = await trigger.getAttribute('aria-controls')
+  if (!id) throw new Error('Missing Source submenu')
+  const source = menu.page().locator(`[role="menu"][id="${id}"]`)
+  await source.waitFor({ state: 'visible', timeout: 2500 })
+  return source
+}
+
+const revealFileSelector = '[data-cut-action="reveal-source-file"]'
+// Simulate only the shell boundary in a separate browser context. No file
+// manager is launched. The application must send the registered id alone.
 {
-  const clip = page.locator(`[data-cut-clip="${videoClip.id}"]`).first()
-  let menu = await openRightClick(clip, '[data-cut-clip-menu]')
-  const revealFile = menu.locator('[data-cut-action="reveal-source-file"]')
+  const desktop = await browser.newPage({ viewport: { width: 1600, height: 1000 } })
+  await desktop.addInitScript(() => {
+    window.reveals = []
+    window.__TAURI__ = {
+      event: { listen: async () => () => {} },
+      core: { invoke: async (command, args) => {
+        if (command === 'reveal_registered_source') {
+          window.reveals.push(args)
+          return { status: 'launch_requested', message: 'Reveal requested' }
+        }
+        return null
+      } },
+    }
+  })
+  await desktop.goto(APP, { waitUntil: 'domcontentloaded' })
+  await verb('project.open', { path: PROJECT })
+  await desktop.reload({ waitUntil: 'domcontentloaded' })
+  const clip = desktop.locator(`[data-cut-clip="${videoClip.id}"]`).first()
+  const reveal = async () => (await openSourceMenu(clip)).locator(revealFileSelector)
+  const online = await reveal()
   check('Clip context exposes enabled registered Source file reveal',
-    await revealFile.count() === 1 && !(await revealFile.isDisabled()))
-  await revealFile.focus()
-  await page.keyboard.press('Enter')
-  const refusal = page.locator('[data-cut-user-action-feedback]').first()
+    await online.count() === 1 && await online.isEnabled())
+  await online.press('Enter')
+  const calls = await desktop.evaluate(() => window.reveals)
+  assert.deepEqual(calls, [{ assetId }], 'Desktop bridge receives the exact asset id alone')
+
+  // The bridge can disappear after opening a menu. Activate its existing
+  // command to verify the browser fallback without a second native request.
+  const lost = await reveal()
+  await desktop.evaluate(() => {
+    document.addEventListener('keydown', () => { delete window.__TAURI__ }, { capture: true, once: true })
+  })
+  await lost.press('Enter')
+  const message = 'Open the desktop app to reveal the registered source file'
+  const refusal = desktop.locator('[data-cut-user-action-feedback]').filter({ hasText: message })
   await refusal.waitFor({ state: 'visible', timeout: 2500 })
   const refusalMessage = await refusal.locator('[data-cut-user-action-feedback-message]').textContent()
+  // An alert implicitly has assertive live priority.
   check('Clip context browser Source file reveal refuses without native invoke',
-    refusalMessage?.includes('Open the desktop app to reveal the registered source file')
+    refusalMessage?.includes(message)
       && await refusal.getAttribute('role') === 'alert'
-      && await refusal.getAttribute('aria-live') === 'assertive',
+      && [null, 'assertive'].includes(await refusal.getAttribute('aria-live'))
+      && await desktop.evaluate(() => window.reveals.length === 1),
     refusalMessage || 'missing alert')
   await refusal.locator('[data-cut-user-action-dismiss]').click()
 
-  menu = await openRightClick(clip, '[data-cut-clip-menu]')
+  // Simulate a missing file in the health report without moving a user's file.
+  await desktop.route('**/api/verb/media.check', async (route) => {
+    const response = await route.fetch()
+    const json = await response.json()
+    for (const row of json.result.assets) {
+      if (row.asset === assetId) Object.assign(row, { exists: false, readable: false })
+    }
+    await route.fulfill({ response, json })
+  })
+  await desktop.reload({ waitUntil: 'domcontentloaded' })
+  await clip.locator('[data-cut-timeline-offline]').waitFor({ state: 'visible', timeout: 5000 })
+  // The missing-source badge covers the clip's center. Use the clip's keyboard menu.
+  await clip.press('Shift+F10')
+  const offline = (await sourceSubmenu(desktop.locator('[data-cut-clip-menu]'))).locator(revealFileSelector)
+  await offline.press('Enter')
+  assert.ok(await offline.isDisabled(), 'Offline registered source blocks desktop reveal')
+  assert.equal(await offline.getAttribute('data-cut-availability-rule'), 'source.offline')
+  assert.ok((await offline.innerText()).includes('Relink this source first.'))
+  assert.deepEqual(await desktop.evaluate(() => window.reveals), [])
+  await desktop.close()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.locator('[data-cut-mode="edit"]').first().waitFor({ state: 'visible', timeout: 15_000 })
+}
+
+{
+  const clip = page.locator(`[data-cut-clip="${videoClip.id}"]`).first()
+  const menu = await openSourceMenu(clip)
+  assert.equal(await page.locator(revealFileSelector).count(), 0, 'Browser hides native Source file reveal')
   const revealProject = menu.locator('[data-cut-action="reveal-source-project"]')
   check('Clip context exposes enabled exact Project reveal',
     await revealProject.count() === 1 && !(await revealProject.isDisabled()))
@@ -200,11 +270,11 @@ async function openRightClick(target, menu) {
 // first prove the reversed first-frame boundary, then open Source Monitor at
 // source time and use the exact per-asset Sequence Index to switch and seek the
 // primary sequence's selected occurrence after an upstream crossfade.
-await verifyReverseMatchFrameAtStart({ page, verb, state, check, openRightClick, videoClip, assetId })
+await verifyReverseMatchFrameAtStart({ page, verb, state, check, openRightClick: openSourceMenu, videoClip, assetId })
 
 {
   const clip = page.locator(`[data-cut-clip="${videoClip.id}"]`).first()
-  const menu = await openRightClick(clip, '[data-cut-clip-menu]')
+  const menu = await openSourceMenu(clip)
   const matchFrame = menu.locator('[data-cut-action="match-frame"]')
   check('Footage clip exposes exact Match Frame', await matchFrame.count() === 1 && !(await matchFrame.isDisabled()))
   await matchFrame.focus()
@@ -230,7 +300,7 @@ await verifyReverseMatchFrameAtStart({ page, verb, state, check, openRightClick,
     await route.continue()
   })
   await usesButton.click()
-  await source.locator('[data-cut-source-note]').filter({ hasText: 'Server unreachable' }).waitFor({ state: 'visible', timeout: 2500 })
+  await source.locator('[data-cut-source-note]').filter({ hasText: 'Cut could not be reached. Try again.' }).waitFor({ state: 'visible', timeout: 2500 })
   check('All uses transport rejection clears loading and exposes recovery',
     rejectedIndexRequest && !(await usesButton.isDisabled()) && (await usesButton.textContent()) === 'Hide uses',
     `disabled=${await usesButton.isDisabled()} label=${await usesButton.textContent()}`)
@@ -283,8 +353,8 @@ await verifyReverseMatchFrameAtStart({ page, verb, state, check, openRightClick,
 
 // A track header has no clip identity. At the primary sequence's real
 // crossfade overlap, it must not quietly take whichever laid clip happens to
-// be enumerated first; the visible disabled action tells the editor how to
-// disambiguate. Clip-target Match Frame above remains the exact route.
+// be enumerated first. Check the actual overlap and the shared reason for an
+// unavailable frame. Clip-target Match Frame above remains the exact route.
 {
   const header = page.locator(`[data-cut-track-header="${xfadeOccurrence.trackId}"]`).first()
   await header.focus()
@@ -292,11 +362,15 @@ await verifyReverseMatchFrameAtStart({ page, verb, state, check, openRightClick,
   const menu = page.locator('[data-cut-track-menu]')
   await menu.waitFor({ state: 'visible', timeout: 2500 })
   const matchFrame = menu.locator('[data-cut-action="match-frame-track"]')
-  const reason = await matchFrame.getAttribute('aria-description')
+  const overlap = page.locator(`[data-cut-track="${xfadeOccurrence.trackId}"] [data-cut-xfade="${xfadeOccurrence.clipId}"]`)
+  const reason = await matchFrame.evaluate((el) => document.getElementById(el.getAttribute('aria-describedby'))?.textContent)
+  await matchFrame.press('Enter')
   check('Track Match Frame refuses an ambiguous crossfade',
-    await matchFrame.count() === 1
-      && await matchFrame.isDisabled()
-      && reason === 'More than one video clip covers this playhead; select one clip to match its exact frame'
+    await overlap.getAttribute('data-cut-xfade-ms') === String(xfadeMs)
+      && xfadeOccurrence.atMs < splitAtMs
+      && await matchFrame.count() === 1 && await matchFrame.isDisabled()
+      && await matchFrame.getAttribute('data-cut-availability-rule') === 'timeline.match-none'
+      && reason === 'Match Frame has no source frame here.'
       && await page.locator('[data-cut-source-monitor]').count() === 0,
     `disabled=${await matchFrame.isDisabled()}; reason=${reason || 'missing'}`)
   await page.keyboard.press('Escape')
@@ -306,7 +380,7 @@ const resetAfterCrossfade = await verb('ui.playhead', { at_ms: 0 })
 if (!resetAfterCrossfade.ok) throw new Error(`could not reset playhead after crossfade ambiguity proof: ${resetAfterCrossfade.error?.message ?? 'unknown'}`)
 
 // Recent Projects operates on the exact card; current-project reopen/delete
-// are visible but disabled with explanatory titles rather than retargeted.
+// are refused. Close replaces Reopen, while Delete explains the restriction.
 {
   await openStripTab(page, '[data-cut-left-tab="projects"]')
   const card = page.locator(`[data-cut-project-card]`).filter({ hasText: project.name }).first()
@@ -314,7 +388,10 @@ if (!resetAfterCrossfade.ok) throw new Error(`could not reset playhead after cro
   const menu = await openRightClick(card, '[data-cut-project-menu]')
   const reopen = menu.locator('[data-cut-project-ctx="project-reopen"]')
   const remove = menu.locator('[data-cut-project-ctx="project-delete"]')
-  check('Projects current card refuses reopen/delete', await reopen.isDisabled() && await remove.isDisabled())
+  const close = menu.locator('[data-cut-project-ctx="project-close"]')
+  check('Projects current card refuses reopen/delete', await reopen.count() === 0 && await close.isEnabled()
+    && await remove.isDisabled() && await remove.getAttribute('data-cut-availability-rule') === 'library.projects-delete-open')
+  await page.keyboard.press('Escape')
 }
 
 // Native custom speed carries the engine window directly. Valid boundaries and
@@ -322,7 +399,7 @@ if (!resetAfterCrossfade.ok) throw new Error(`could not reset playhead after cro
 {
   const clip = page.locator(`[data-cut-clip="${videoClip.id}"]`).first()
   const menu = await openRightClick(clip, '[data-cut-clip-menu]')
-  await menu.locator('[data-cut-ctx="speed-time"]').click()
+  await menu.locator('[data-cut-ctx="speed-time"]').press('ArrowRight')
   const input = page.locator('[data-cut-custom-speed-input]')
   const apply = page.locator('[data-cut-ctx="speed-custom"]')
   for (const value of ['0.25', '4', '0.251']) {
@@ -399,14 +476,16 @@ await page.reload({ waitUntil: 'domcontentloaded' })
 await page.locator('[data-cut-mode="edit"]').first().waitFor({ state: 'visible', timeout: 15_000 })
 await page.waitForTimeout(650)
 {
-  const lockedClip = page.locator(`[data-cut-track="${videoTrack.id}"][data-cut-track-locked="true"] [data-cut-clip]`).first()
+  // Use the last real media clip, clear of the short lift and its trim handles.
+  const lockedClip = page.locator(`[data-cut-track="${videoTrack.id}"][data-cut-track-locked="true"] [data-cut-clip]`).last()
   const menu = await openRightClick(lockedClip, '[data-cut-locked-track-menu]')
   const actions = await menu.locator('[data-cut-track-ctx]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-cut-track-ctx')))
   check('Locked track keeps read-only Match Frame but blocks edit mutations',
-    actions.every((action) => ['match-frame', 'inspect', 'lock'].includes(action)) && actions.includes('match-frame'),
+    actions.every((action) => ['match-frame', 'inspect', 'lock'].includes(action)) && actions.includes('match-frame')
+      && actions.includes('inspect') && actions.includes('lock'),
     actions.join(','))
   await menu.locator('[data-cut-track-ctx="lock"]').click()
-  await page.waitForTimeout(350)
+  await page.locator(`[data-cut-track="${videoTrack.id}"][data-cut-track-locked="false"]`).waitFor({ state: 'visible', timeout: 5000 })
   project = await state()
   check('Locked menu unlock dispatches to the exact locked track', project.tracks.find((track) => track.id === videoTrack.id)?.locked !== true)
 }

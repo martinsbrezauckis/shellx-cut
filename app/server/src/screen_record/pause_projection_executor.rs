@@ -1,7 +1,7 @@
 //! Private, restart-safe publication of a completed pause-session projection.
 //!
-//! This executor deliberately has no server or worker caller. A future native
-//! owner supplies the source stager only after it has sealed every selected run.
+//! Native capture supplies sealed runs and a frame-grid stager. Both fresh
+//! output and a completed retry must match the journal's exact output grid.
 
 mod artifacts;
 mod audio;
@@ -15,84 +15,15 @@ use record_recovery::{
     CaptureRoot, PrivateStaging, RecordingSessionJournal, RecordingSessionJournalFile,
 };
 
-use super::pause_projection::{plan_legacy_root_projection, SealedLegacyProjectionRun};
+use super::pause_projection::SealedLegacyProjectionRun;
 use super::pause_projection_frame_grid::plan_frame_grid_legacy_root_projection;
 use audio::PreparedPauseProjectionAudio;
-// This is the private integration seam for the eventual native owner. The
-// current server has no caller, so the re-exports intentionally remain unused.
-#[allow(unused_imports)]
-pub(crate) use stager::{
-    FfmpegFrameGridPauseProjectionSourceStager, FrameGridPauseProjectionSourceStager,
-};
-#[allow(unused_imports)]
-pub(crate) use types::{
-    FfmpegPauseProjectionArtifactVerifier, PauseProjectionArtifactVerifier,
-    PauseProjectionExecution, PauseProjectionResult, PauseProjectionSourceStager,
-    ProjectionMediaFacts, StagedPauseProjectionSource, VerifiedPauseProjectionSource,
-};
-
-pub(crate) fn execute_pause_projection<V, S>(
-    root: &CaptureRoot,
-    capture_id: &str,
-    journal: &RecordingSessionJournal,
-    event_runs: &[SealedLegacyProjectionRun],
-    verifier: &V,
-    stager: &mut S,
-) -> Result<PauseProjectionResult, CutError>
-where
-    V: PauseProjectionArtifactVerifier,
-    S: PauseProjectionSourceStager,
-{
-    let durable = RecordingSessionJournalFile::replay(root, capture_id).map_err(journal_error)?;
-    if durable != *journal {
-        return Err(invalid(
-            "the supplied session journal differs from durable replay evidence",
-        ));
-    }
-    let input_pins =
-        super::windows_pause_input_sidecar::verify_pinned_inputs(root, capture_id, journal)
-            .map_err(invalid)?;
-    let plan = plan_legacy_root_projection(journal, event_runs)?;
-    let paths = output::OutputPaths::new(root, capture_id)?;
-    let audio =
-        PreparedPauseProjectionAudio::prepare(paths.capture_dir(), root, capture_id, journal)?;
-    let existing_media = verified_existing_source(&paths, verifier);
-    let completed_payloads = output::ProjectionPayloads::from_plan(&plan, &audio, existing_media)?;
-    let sources =
-        artifacts::verify_sources(paths.capture_dir(), journal, plan.source_stitch(), verifier)?;
-    if let Some(result) = output::completed(
-        &paths,
-        journal,
-        &completed_payloads,
-        plan.source_stitch().duration_ms,
-        &input_pins,
-        audio.contract(),
-    )? {
-        audio.verify_published(paths.capture_dir())?;
-        return Ok(result);
-    }
-    let staging = PrivateStaging::create(paths.capture_dir(), "pause-projection", "source.mp4")
-        .map_err(|error| invalid(format!("reserve private pause projection stage: {error}")))?;
-    let staged = stager.stage(&sources, plan.source_stitch(), staging.path())?;
-    let staged_media = verifier.verify(staging.path())?;
-    artifacts::validate_staged_source(
-        staging.path(),
-        staged,
-        staged_media,
-        plan.source_stitch().duration_ms,
-    )?;
-    let payloads = output::ProjectionPayloads::from_plan(&plan, &audio, Some(staged_media))?;
-    audio.publish(paths.capture_dir())?;
-    output::publish(
-        &paths,
-        journal,
-        &payloads,
-        staging.path(),
-        plan.source_stitch().duration_ms,
-        &input_pins,
-        audio.contract(),
-    )
-}
+#[cfg(any(all(test, windows), target_os = "macos"))]
+pub(crate) use stager::FfmpegFrameGridPauseProjectionSourceStager;
+use stager::FrameGridPauseProjectionSourceStager;
+#[cfg(any(all(test, windows), target_os = "macos"))]
+pub(crate) use types::FfmpegPauseProjectionArtifactVerifier;
+use types::{PauseProjectionArtifactVerifier, PauseProjectionResult};
 
 pub(crate) fn verify_completed_audio_projection(
     root: &CaptureRoot,
@@ -105,11 +36,8 @@ pub(crate) fn verify_completed_audio_projection(
     output::verify_completed_audio(&paths, audio.contract())
 }
 
-/// Execute the strictly qualified private source path for a completed pause
-/// session. Unlike the compatibility executor above, this path requires a
-/// frame-grid plan and proves the staged output's exact rate/frame count before
-/// no-replace publication. It remains deliberately unwired to a public verb or
-/// native capture lifecycle.
+/// Verify the staged source's exact frame rate and frame count before
+/// publishing the compact video, events, project and completion receipt.
 pub(crate) fn execute_frame_grid_pause_projection<V, S>(
     root: &CaptureRoot,
     capture_id: &str,
@@ -222,6 +150,3 @@ fn invalid(_detail: impl Into<String>) -> CutError {
 #[cfg(test)]
 #[path = "pause_projection_executor_exact_tests.rs"]
 mod exact_tests;
-#[cfg(test)]
-#[path = "pause_projection_executor_tests.rs"]
-mod tests;

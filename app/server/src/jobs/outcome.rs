@@ -138,6 +138,22 @@ impl JobManager {
     /// interruptions use their dedicated lifecycle methods instead. Motion can
     /// report a caller cancellation from inside a worker, so preserve that too.
     pub fn fail(&self, job_id: &str, error: CutError) {
+        self.fail_inner(job_id, error, None);
+    }
+
+    /// Preserve accounting or explicitly contracted recovery details when a
+    /// true failure happens after a worker has made a known change. The
+    /// terminal state stays Failed; this is not a successful completion.
+    pub(crate) fn fail_with_result(
+        &self,
+        job_id: &str,
+        error: CutError,
+        result: serde_json::Value,
+    ) {
+        self.fail_inner(job_id, error, Some(result));
+    }
+
+    fn fail_inner(&self, job_id: &str, error: CutError, result: Option<serde_json::Value>) {
         let error = crate::requirements::complete(error);
         if let Some(doctor) = &self.doctor {
             doctor.invalidate_on_missing(&error);
@@ -160,36 +176,12 @@ impl JobManager {
             ),
             _ => (JobOutcome::Failed, JobOutcomeReason::TrueFailure, "failed"),
         };
-        self.terminate(job_id, outcome, reason, error, message);
-    }
-
-    /// Preserve accounting or explicitly contracted recovery details when a
-    /// true failure happens after a worker has made a known change. The
-    /// terminal state stays Failed; this is not a successful completion.
-    pub(crate) fn fail_with_result(
-        &self,
-        job_id: &str,
-        error: CutError,
-        result: serde_json::Value,
-    ) {
-        let error = crate::requirements::complete(error);
-        if let Some(doctor) = &self.doctor {
-            doctor.invalidate_on_missing(&error);
+        match result {
+            Some(result) => {
+                self.terminate_with_result(job_id, outcome, reason, error, message, result)
+            }
+            None => self.terminate(job_id, outcome, reason, error, message),
         }
-        let (outcome, reason, message) = match error.code.as_str() {
-            "job_cancelled" | cut_core::error::codes::RENDER_CANCELLED => (
-                JobOutcome::Cancelled,
-                JobOutcomeReason::UserCancelled,
-                "canceled",
-            ),
-            "job_superseded" => (
-                JobOutcome::Superseded,
-                JobOutcomeReason::Superseded,
-                "superseded",
-            ),
-            _ => (JobOutcome::Failed, JobOutcomeReason::TrueFailure, "failed"),
-        };
-        self.terminate_with_result(job_id, outcome, reason, error, message, result);
     }
 
     pub(crate) fn cancel_by_user(&self, job_id: &str) {

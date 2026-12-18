@@ -1116,7 +1116,7 @@ pub(crate) async fn recover_handler(
         message.push_str(" Cut estimated when to place the saved system sound.");
     }
     if system_sound_requested(&capture_dir) && media.system.is_none() {
-        // Row 185: say it instead of letting a silent track look complete.
+        // Report missing system sound even when the video was recovered.
         message.push_str(
             " System sound was recorded but could not be recovered: none of it had been saved to disk when the recording was interrupted.",
         );

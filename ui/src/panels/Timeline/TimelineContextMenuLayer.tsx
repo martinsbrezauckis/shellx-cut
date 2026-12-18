@@ -29,7 +29,7 @@ type TimelineMenuActions = Pick<ReturnType<typeof useTimelineClipActions>,
   | 'nestSelection'
   | 'deleteSelection'
 >
-/** The one duplicate route (wp12b's `duplicateClips`, also Ctrl/Cmd+D): duplicates the clips in the order given. */
+/** The one duplicate route (`duplicateClips`, also Ctrl/Cmd+D): duplicates the clips in the order given. */
 type DuplicateRoute = { duplicateClips: (clipIds: string[]) => unknown }
 
 interface TimelineContextMenuLayerProps {

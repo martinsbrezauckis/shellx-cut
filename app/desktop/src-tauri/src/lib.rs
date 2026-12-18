@@ -98,6 +98,7 @@ mod engine_port;
 mod engine_stop;
 mod engine_watch;
 mod export_reveal;
+mod graphics_watch;
 #[cfg(target_os = "macos")]
 mod macos_controller_owner;
 #[cfg(target_os = "macos")]
@@ -1043,7 +1044,7 @@ fn spawn_engine_once(
         bridge.apply_to_child(&mut cmd);
     }
 
-    // Hand the engine the resolved tool locations. A Runner-pinned pair uses
+    // Hand the engine the resolved tool locations. A pinned pair uses
     // exact per-executable overrides; otherwise this retains the ordinary
     // bundled/app-data directory hand-off and its established fallback ladder.
     tools.apply_engine_tool_overrides(&mut cmd);
@@ -1501,9 +1502,7 @@ pub fn run() {
     // window itself, or run a minimal window manager; the shell needs no
     // geometry workaround.
     let builder = tauri::Builder::default();
-    // One window per user: a second launch focuses this one and ends
-    // (single_instance.rs). Registered first, so it decides before anything
-    // else starts.
+    // Forward focus and project requests before other plugins start.
     let builder = if single_instance::applies() {
         builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             single_instance::on_second_launch(app, argv, &cwd)
@@ -1741,10 +1740,7 @@ pub fn run() {
                                     );
                                 }
 
-                                // Navigate only after the selected origin has its
-                                // exact capability. Without a UI bundle we stay on
-                                // the fallback page, which reports the API-only
-                                // wired state.
+                                // Authorize the origin first. API-only engines keep the fallback page.
                                 if ui {
                                     if let Some(win) = app.get_webview_window("main") {
                                         let index = resource_dir.join("ui-dist/index.html");
@@ -1756,6 +1752,8 @@ pub fn run() {
                                                     *app.state::<EngineStatus>().0.lock().unwrap() = EngineState::Unwired {
                                                         reason: format!("The editor could not open: {error}. Close this window and open ShellX Cut again."),
                                                     };
+                                                } else {
+                                                    graphics_watch::start(win);
                                                 }
                                             }
                                             Err(reason) => {
@@ -1881,11 +1879,12 @@ pub fn run() {
     let app = builder
         .build(context)
         .expect("error while building shellx-cut desktop shell");
-    app.run(|app_handle, event| {
-        // macOS may close the last window through LaunchServices without
-        // delivering the window-destroyed callback before the process exits.
-        // Reap the exact child at the exit request as well, so a normal Quit
-        // never leaves an owned cutd listener behind on 127.0.0.1:6161.
+    #[cfg(target_os = "macos")]
+    let Some(owner) = single_instance::claim_desktop_home() else {
+        return;
+    };
+    app.run(move |app_handle, event| {
+        // LaunchServices may skip window destruction. Reap our child on Quit.
         if let tauri::RunEvent::ExitRequested { api, .. } = &event {
             if close_guard::on_close_request(app_handle, true) == close_guard::Decision::Hold {
                 api.prevent_exit();
@@ -1898,14 +1897,15 @@ pub fn run() {
             stop_owned_engine(app_handle);
         }
         if matches!(event, tauri::RunEvent::Exit) {
-            // An exit the guard was never asked about (Windows ends the
-            // session; macOS terminates without asking): do not cut a running
-            // recording off. The engine saves it and stops by itself once this
-            // shell is gone.
+            // On an unasked exit the engine must finish saving the recording.
             close_guard::on_unasked_exit(app_handle);
             record_indicator::reset(app_handle);
             record_hotkey::release_runtime(app_handle);
             stop_owned_engine(app_handle);
+            // Release only after shutdown. The updater can start a new copy
+            // via open -n before this process exits.
+            #[cfg(target_os = "macos")]
+            let _ = owner.unlock();
         }
     });
 }
@@ -2103,23 +2103,23 @@ mod tests {
 
     #[test]
     fn engine_log_uses_attempt_home_without_a_default_folder() {
-        let attempt_home = std::env::current_dir().unwrap();
+        let home = engine_log::test_folder("attempt");
         assert_eq!(
-            engine_log::engine_log_path(Some(attempt_home.as_os_str()), None),
-            Some(attempt_home.join("shellx-cut-engine.log"))
+            engine_log::engine_log_path(Some(home.as_os_str()), None),
+            Some(home.join("shellx-cut-engine.log"))
         );
+        let relative = std::ffi::OsStr::new("relative-home");
         assert_eq!(
-            engine_log::engine_log_path(
-                Some(std::ffi::OsStr::new("relative-home")),
-                Some(attempt_home)
-            ),
+            engine_log::engine_log_path(Some(relative), Some(home.clone())),
             None
         );
+        std::fs::remove_dir(home).unwrap();
     }
 
     #[test]
     fn round_two_engine_start_rotates_only_an_oversized_log() {
-        let path = std::env::temp_dir().join(format!("cut-log-cap-{}", std::process::id()));
+        let dir = engine_log::test_folder("cap");
+        let path = dir.join("engine.log");
         let mut file = open_engine_log_for_launch(&path).unwrap();
         writeln!(file, "existing rejection").unwrap();
         drop(file);
@@ -2139,7 +2139,7 @@ mod tests {
         drop(file);
         let contents = std::fs::read(&path).unwrap();
         std::fs::remove_file(path.with_extension("log.1")).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(
             contents.len(),
             b"current launch\n".len(),
@@ -2151,8 +2151,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn round_two_engine_log_cap_never_truncates_a_symlink_target() {
-        let dir = std::env::temp_dir().join(format!("cut-log-link-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
+        let dir = engine_log::test_folder("link");
         let target = dir.join("other-file");
         std::fs::File::create(&target)
             .unwrap()
@@ -2173,8 +2172,7 @@ mod tests {
 
     #[test]
     fn missing_system_library_is_named_from_the_engine_log() {
-        let dir = std::env::temp_dir().join(format!("cut-loader-line-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = engine_log::test_folder("loader");
         let log = dir.join("engine.log");
         open_engine_log_for_launch(&log).unwrap().write_all(
             b"noise\n/usr/bin/cutd: error while loading shared libraries: libasound.so.2: cannot open shared object file: No such file or directory\n",

@@ -19,9 +19,12 @@ type Sample = (SendDirectX<IDirect3DSurface>, i64, Option<i64>);
 
 pub(crate) struct WgcVideoEncoder {
     sender: Option<mpsc::SyncSender<Sample>>,
-    worker: Option<JoinHandle<windows::core::Result<()>>>,
-    source: crate::windows_wgc_encoder_setup::SampleSource,
+    worker: Option<close::Worker>,
+    source: Option<crate::windows_wgc_encoder_setup::SampleSource>,
     scheduling_failure: Arc<Mutex<Option<windows::core::Error>>>,
+    stage: Option<record_recovery::SharedPrivateStaging>,
+    #[cfg(test)]
+    reaper_observer: Option<std::sync::mpsc::Sender<close::ReaperOutcome>>,
     clock: crate::windows_wgc_sample_clock::WgcSampleClock,
     timed_origin: Option<(Instant, crate::windows_wgc_clock_origin::QpcCaptureOrigin)>,
     last_accepted: Option<(SendDirectX<IDirect3DSurface>, i64, Instant)>,
@@ -34,7 +37,7 @@ pub(crate) struct WgcVideoEncoder {
     offered_samples: u64,
     #[cfg(test)]
     pub(crate) codec: crate::video_encoder::WriterCodec,
-    /// FX-01: while a Resume is unadmitted the first picture is kept in memory
+    /// While a Resume is unadmitted the first picture is kept in memory
     /// and never offered to the encoder.
     holding: bool,
     held: Option<HeldSample>,
@@ -54,7 +57,7 @@ struct HeldSample {
 impl WgcVideoEncoder {
     #[cfg(test)]
     pub(crate) fn new(width: u32, height: u32, fps: u32, path: &Path) -> Result<Self, Error> {
-        Self::new_with_clock(width, height, fps, path, None)
+        Self::new_with_clock(width, height, fps, path, None, None)
     }
 
     pub(crate) fn new_with_clock(
@@ -67,7 +70,9 @@ impl WgcVideoEncoder {
             crate::windows_wgc_clock_origin::QpcCaptureOrigin,
             i64,
         )>,
+        stage: Option<record_recovery::SharedPrivateStaging>,
     ) -> Result<Self, Error> {
+        let reaper = close::Reaper::start()?;
         if fps == 0 {
             return Err("WGC video frame rate must be positive".into());
         }
@@ -93,16 +98,23 @@ impl WgcVideoEncoder {
         })?;
         // Only now may this source's requests take pictures from the queue.
         sample_source.feed.arm();
-        let worker = std::thread::spawn(move || {
+        crate::admit_windows_screen_capture()?;
+        let worker = std::thread::Builder::new().spawn(move || {
             let result = prepared.TranscodeAsync()?.join();
             drop(transcoder);
             result
-        });
+        })?;
         Ok(Self {
             sender: Some(sender),
-            worker: Some(worker),
-            source: sample_source,
+            worker: Some(close::Worker {
+                handle: worker,
+                reaper,
+            }),
+            source: Some(sample_source),
             scheduling_failure,
+            stage,
+            #[cfg(test)]
+            reaper_observer: None,
             clock: timed_clock.map_or_else(Default::default, |(_, _, boundary)| {
                 crate::windows_wgc_sample_clock::WgcSampleClock::for_continuous_writer(boundary)
             }),
@@ -164,6 +176,12 @@ impl WgcVideoEncoder {
         self.refused = true;
     }
 
+    pub(crate) fn timed_origin(
+        &self,
+    ) -> Option<(Instant, crate::windows_wgc_clock_origin::QpcCaptureOrigin)> {
+        self.timed_origin
+    }
+
     pub(crate) fn set_timed_origin(
         &mut self,
         start: Instant,
@@ -197,7 +215,11 @@ impl WgcVideoEncoder {
         {
             return Err(error.clone().into());
         }
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.handle.is_finished())
+        {
             return Err("WGC video encoder terminated before capture close".into());
         }
         if self.refused {
@@ -280,7 +302,11 @@ impl WgcVideoEncoder {
         {
             return Err(error.clone().into());
         }
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.handle.is_finished())
+        {
             return Err("WGC video encoder terminated before held sample".into());
         }
         crate::windows_wgc_sample_queue::offer(
@@ -300,33 +326,7 @@ impl WgcVideoEncoder {
     }
 
     fn close(&mut self) -> Result<(), Error> {
-        // Closing the channel supplies EOS to every pending sample request.
-        self.sender.take();
-        let result = self
-            .worker
-            .take()
-            .map(|worker| {
-                worker
-                    .join()
-                    .map_err(|_| "WGC transcoder thread panicked")?
-                    .map_err(Error::from)
-            })
-            .transpose()
-            .or_else(|error| {
-                crate::windows_wgc_empty_segment::close_result(self.offered_samples > 0, error)
-            });
-        let retired = self.source.retire();
-        result?;
-        if let Some(error) = self
-            .scheduling_failure
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            return Err(error.into());
-        }
-        retired?;
-        Ok(())
+        close::close_with_deadline(self, close::CLOSE_DEADLINE)
     }
 }
 
@@ -338,8 +338,12 @@ impl Drop for WgcVideoEncoder {
     }
 }
 
+mod close;
 mod fit;
+mod reaper_registry;
 mod sample_source;
+pub(crate) use reaper_registry::is_busy as is_reaper_active;
+pub(crate) use reaper_registry::{reserve_capture_slot, writer_swap_guard, CaptureSlot};
 #[cfg(test)]
 #[path = "windows_wgc_encoder_tests.rs"]
 mod tests;

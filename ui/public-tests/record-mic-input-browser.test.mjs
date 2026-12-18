@@ -8,7 +8,8 @@ import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
 
-async function openFixture(t, readiness) {
+async function openFixture(t, readiness, linuxWebKit = false) {
+  const fixture = linuxWebKit ? 'record-doctor-lifecycle' : 'record-mic-input-browser'
   const cacheDir = mkdtempSync(join(tmpdir(), 'cut-record-mic-'))
   t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
   const server = await createServer({
@@ -16,13 +17,13 @@ async function openFixture(t, readiness) {
     plugins: [react(), { name: 'record-mic-fixture', configureServer(vite) {
       vite.middlewares.use('/__record_mic__', (_request, response) => {
         response.setHeader('content-type', 'text/html')
-        response.end(`<div id="root"></div><script type="module">
+        response.end(`<html class="${linuxWebKit ? 'engine-webkit' : ''}"><div id="root"></div><script type="module">
           import RefreshRuntime from '/@react-refresh'
           RefreshRuntime.injectIntoGlobalHook(window)
           window.$RefreshReg$ = () => {}
           window.$RefreshSig$ = () => type => type
           window.__vite_plugin_react_preamble_installed__ = true
-        </script><script type="module" src="/public-tests/fixtures/record-mic-input-browser.tsx"></script>`)
+        </script><script type="module" src="/public-tests/fixtures/${fixture}.tsx"></script>`)
       })
     } }], server: { host: '127.0.0.1', port: 0 },
   })
@@ -33,6 +34,23 @@ async function openFixture(t, readiness) {
   const page = await browser.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
+  if (linuxWebKit) {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { value: 'Linux x86_64' })
+      window.__deviceListeners = 0
+      const add = navigator.mediaDevices.addEventListener.bind(navigator.mediaDevices)
+      navigator.mediaDevices.addEventListener = (name, ...args) => {
+        if (name === 'devicechange') window.__deviceListeners++
+        return add(name, ...args)
+      }
+      window.__TAURI__ = {
+        core: { invoke: async command => command === 'editor_session' ? null : {} },
+        event: { listen: async () => () => {} },
+      }
+    })
+    await page.route('**/api/verb/**', route =>
+      route.fulfill({ json: { ok: true, result: {} } }))
+  }
   const requests = []
   await page.route('**/api/verb/screen_record.doctor', route => {
     requests.push(route.request().postDataJSON())
@@ -78,5 +96,26 @@ test('Record microphone test that cannot open the device says why', async t => {
   const shown = await page.locator('[data-cut-rec-mic-status]').textContent()
   assert.match(shown, /Stop the other recording/)
   assert.doesNotMatch(shown, /No microphone signal arrived/)
+  assert.deepEqual(errors, [])
+})
+
+test('Linux WebKit Record uses idle status for device changes without starting a browser monitor', async t => {
+  const missing = { reason: 'no_device', message: 'No microphone is connected' }
+  let blocked = missing
+  const { page, errors, requests } = await openFixture(t, request => request.mode === 'microphone'
+    ? { ...base, microphone_blocked: missing }
+    : { ready: true, cards: [], microphone_blocked: blocked }, true)
+  const waitForBlock = reason => page.waitForFunction(value =>
+    document.querySelector('[data-cut-rec-mic-blocked]')?.getAttribute('data-cut-rec-mic-blocked') === value,
+  reason, { timeout: 8000 })
+  await waitForBlock('no_device')
+  assert.equal(await page.evaluate(() => window.__deviceListeners), 0)
+  blocked = null
+  await waitForBlock('none')
+  blocked = missing
+  await waitForBlock('no_device')
+  assert.equal(await page.evaluate(() => window.__deviceListeners), 0)
+  assert.ok(requests.filter(request => request.mode === 'status').length >= 2)
+  assert.deepEqual(requests.filter(request => request.mode !== 'status'), [{ mode: 'microphone' }])
   assert.deepEqual(errors, [])
 })

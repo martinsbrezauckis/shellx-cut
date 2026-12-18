@@ -42,17 +42,24 @@ pub(crate) fn fit(work: Rect, outer: Rect, inner_width: u32, inner_height: u32) 
     if inside || work.width == 0 || work.height == 0 {
         return None;
     }
-    let frame_w = outer.width.saturating_sub(inner_width);
-    let frame_h = outer.height.saturating_sub(inner_height);
+    // During mapping the sizes may describe different frames. Never turn
+    // impossible measurements into a one-pixel window and minimum size.
+    let frame_w = outer.width.checked_sub(inner_width)?;
+    let frame_h = outer.height.checked_sub(inner_height)?;
     let outer_w = outer.width.min(work.width);
     let outer_h = outer.height.min(work.height);
+    let inner_width = outer_w.checked_sub(frame_w)?;
+    let inner_height = outer_h.checked_sub(frame_h)?;
+    if inner_width <= 1 || inner_height <= 1 {
+        return None;
+    }
     let center = |start: i32, span: u32, size: u32| {
         let offset = i64::from(span.saturating_sub(size)) / 2;
         i32::try_from(i64::from(start) + offset).unwrap_or(start)
     };
     Some(Fit {
-        inner_width: outer_w.saturating_sub(frame_w).max(1),
-        inner_height: outer_h.saturating_sub(frame_h).max(1),
+        inner_width,
+        inner_height,
         x: center(work.x, work.width, outer_w),
         y: center(work.y, work.height, outer_h),
     })
@@ -62,6 +69,20 @@ pub(crate) fn fit(work: Rect, outer: Rect, inner_width: u32, inner_height: u32) 
 /// platform that cannot report or move windows (Wayland positions) keeps
 /// what it has.
 pub(crate) fn fit_to_work_area(window: &WebviewWindow) {
+    // Tao 0.37.1 on GTK initializes outer_size from root_origin until
+    // configure-event supplies frame extents. A negative origin can read
+    // back as a huge unsigned size. Let pending GTK events run first, once,
+    // without attaching a handler to subsequent user resizes.
+    #[cfg(target_os = "linux")]
+    {
+        let window = window.clone();
+        gio::glib::idle_add_local_once(move || fit_now(&window));
+    }
+    #[cfg(not(target_os = "linux"))]
+    fit_now(window);
+}
+
+fn fit_now(window: &WebviewWindow) {
     let Ok(Some(monitor)) = window.current_monitor() else {
         return;
     };
@@ -88,13 +109,30 @@ pub(crate) fn fit_to_work_area(window: &WebviewWindow) {
     let Some(target) = fit(work, outer, inner.width, inner.height) else {
         return;
     };
-    // The configured minimum may itself be larger than a small work area.
-    let _ = window.set_min_size(Some(PhysicalSize::new(
-        target.inner_width.min(inner.width),
-        target.inner_height.min(inner.height),
-    )));
+    // Lower the configured minimum only where it would block the fit.
+    // Using the entire fitted size as the minimum prevents manual resizing.
+    if let Some(min) = configured_minimum(window) {
+        if target.inner_width < min.width || target.inner_height < min.height {
+            let _ = window.set_min_size(Some(PhysicalSize::new(
+                target.inner_width.min(min.width),
+                target.inner_height.min(min.height),
+            )));
+        }
+    }
     let _ = window.set_size(PhysicalSize::new(target.inner_width, target.inner_height));
     let _ = window.set_position(PhysicalPosition::new(target.x, target.y));
+}
+
+fn configured_minimum(window: &WebviewWindow) -> Option<PhysicalSize<u32>> {
+    use tauri::Manager;
+    let config = window
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == window.label())?;
+    let min = tauri::LogicalSize::new(config.min_width?, config.min_height?);
+    Some(min.to_physical(window.scale_factor().ok()?))
 }
 
 #[cfg(test)]
@@ -140,6 +178,30 @@ mod tests {
         assert_eq!(fitted.inner_width, 1200);
         assert_eq!(fitted.inner_height, 1000);
         assert_eq!((fitted.x, fitted.y), (-1920 + 360, 0));
+    }
+
+    #[test]
+    fn pre_configure_origin_cannot_shrink_a_window_to_one_pixel() {
+        let work = rect(0, 0, 1280, 800);
+        // Before GTK's first configure event, a centered oversized window
+        // may report its negative coordinates as unsigned dimensions.
+        let initial = rect(0, 0, (-80i32) as u32, (-50i32) as u32);
+        assert_eq!(fit(work, initial, 1440, 900), None);
+        let configured = rect(-80, -50, 1442, 927);
+        let fitted = fit(work, configured, 1440, 900).unwrap();
+        assert_eq!((fitted.inner_width, fitted.inner_height), (1278, 773));
+    }
+
+    #[test]
+    fn inconsistent_or_placeholder_geometry_never_resizes_the_window() {
+        let work = rect(0, 0, 1280, 800);
+        assert_eq!(fit(work, rect(-80, -50, 0, 0), 1440, 900), None);
+        assert_eq!(fit(work, rect(-80, -50, 1440, 900), 1, 1), None);
+        assert_eq!(fit(work, rect(-80, -50, 1440, 1699), 1440, 900), None);
+        assert_eq!(
+            fit(rect(0, 0, 1, 1), rect(0, 0, 1440, 900), 1440, 900),
+            None
+        );
     }
 
     #[test]

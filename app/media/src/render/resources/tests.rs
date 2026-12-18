@@ -103,6 +103,41 @@ fn waiting_decoders_count_a_part() {
     assert!((1_150..1_200).contains(&est.decode_mb), "{est:?}");
 }
 
+#[test]
+fn parallel_windows_explicit_count_takes_priority_and_only_cores_cap_it() {
+    for governed in [false, true] {
+        let count =
+            |cores| parallel_windows_for(Some(" 12 "), Some("50"), cores, governed, || 0, 512.0);
+        assert_eq!(count(16), 12);
+        assert_eq!(count(4), 4);
+        assert_eq!(count(0), 1);
+    }
+}
+
+#[test]
+fn parallel_windows_ram_percentage_requires_governance_and_stays_bounded() {
+    let count = |explicit, pct, cores, governed, ram_mb: u64, per_window_mb| {
+        parallel_windows_for(
+            explicit,
+            pct,
+            cores,
+            governed,
+            || ram_mb * 1024 * 1024,
+            per_window_mb,
+        )
+    };
+    assert_eq!(count(None, None, 16, true, 8192, 512.0), 1);
+    for pct in ["9", "91", "NaN", "bad"] {
+        assert_eq!(count(None, Some(pct), 16, true, 16384, 512.0), 1);
+    }
+    assert_eq!(count(None, Some("50"), 16, false, 8192, 512.0), 1);
+    assert_eq!(count(None, Some("50"), 16, true, 0, 512.0), 1);
+    assert_eq!(count(Some("0"), Some(" 10 "), 16, true, 16384, 512.0), 3);
+    assert_eq!(count(Some("bad"), Some("90"), 16, true, 8192, 512.0), 8);
+    assert_eq!(count(None, Some("50"), 3, true, 8192, 512.0), 3);
+    assert_eq!(count(None, Some("50"), 16, true, 2048, 100.0), 4);
+}
+
 /// A segmented window's ffmpeg decodes a 4K source with the window's thread
 /// share (36 on the Studio) instead of 16: measured +0.6 to 0.8 GB per window.
 #[test]

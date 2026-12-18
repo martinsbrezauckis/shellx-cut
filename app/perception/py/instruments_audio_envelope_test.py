@@ -1,4 +1,4 @@
-"""Contract tests for the per-frame audio energy envelope used by subject framing.
+"""Contract tests for beat timing and the audio energy envelope used by subject framing.
 
 The envelope must equal the one computed from the whole decoded signal at once
 (the reference below), and it must be computed from a bounded stream so memory does
@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import tracemalloc
 import unittest
+import wave
 from unittest.mock import patch
 
 HAVE_NUMPY = importlib.util.find_spec("numpy") is not None
@@ -58,6 +59,47 @@ def synthetic_pcm(seconds: float) -> bytes:
     t = np.arange(int(seconds * SR)) / SR
     wave = 9000 * np.sin(2 * np.pi * 220 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 0.7 * t))
     return wave.astype("<i2").tobytes()
+
+
+@unittest.skipUnless(HAVE_NUMPY, NUMPY_REASON)
+class BeatTimingTests(unittest.TestCase):
+    def detect(self, samples, rate):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "pulses.wav")
+            with wave.open(path, "wb") as wav:
+                wav.setparams((1, 2, rate, 0, "NONE", ""))
+                wav.writeframes(samples.astype("<i2").tobytes())
+            return instruments._instrument_beats_numpy(path)
+
+    def test_attacks_across_tempos_and_window_positions(self):
+        for rate, first_ms, period_ms, frequency in (
+            (16000, 500, 500, 120),   # 19 beats at 120 BPM
+            (48000, 317, 750, 440),   # 80 BPM
+            (16000, 259, 375, 880),   # 160 BPM
+        ):
+            with self.subTest(rate=rate, period_ms=period_ms):
+                expected = np.arange(first_ms, 9800, period_ms)
+                t = np.arange(rate // 10) / rate
+                pulse = 24000 * np.sin(2 * np.pi * frequency * t) * np.exp(-60 * t)
+                audio = np.zeros(10 * rate)
+                for ms in expected:
+                    start = ms * rate // 1000
+                    audio[start:start + len(t)] += pulse
+                grid = self.detect(audio, rate)
+                np.testing.assert_allclose(grid["beats_ms"], expected, atol=2)
+                self.assertAlmostEqual(grid["bpm"], 60000 / period_ms, delta=0.5)
+
+    def test_flat_audio_has_no_attack_to_time(self):
+        self.assertEqual(self.detect(np.zeros(16000), 16000), {"bpm": 0.0, "beats_ms": []})
+
+    def test_irregular_clicks_over_background_audio(self):
+        rate = 16000
+        expected = [300, 641, 1343, 1840, 2501, 2883]
+        audio = 1000 * np.sin(2 * np.pi * 200 * np.arange(3 * rate) / rate)
+        for ms in expected:
+            audio[ms * rate // 1000] += 24000
+        grid = self.detect(audio, rate)
+        np.testing.assert_allclose(grid["beats_ms"], expected, atol=2)
 
 
 @unittest.skipUnless(HAVE_NUMPY, NUMPY_REASON)

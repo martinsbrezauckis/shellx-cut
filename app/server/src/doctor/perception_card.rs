@@ -27,11 +27,11 @@ pub(crate) fn capability_probe_script(modules: &[&str]) -> String {
 
 pub(crate) fn display_model_name(model: &str) -> &str {
     match model.trim() {
-        "nemo-parakeet-tdt-0.6b-v3" => "Parakeet v3",
-        "nemo-parakeet-tdt-0.6b-v2" => "Parakeet v2",
-        "nemo-canary-1b-v2" | "canary" | "canary-1b-v2" => "Canary-1B-v2 + MMS_FA",
-        "whisperx-large-v3" => "Whisper large-v3",
-        other => other,
+        "nemo-parakeet-tdt-0.6b-v3" => "Fast captions",
+        "nemo-parakeet-tdt-0.6b-v2" => "Fast captions (previous version)",
+        "nemo-canary-1b-v2" | "canary" | "canary-1b-v2" => "Smaller European languages",
+        "whisperx-large-v3" => "Broad language coverage",
+        _ => "Custom model",
     }
 }
 
@@ -124,26 +124,26 @@ fn evaluate_ordinary_readiness(
             let ready = runtime_ready && model_ready;
             let hint = if !runtime_ready {
                 Some(
-                    "Canary-1B-v2 + MMS_FA needs the full captions runtime (PyTorch and \
-                     torchaudio) before it can transcribe. Choose Install captions to set it up."
+                    "Captions for smaller European languages need additional tools \
+                     for word timing. Choose Install captions to set them up."
                         .to_string(),
                 )
             } else if !disk.onnx_ready && !disk.aligner_ready {
                 let size = disk.size_hint.unwrap_or("at least 1.2 GB");
                 Some(format!(
-                    "The speech model and word aligner for Canary-1B-v2 + MMS_FA ({size}) \
+                    "The speech model and word aligner for smaller European languages ({size}) \
                      are still to be downloaded for offline transcription. Choose Download model \
                      to fetch them."
                 ))
             } else if !disk.aligner_ready {
                 let size = disk.size_hint.unwrap_or("about 1.2 GB");
                 Some(format!(
-                    "The word aligner for Canary-1B-v2 + MMS_FA ({size}) is still to be \
+                    "The word aligner for smaller European languages ({size}) is still to be \
                      downloaded for offline transcription. Choose Download model to fetch it."
                 ))
             } else if !disk.onnx_ready {
                 Some(
-                    "The speech model (Canary-1B-v2) is still to be downloaded for offline \
+                    "The speech model for smaller European languages is still to be downloaded for offline \
                      transcription. Choose Download model to fetch it."
                         .to_string(),
                 )

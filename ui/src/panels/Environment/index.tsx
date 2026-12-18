@@ -61,7 +61,7 @@ function SetupPath({ essentialMissing }: { essentialMissing: boolean }) {
         <span className="env-setup-num">3</span>
         <div>
           <strong>Optional agent</strong>
-          <span>Connect Codex, Claude, or Grok when you want Generate or chat workflows.</span>
+          <span>For Chat, sign in to Claude Code, Codex, Grok or Antigravity outside Cut. Generate options vary by provider.</span>
         </div>
       </div>
       <Button
@@ -104,7 +104,7 @@ export function StartWizard({ report, onRefresh, onClose }: CommonProps) {
       footer={(
         <>
           <Button data-cut-wizard-refresh tooltip="Check this machine again" onClick={() => void onRefresh()}>
-            Re-scan
+            Check again
           </Button>
           {/* never blocks the editor: non-essentials are skippable */}
           <Button variant="primary" data-cut-wizard-dismiss onClick={onClose}>
@@ -165,7 +165,7 @@ export function EnvironmentPanel({
 
   return (
     <Drawer
-      size="lg"
+      size="split"
       title="Settings"
       description={settingsCategory(active).description}
       className="env-settings-shell settings-drawer"
@@ -177,7 +177,7 @@ export function EnvironmentPanel({
       onClose={() => onClose()}
       headerActions={(
         <Button data-cut-environment-refresh busy={scanning} tooltip="Check tools and services again" onClick={() => void rescan()}>
-          {scanning ? 'Checking…' : 'Re-scan'}
+          {scanning ? 'Checking…' : active === 'video-performance' ? 'Check again' : 'Re-scan'}
         </Button>
       )}
     >

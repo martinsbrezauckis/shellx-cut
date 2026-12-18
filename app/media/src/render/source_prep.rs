@@ -78,11 +78,12 @@ pub(super) fn clip_source_prep(
     asset: Option<&cut_core::Asset>,
     input: Option<&cut_core::ColorSpace>,
 ) -> String {
-    clip_source_prep_for(asset, input, None, false)
+    clip_source_prep_for(asset, None, input, None, false)
 }
 
 /// Color-mode-aware PREP stage:
-/// - `hdr_target = None`: SDR default (`clip_source_prep`), byte-identical.
+/// - `hdr_target = None`: SDR default. Skip HDR conversion if the selected
+///   proxy has already been tone-mapped to BT.709.
 /// - `hdr_target = Some(target)`: Keep HDR.
 ///   * HDR source with SDR-only grade/effect: tone-map to SDR BT.709 here so its
 ///     grade/effect runs honestly in SDR before `clip_color_chain_for` converts back at 203 nits.
@@ -90,6 +91,7 @@ pub(super) fn clip_source_prep(
 ///   * SDR BT.601 source: normalize to BT.709 here before grade/effects, then `clip_color_chain_for` places in HDR at 203 nits.
 pub(super) fn clip_source_prep_for(
     asset: Option<&cut_core::Asset>,
+    proxy_color: Option<&SourceColor>,
     input: Option<&cut_core::ColorSpace>,
     hdr_target: Option<super::source_color::Hdr>,
     sdr_fallback_needed: bool,
@@ -102,11 +104,14 @@ pub(super) fn clip_source_prep_for(
     };
     match hdr_target {
         None => {
-            if c.hdr.is_some() {
-                hdr_to_sdr_filter(&c)
-            } else {
-                bt601_to_bt709_filter(&c)
+            if c.hdr.is_none() {
+                return bt601_to_bt709_filter(&c);
             }
+            // Keep the original's colour for the later working-space hops.
+            if proxy_color.is_some_and(|p| p.transfer.as_deref() == Some("bt709")) {
+                return String::new();
+            }
+            hdr_to_sdr_filter(&c)
         }
         Some(target) => {
             if c.hdr.is_some() {
@@ -276,6 +281,70 @@ mod tests {
                 g.filter
             );
         }
+    }
+
+    #[test]
+    fn graded_base_and_overlay_do_not_tone_map_an_sdr_proxy_twice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let media = tmp.path().join("clip.mp4");
+        super::super::tests::graph_fixture(&media);
+        let mut p = graded_project(
+            &media,
+            json!({"codec_type": "video",
+                "color_transfer": "arib-std-b67", "color_space": "bt2020nc"}),
+        );
+        let mut overlay = p.track("v1").unwrap().clone();
+        overlay.id = "v2".into();
+        if let cut_core::Clip::Media(clip) = &mut overlay.clips[0] {
+            clip.id = "c2".into();
+        }
+        p.tracks.push(overlay);
+        let edl = cut_core::edl_from_project(&p);
+        let check = |proxy: &str, height, expected_maps| {
+            let mut project = p.clone();
+            project.assets.get_mut("a1").unwrap().proxy = Some(proxy.into());
+            let g = super::super::build_graph(
+                &project,
+                &edl,
+                tmp.path(),
+                true,
+                false,
+                true,
+                super::super::RenderOptions::default(),
+                height,
+            )
+            .unwrap();
+            assert_eq!(g.filter.matches("eq=contrast=").count(), 2, "{}", g.filter);
+            assert_eq!(
+                g.filter.matches("tonemap=hable").count(),
+                expected_maps,
+                "{}",
+                g.filter
+            );
+        };
+        // A proxy made without zscale can still be HDR. Only the measured
+        // BT.709 proxy skips PREP, never an original or missing-proxy fallback.
+        for (name, transfer, maps) in [("sdr.mp4", "bt709", 0), ("hdr.mp4", "arib-std-b67", 2)] {
+            let path = tmp.path().join(name);
+            let made = std::process::Command::new(crate::ffmpeg::ffmpeg_bin())
+                .args(["-v", "error", "-i"])
+                .arg(&media)
+                .args([
+                    "-vf",
+                    &format!("setparams=color_trc={transfer}"),
+                    "-c:v",
+                    "libx264",
+                ])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            let probe = crate::probe::probe(&path).unwrap();
+            assert_eq!(probe.raw["streams"][0]["color_transfer"], transfer);
+            check(name, Some(180), maps);
+        }
+        check("sdr.mp4", None, 2);
+        check("missing.mp4", Some(180), 2);
     }
 
     #[test]

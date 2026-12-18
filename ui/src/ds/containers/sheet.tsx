@@ -9,12 +9,13 @@ import { greyAnswer } from '../../lib/availability/greyRules'
 import type { GreyAnswer } from '../../lib/availability/types'
 import { AvailabilityGroup, useControl } from '../../lib/availability/Greying'
 import { ReasonLine, type SheetFamily } from '../base'
-import { Button, Checkbox, IconButton, Switch } from '../controls'
+import { Badge, Button, Checkbox, IconButton, Switch } from '../controls'
 import { EmptyState, Notice, SkeletonRows } from '../feedback'
 import { Card } from './Card'
 import { DescriptionList, FactList } from './DescriptionList'
 import { Disclosure } from './Disclosure'
 import { List, Row } from './List'
+import { MediaPlayer } from './MediaPlayer'
 import { Pagination } from './Pagination'
 import { Panel } from './Panel'
 import { Divider, Resizer } from './Resizer'
@@ -39,11 +40,13 @@ const scroller: CSSProperties = { width: 'calc(var(--space-7) * 4)', height: 'ca
 const small = (icon: ReactNode, label = 'More') => <IconButton size="xs" label={label} icon={icon} />
 const count = (n: string) => <Button variant="quiet" size="sm">{n}</Button>
 
-function Rows() {
+function Rows({ navigation = false }: { navigation?: boolean }) {
   return (
     <List label="Sheet rows" selection="none">
       <Row primary="Interview A" secondary="Opened 2 hours ago" meta="12 clips" onActivate={noop} actions={small(<Trash2 className="ds-icon ds-icon--sm" aria-hidden />, 'Delete Interview A')} />
-      <Row primary="Interview B (chosen)" secondary="Opened yesterday" meta="4 clips" selected onActivate={noop} />
+      {navigation
+        ? <li><Row as="div" role="button" primary="Export menu" secondary="Top bar" selected aria-current="page" onActivate={noop} /></li>
+        : <Row primary="Interview B (chosen)" secondary="Opened yesterday" meta="4 clips" selected onActivate={noop} />}
       <Row primary="Interview C (failed to load)" secondary="Opened last week" invalid errorText="The project file is damaged." onActivate={noop} />
       <Row primary="Interview E (only its own action grayed: the row is enabled, its button works)" secondary="Opened last year" primaryAvailability={grey('project.none')} reasonPlace="inline" onActivate={noop} actions={small(<Trash2 className="ds-icon ds-icon--sm" aria-hidden />, 'Delete Interview E')} />
       <Row primary="Interview D (grayed, reason inline)" secondary="Opened last month" availability={grey('project.none')} reasonPlace="inline" onActivate={noop} />
@@ -239,6 +242,59 @@ export const sheet: SheetFamily = {
       ),
     },
     {
+      id: 'containers/record-readiness', title: 'Recording readiness and technical checks',
+      render: () => (
+        <div className="ds-sheet__col">
+          {([
+            ['pending', 'review', 'Screen capture not checked yet', 'neutral', 'Not checked'],
+            ['permission', 'error', 'Screen recording permission needed', 'error', 'Unavailable'],
+            ['blocked', 'error', 'Capture setup needs attention', 'review', 'Needs attention'],
+            ['ready', 'ok', 'Capture checks passed', 'success', 'OK'],
+          ] as const).map(([state, status, label, badge, word]) => (
+            <Card key={state} data-sheet={state} variant="status" status={status}>
+              <div className="ds-sheet__row">
+                <strong role="status">{label}</strong>
+                {state === 'permission' && <Button size="sm">Open privacy settings</Button>}
+                {(state === 'pending' || state === 'permission') && <Button size="sm">{state === 'pending' ? 'Check now' : 'Check again'}</Button>}
+                <Disclosure variant="details" title="2 technical checks" defaultOpen={state === 'blocked'}>
+                  <Card>
+                    <FactList items={[
+                      { label: 'Screen capture', value: <Badge status={badge}>{word}</Badge> },
+                      { label: 'Media tools', value: <Badge status="success">OK</Badge> },
+                    ]} />
+                  </Card>
+                </Disclosure>
+              </div>
+            </Card>
+          ))}
+        </div>
+      ),
+    },
+    {
+      id: 'containers/record-result', title: 'Recording outcome and saved files',
+      render: () => (
+        <div className="ds-sheet__col">
+          {([
+            ['processing', 'running', 'Finishing your recording', 'Saving the recording.'],
+            ['saved', 'success', 'Editable clip added to current project', 'The original MP4 is saved.'],
+            ['partial', 'warning', 'Recording needs attention', 'The clip could not be added.'],
+            ['recovery', 'warning', 'Stop needs attention', 'Check capture status before trying again.'],
+          ] as const).map(([outcome, tone, title, detail]) => (
+            <div className="ds-sheet__col" key={outcome} data-sheet={outcome} role="status" aria-busy={outcome === 'processing'}>
+              <Notice tone={tone} live="off"><strong role="heading" aria-level={2}>{title}</strong><br />{detail}</Notice>
+              <Card title="Recorded video · about 0:16" badge={<Badge>Video · 1920 × 1080</Badge>}>
+                <FactList aria-label="Recording result" items={[
+                  { label: 'Raw MP4', value: outcome === 'saved' || outcome === 'partial' ? 'saved in the default export folder' : 'not confirmed saved' },
+                  { label: 'Current project', value: outcome === 'saved' ? 'polished editable clip added' : 'clip not confirmed' },
+                ]} />
+              </Card>
+              {outcome === 'recovery' && <Button>Check capture status</Button>}
+            </div>
+          ))}
+        </div>
+      ),
+    },
+    {
       id: 'containers/card-selectable', title: 'Card: selectable (pressed and not), action, grayed with its reason, busy; long text in a narrow parent',
       render: () => (
         <div className="ds-sheet__col">
@@ -273,8 +329,8 @@ export const sheet: SheetFamily = {
       render: () => <CheckableRows />,
     },
     {
-      id: 'containers/list-narrow', title: 'List in a narrow parent: a long name and a long path never leave the row',
-      render: () => <div className="ds-sheet__narrow"><Rows /></div>,
+      id: 'containers/list-narrow', title: 'List in a narrow parent: current Manual page, long name and path',
+      render: () => <div className="ds-sheet__narrow"><Rows navigation /></div>,
     },
     {
       id: 'containers/table', title: 'Table: sortable columns, numeric column, chosen row, long cell, empty',
@@ -336,7 +392,18 @@ export const sheet: SheetFamily = {
       ),
     },
     {
-      id: 'containers/thumb', title: 'Thumbnail: sizes, kinds, duration, chosen, loading, missing, offline',
+      id: 'containers/media-player', title: 'Embedded playback with host controls, loading and a failed preview',
+      render: () => (
+        <div className="ds-sheet__col">
+          <MediaPlayer label="Generated video take" state="ready" failure="Try another take."><video muted playsInline /></MediaPlayer>
+          <MediaPlayer label="Audio source" state="ready" failure="Check the file and reopen it."><audio /></MediaPlayer>
+          <MediaPlayer label="Exact preview" state="loading" failure="Render the section again."><video /></MediaPlayer>
+          <MediaPlayer label="Practice recording" state="error" failure="This recording could not play. Try a new practice recording."><video /></MediaPlayer>
+        </div>
+      ),
+    },
+    {
+      id: 'containers/thumb', title: 'Thumbnail: sizes, kinds, duration, chosen, loading, missing, offline with overlay or adjacent status',
       render: () => (
         <div className="ds-sheet__row">
           <Thumb size="sm" kind="video" duration="0:42" />
@@ -347,6 +414,10 @@ export const sheet: SheetFamily = {
           <Thumb size="md" kind="video" state="missing" />
           <Thumb size="md" kind="video" state="offline" duration="1:02:10" />
           <Thumb size="lg" kind="video" state="offline" stateLabel="Offline" />
+          <div className="ds-sheet__col">
+            <Thumb size="sm" state="offline" offlineLabelPlacement="adjacent" />
+            <Badge status="error">Source missing</Badge>
+          </div>
           <div className="ds-sheet__narrow"><Thumb kind="video" state="offline" duration="0:42" /></div>
         </div>
       ),
@@ -374,16 +445,20 @@ export const sheet: SheetFamily = {
       ),
     },
     {
-      id: 'containers/more-parts', title: 'Fixed panel body, horizontal divider, card actions, tree item actions, row extra, lazy list, dense wrapping table, horizontal scroll, poster',
+      id: 'containers/more-parts', title: 'Fixed panel body, horizontal divider, card actions, tree item actions, dense row with a wrapping summary, lazy list, dense wrapping table, horizontal scroll, poster',
       render: () => (
         <div className="ds-sheet__col">
           <div style={frame}><Panel title="Fixed body" scroll={false} style={{ flex: '1 1 auto' }}><p style={text}>The body does not scroll.</p></Panel></div>
           <div style={stackV}><span>Top</span><Divider orientation="horizontal" /><span>Bottom</span></div>
           <Card title="With actions" actions={small(<MoreHorizontal className="ds-icon ds-icon--sm" aria-hidden />, 'More for the card')}>Header action beside the title.</Card>
           <Tree label="Tree with actions" items={[{ id: 'a', label: 'Interviews', actions: small(<Trash2 className="ds-icon ds-icon--sm" aria-hidden />, 'Delete Interviews') }]} selected={null} onSelect={noop} />
-          <List label="Lazy rows" selection="none" lazy>
-            <Row primary="A row with extra content" onActivate={noop}><span style={text}>The extra line under the row.</span></Row>
-          </List>
+          <div className="ds-sheet__narrow">
+            <List label="Lazy rows" density="dense" lazy>
+              <Row primary="Trim clip" onActivate={noop}>
+                <span style={text}>Interview 1.2s @ 00:01.0 · Music 2s @ 00:04.0</span>
+              </Row>
+            </List>
+          </div>
           <Table label="Dense table" density="dense" columns={[{ key: 'name', header: 'Name', wrap: true }, { key: 'where', header: 'Where', mono: true }]} rows={[{ id: '1', name: LONG, where: '/media/a.mov' }]} rowKey={(r) => r.id} />
           <ScrollArea label="Sideways text" axis="x" style={scroller}><p style={{ ...text, whiteSpace: 'nowrap' }}>{PATH} {PATH}</p></ScrollArea>
           <Thumb size="md" kind="image" alt="Sample" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='9'%3E%3Crect width='16' height='9' fill='gray'/%3E%3C/svg%3E" />

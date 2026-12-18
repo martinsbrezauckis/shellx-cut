@@ -32,6 +32,7 @@
 // is deliberately untouched).
 
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent, type RefObject } from 'react'
+import { MaskGrip } from '../../ds/inputs/MaskGrip'
 import '../Mask/mask.css'
 
 export type MaskShape = 'rect' | 'ellipse' | 'polygon'
@@ -49,6 +50,7 @@ interface Box { x0: number; y0: number; x1: number; y1: number }
 interface Pt { x: number; y: number }
 type Corner = 'tl' | 'tr' | 'bl' | 'br'
 
+const cornerName = { tl: 'Top left', tr: 'Top right', bl: 'Bottom left', br: 'Bottom right' }
 const CORNERS: Corner[] = ['tl', 'tr', 'bl', 'br']
 const MIN_SPAN = 0.02 // a box < 2% of the frame in either axis is a stray click, not a region
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
@@ -87,7 +89,7 @@ export function MaskOverlay({
   const [poly, setPoly] = useState<Pt[]>([])
   const boxRef = useRef<Box | null>(null)
   const polyRef = useRef<Pt[]>([])
-  const drawing = useRef(false)
+  const drawing = useRef<{ id: number; previous: Box | null } | null>(null)
   const moved = useRef(false)
   const onGeom = useRef(onGeometry)
   onGeom.current = onGeometry
@@ -131,26 +133,26 @@ export function MaskOverlay({
 
   // --- initial draw on the full-stage capture layer --------------------------
   const onCaptureDown = (e: RPointerEvent) => {
-    if (e.button !== 0) return
+    if (e.button !== 0 || detach.current || drawing.current) return
     const p = frac(e.clientX, e.clientY)
     if (!p) return
     e.preventDefault()
     try { (e.currentTarget as Element).setPointerCapture(e.pointerId) } catch { /* no pointer to capture */ }
-    drawing.current = true
+    drawing.current = { id: e.pointerId, previous: boxRef.current }
     moved.current = false
     // polygon drops a vertex on a click (recorded on up); rect/ellipse anchor a box.
     if (shape !== 'polygon') setBoxLive({ x0: p.x, y0: p.y, x1: p.x, y1: p.y })
   }
   const onCaptureMove = (e: RPointerEvent) => {
-    if (!drawing.current) return
+    if (drawing.current?.id !== e.pointerId) return
     const p = frac(e.clientX, e.clientY)
     if (!p) return
     moved.current = true
     if (shape !== 'polygon' && boxRef.current) setBoxLive({ ...boxRef.current, x1: p.x, y1: p.y })
   }
   const onCaptureUp = (e: RPointerEvent) => {
-    if (!drawing.current) return
-    drawing.current = false
+    if (drawing.current?.id !== e.pointerId) return
+    drawing.current = null
     try { (e.currentTarget as Element).releasePointerCapture(e.pointerId) } catch { /* not captured */ }
     if (shape === 'polygon') {
       // a click (down→up with no drag) drops a vertex; a drag is ignored (verts are
@@ -162,69 +164,68 @@ export function MaskOverlay({
     emit()
   }
 
-  // --- adjust an existing rect/ellipse box (corner grips + body move) ---------
-  // The TransformHandles drag pattern: capture the start, track via window
-  // listeners, commit on pointer-up. Δpx / stageRect.dim = normalized delta.
-  const beginBox = (mode: Corner | 'move') => (e: RPointerEvent) => {
-    if (e.button !== 0 || !boxRef.current) return
-    e.preventDefault()
-    e.stopPropagation()
-    const start = norm(boxRef.current)
-    const sx = e.clientX, sy = e.clientY
-    try { (e.target as Element).setPointerCapture?.(e.pointerId) } catch { /* window listeners still track it */ }
-    const onMove = (ev: PointerEvent) => {
-      const rect = stageRef.current?.getBoundingClientRect()
-      if (!rect || rect.width <= 0 || rect.height <= 0) return
-      const dxN = (ev.clientX - sx) / rect.width
-      const dyN = (ev.clientY - sy) / rect.height
-      let nb: Box
-      if (mode === 'move') {
-        // Move the whole box, clamped so it stays fully in-frame (size preserved).
+  // Apply pointer and keyboard deltas in the same frame space. A drag always
+  // measures from its original geometry, even when a corner crosses its opposite.
+  type Target = Corner | 'move' | number
+  const adjustment = (target: Target) => {
+    if (typeof target === 'number') {
+      const points = polyRef.current
+      const start = points[target]
+      return (dx: number, dy: number) => setPolyLive(points.map((p, i) => i !== target ? p
+        : { x: clamp01(start.x + dx), y: clamp01(start.y + dy) }))
+    }
+    const start = norm(boxRef.current!)
+    return (dx: number, dy: number) => {
+      if (target === 'move') {
         const w = start.x1 - start.x0, h = start.y1 - start.y0
-        const nx0 = Math.min(Math.max(0, start.x0 + dxN), 1 - w)
-        const ny0 = Math.min(Math.max(0, start.y0 + dyN), 1 - h)
-        nb = { x0: nx0, y0: ny0, x1: nx0 + w, y1: ny0 + h }
-      } else {
-        nb = { ...start }
-        if (mode === 'tl' || mode === 'bl') nb.x0 = clamp01(start.x0 + dxN)
-        if (mode === 'tr' || mode === 'br') nb.x1 = clamp01(start.x1 + dxN)
-        if (mode === 'tl' || mode === 'tr') nb.y0 = clamp01(start.y0 + dyN)
-        if (mode === 'bl' || mode === 'br') nb.y1 = clamp01(start.y1 + dyN)
+        const x0 = Math.min(Math.max(0, start.x0 + dx), 1 - w)
+        const y0 = Math.min(Math.max(0, start.y0 + dy), 1 - h)
+        setBoxLive({ x0, y0, x1: x0 + w, y1: y0 + h })
+        return
       }
-      setBoxLive(nb)
+      const x = target === 'tl' || target === 'bl' ? 'x0' : 'x1'
+      const y = target === 'tl' || target === 'tr' ? 'y0' : 'y1'
+      setBoxLive({ ...start, [x]: clamp01(start[x] + dx), [y]: clamp01(start[y] + dy) })
     }
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      emit()
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
   }
-
-  // --- adjust a polygon vertex ------------------------------------------------
-  const beginVertex = (i: number) => (e: RPointerEvent) => {
-    if (e.button !== 0) return
+  const [dragging, setDragging] = useState<Target | null>(null)
+  const detach = useRef<(() => void) | null>(null)
+  useEffect(() => () => detach.current?.(), [])
+  const nudge = (target: Target) => (dx: number, dy: number) => {
+    if (detach.current || drawing.current) return
+    adjustment(target)(dx, dy)
+    emit()
+  }
+  const begin = (target: Target) => (e: RPointerEvent) => {
+    if (e.button !== 0 || detach.current || drawing.current) return
     e.preventDefault()
     e.stopPropagation()
-    const start = polyRef.current[i]
-    if (!start) return
-    const sx = e.clientX, sy = e.clientY
-    try { (e.target as Element).setPointerCapture?.(e.pointerId) } catch { /* window listeners track it */ }
+    const adjust = adjustment(target)
+    const { clientX, clientY, pointerId } = e
+    setDragging(target)
+    try { e.currentTarget.setPointerCapture(pointerId) } catch { /* window listeners still track it */ }
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return
       const rect = stageRef.current?.getBoundingClientRect()
       if (!rect || rect.width <= 0 || rect.height <= 0) return
-      const nx = clamp01(start.x + (ev.clientX - sx) / rect.width)
-      const ny = clamp01(start.y + (ev.clientY - sy) / rect.height)
-      setPolyLive(polyRef.current.map((p, idx) => (idx === i ? { x: nx, y: ny } : p)))
+      adjust((ev.clientX - clientX) / rect.width, (ev.clientY - clientY) / rect.height)
     }
-    const onUp = () => {
+    const end = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return
+      detach.current?.()
+      setDragging(null)
+      if (ev.type === 'pointercancel') adjust(0, 0)
+      else emit()
+    }
+    detach.current = () => {
       window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      emit()
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+      detach.current = null
     }
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
   }
 
   const n = box ? norm(box) : null
@@ -242,6 +243,11 @@ export function MaskOverlay({
         onPointerDown={onCaptureDown}
         onPointerMove={onCaptureMove}
         onPointerUp={onCaptureUp}
+        onPointerCancel={e => {
+          if (drawing.current?.id !== e.pointerId) return
+          setBoxLive(drawing.current.previous)
+          drawing.current = null
+        }}
       />
 
       {/* Shape OUTLINE — visual only (pointer-events:none). viewBox 0..100 with
@@ -274,34 +280,20 @@ export function MaskOverlay({
             className="mk-body"
             data-cut-mask-body
             style={{ left: `${n.x0 * 100}%`, top: `${n.y0 * 100}%`, width: `${(n.x1 - n.x0) * 100}%`, height: `${(n.y1 - n.y0) * 100}%` }}
-            onPointerDown={beginBox('move')}
+            onPointerDown={begin('move')}
           />
-          {CORNERS.map((c) => {
-            const cp = cornerPt(c, n)
-            return (
-              <div
-                key={c}
-                className="mk-handle"
-                data-cut-mask-handle={c}
-                style={{ left: `${cp.x * 100}%`, top: `${cp.y * 100}%`, cursor: cornerCursor(c) }}
-                onPointerDown={beginBox(c)}
-              />
-            )
-          })}
+          {CORNERS.map(c => (
+            <MaskGrip key={c} data-cut-mask-handle={c} label={`${cornerName[c]} mask corner`}
+              {...cornerPt(c, n)} cursor={cornerCursor(c)} dragging={dragging === c}
+              onStart={begin(c)} onNudge={nudge(c)} />
+          ))}
         </>
       )}
 
-      {/* polygon: one drag grip per vertex. */}
-      {shape === 'polygon' &&
-        poly.map((p, i) => (
-          <div
-            key={i}
-            className="mk-handle mk-handle--vertex"
-            data-cut-mask-handle={`v${i}`}
-            style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%` }}
-            onPointerDown={beginVertex(i)}
-          />
-        ))}
+      {shape === 'polygon' && poly.map((p, i) => (
+        <MaskGrip key={i} data-cut-mask-handle={`v${i}`} label={`Mask vertex ${i + 1}`}
+          {...p} dragging={dragging === i} onStart={begin(i)} onNudge={nudge(i)} />
+      ))}
     </>
   )
 }

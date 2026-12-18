@@ -1,6 +1,6 @@
 // Preview monitor playback; render-only monitor chrome stays in sibling modules.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { baseVideoTrackId } from '../../lib/layerStack'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { baseVideoTrackId, isTrackLocked } from '../../lib/layerStack'
 import { matchesAction } from '../../lib/keymap'
 import { shouldIgnoreGlobalShortcut } from '../../lib/dom'
 import { frameUrl, type ClipTransform, type Project } from '../../lib/client'
@@ -10,7 +10,7 @@ import { Button } from '../../ds/controls'
 import { TransformHandles } from './TransformHandles'
 import { MaskOverlay, type MaskShape, type MaskGeometry } from './MaskOverlay'
 import PreviewEmptyState from './PreviewEmptyState'
-import { CaptionText, OverlayVideo } from './PreviewLayers'
+import { CaptionText, OverlayVideo, PendingBaseFrame, usePlaybackStill } from './PreviewLayers'
 import PreviewExactReview from './PreviewExactReview'
 import PreviewMonitorOverlay from './PreviewMonitorOverlay'
 import PreviewTransport, { type Rate } from './PreviewTransport'
@@ -19,7 +19,7 @@ import { monitorAudioResyncTarget, shouldSeekMonitorAudio } from './audioSync'
 import { useEditorMediaElement } from '../../lib/useEditorMediaElement'
 import { activeBaseAssetId, activeVideo, baseTransformStyle, canPlayPreviewVideo, previewFrameMs, RVFC_SUPPORTED, videoFrameCallbacks } from './model'
 import { PreviewFrameError, PreviewOfflineOverlays, PreviewOfflineStage, usePreviewOfflineMedia } from './PreviewOffline'
-import { PreviewPoster, usePreviewToolRevision, type PreviewFrameFailure } from './PreviewPoster'
+import { StagePoster, usePreviewToolRevision, type PreviewFrameFailure } from './PreviewPoster'
 import { usePreviewExportActions } from './usePreviewExportActions'
 import { usePreviewAudioMeter } from './usePreviewAudioMeter'
 import { usePreviewMonitorMix } from './usePreviewMonitorMix'
@@ -36,11 +36,13 @@ import {
 } from '../../lib/videoToolsSetup'
 import { nextPlaybackBoundaryMs, playbackVideoKey, playbackBindingKey, PlaybackSeekTracker, PlaybackSessionClock } from './playbackClock'
 import { runFreeRunClock } from './freeRunClock'
+import { pausedSourceInfo } from './pausedColor'
 import { posterChip } from './posterChip'
 import { useReleasedMediaRef } from './mediaElementRelease'
 import { useProjectSessionFence } from '../../ds/inputs/ProjectSessionFence'
 import { activeMediaScope } from '../../lib/mediaScope'
 import { BaseVideoDeck } from './BaseVideoDeck'
+import { useEndFrame, usePlayingProxy, useProxyPriority } from './useCutFrame'
 import { ComposedFrameOverlay } from './ComposedFrameOverlay'
 import { hiddenInLivePreview, livePreviewNotice } from './livePreviewCoverage'
 import { EMPTY_DECK, nextDeck, upcomingBaseVideo, continuousBaseVideoEnd } from './baseDeckPlan'
@@ -59,6 +61,7 @@ import {
   shouldUseLivePreviewSurface,
 } from './composite'
 import './preview.css'
+import { canCoverTitleStartup, useLiveOverlayDrawn, useTitleStartupCover } from './useOverlayStartup'
 export interface PreviewProps {
   project: Project | null
   doctor?: DoctorReport | null
@@ -91,7 +94,6 @@ const isRedactMode = (v: unknown): v is 'blur' | 'pixelate' | 'box' => v === 'bl
 const isMaskShape = (v: unknown): v is MaskShape => v === 'rect' || v === 'ellipse' || v === 'polygon'
 export default function Preview({ project, doctor = null, playheadMs, onSeek, onPlaybackSeek, seekRevision, headOpId, selectedClipIds, exportRange }: PreviewProps) {
   const [rate, setRate] = useState<Rate>(0)
-  const [posterStale, setPosterStale] = useState(false)
   const [showSpinner, setShowSpinner] = useState(false)
   // COMPOSED mode (usePreviewViewOptions, ON by default and remembered): while
   // paused the engine's exact composed frame (/api/frame?compose=1: titles,
@@ -313,17 +315,16 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
     })
   }, [])
 
-  // Playback stops at the real content end (contentExtentMs), not projectDurationMs
-  // (which floors at a 60s editing canvas) — otherwise a short clip/recording plays into
-  // black up to 60s with the playhead crawling the empty region (and the transport wiggling).
+  // Stop at the real content end, excluding the minimum editing canvas.
   const durationMs = useMemo(() => contentExtentMs(project), [project])
   const fps = project?.settings.fps ?? 30
   const frameMs = 1000 / fps
   const timeMode = useTimeDisplay() // shared ms/frames/SMPTE readout (toggle in the timeline)
-  const video = useMemo(
+  const selectedVideo = useMemo(
     () => activeVideo(project, playheadMs, failedSources),
     [project, playheadMs, failedSources, mediaScope],
   )
+  const { video, preparing, onReady } = usePlayingProxy(selectedVideo, stageScope, rate, seekRevision)
   const hasAssets = !!project && Object.keys(project.assets).length > 0
   const monitorRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -385,25 +386,21 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   const baseGap = liveBaseGap(hasAssets && !video && activeBaseAssetId(project, playheadMs) === null, rate, overlays.length)
   const showVideo = !unavailableOnStage && shouldUseLivePreviewSurface((!!video && !imageAssets.has(video.assetId)) || baseGap)
   const composedOnTop = composedFrameOnTop(composed, rate, showVideo) && hasAssets && offlineOverlays.length === 0
-  // Whether the exact frame is on screen right now (not while it is waited
-  // for or failed): what ui.state reports as shown and what is hidden.
+  // Only an exact frame already on screen may hide the live preview in ui.state.
   const [composedShown, setComposedShown] = useState(false)
   const [visibleBaseKind, setVisibleBaseKind] = useState<'source' | 'proxy' | null>(null)
+  // A new deck must report its own first picture after leaving the end poster.
+  useLayoutEffect(() => { if (!showVideo) setVisibleBaseKind(null) }, [showVideo])
   const exactOnScreen = showVideo && rate === 0 && composedShown
   // Elements the live picture leaves out at the playhead; said on the picture
   // whenever the live picture is what the person sees.
   // Overlay clips whose element has really shown a picture in this webview.
-  const [liveDrawn, setLiveDrawn] = useState<ReadonlySet<string>>(() => new Set())
-  useEffect(() => { setLiveDrawn(new Set()) }, [stageScope]) // clip ids repeat across projects
-  const onLiveDrawn = useCallback((clipId: string, drawn: boolean) => setLiveDrawn((current) => {
-    if (current.has(clipId) === drawn) return current
-    const next = new Set(current)
-    if (drawn) next.add(clipId)
-    else next.delete(clipId)
-    return next
-  }), [])
+  const { drawn: liveDrawn, onDrawn: onLiveDrawn } = useLiveOverlayDrawn(stageScope)
+  const { copies: titleCopies, eligible: playCoverEligible, onCopyShown: onTitleCopyShown } = useTitleStartupCover(rate)
   const hiddenLive = useMemo(() => hiddenInLivePreview(project, playheadMs, imageAssets, liveDrawn), [project, playheadMs, imageAssets, liveDrawn])
   const liveBaseVideo = showVideo && !!video && !imageAssets.has(video.assetId) ? video : null
+  const { still, playingStill, eligible, pending } = usePlaybackStill(liveBaseVideo, project, playheadMs, exactOnScreen)
+  const proxyPriority = useProxyPriority(preparing, playingStill)
   const upcoming = useMemo(
     () => {
       const next = showVideo ? upcomingBaseVideo(project, playheadMs, failedSources) : null
@@ -412,10 +409,9 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
     [showVideo, project, playheadMs, failedSources, offlineAssetIds, changedAssetIds, mediaScope],
   )
   const deckRef = useRef({ scope: stageScope, deck: EMPTY_DECK })
-  // Pure and idempotent for the same inputs (returns the previous deck when
-  // nothing changed), so recomputing it during render is safe.
+  const standby = preparing ?? upcoming
   const previousDeck = deckRef.current.scope === stageScope ? deckRef.current.deck : EMPTY_DECK
-  const deck = showVideo ? nextDeck(previousDeck, liveBaseVideo, upcoming, frameMs, rate === 0) : EMPTY_DECK
+  const deck = showVideo ? nextDeck(previousDeck, liveBaseVideo, standby, frameMs, rate === 0) : EMPTY_DECK
   deckRef.current = { scope: stageScope, deck }
   const upcomingOverlays = useMemo(
     () => (showVideo ? resolveUpcomingOverlays(project, playheadMs, primaryTrackId, imageAssets, overlays)
@@ -426,7 +422,6 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
     setFailedSources((s) => (s.has(id) ? s : new Set(s).add(id)))
     void refreshOfflineMedia()
   }, [refreshOfflineMedia])
-  const liveComposedPlayback = composed && showVideo && rate !== 0
   const captions = useMemo(() => resolveCaptions(project, playheadMs), [project, playheadMs])
   const baseGrade = useMemo(
     () => baseGradeAt(project, playheadMs, primaryTrackId, imageAssets),
@@ -457,7 +452,6 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
     const sc = sessionClockRef.current
     return sc ? sc.syncExternal(c.playheadMs, c.seekRevision, performance.now(), c.rate) : c.playheadMs
   }, [])
-  // --- playback clock --------------------------------------------------------
   // Single continuous PlaybackSessionClock owns real-time timeline progress
   // for the whole active playback session (`rate` / `voiceoverPlayback`). Cuts,
   // gaps, asset switches, and slow decoders never reset or stall it. When
@@ -477,7 +471,10 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
       if (tracker.external(c.playheadMs, c.seekRevision)) clock.reanchor(c.playheadMs, now, c.rate, c.seekRevision)
       const rawPos = clock.position(now)
       const position = previewPlaybackClockPosition(rawPos, c.durationMs, c.voiceoverPlayback, c.rate)
-      if (position.stop) {
+      // Rounding can publish the half-open endpoint a fraction of a
+      // millisecond early. Stop in that same tick, before the deck disappears.
+      if (position.stop || (c.rate === 1 && !c.voiceoverPlayback && position.positionMs === c.durationMs)) {
+        if (c.rate === 1) captureEndFrame()
         clock.markPublished(now, position.positionMs)
         c.onPlaybackSeek(tracker.published(position.positionMs), c.seekRevision)
         setRate(0)
@@ -507,9 +504,9 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
     const v = videoRef.current
     const sessionClock = sessionClockRef.current
     const callbacks = v ? videoFrameCallbacks(v) : null
-    if (!canFreeRun || !v || !callbacks || !sessionClock) return
+    if (proxyPriority || !canFreeRun || !v || !callbacks || !sessionClock) return
     return runFreeRunClock({
-      video: v,
+      video: v, still,
       callbacks,
       expectedKey: playbackVideoKey(cfg.current.video),
       state: cfg,
@@ -520,7 +517,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
       isCurrentVideo: () => videoRef.current === v,
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rate, playbackSrcKey, voiceoverPlayback])
+  }, [rate, playbackSrcKey, voiceoverPlayback, proxyPriority])
 
   // --- preview <video> follows the playhead WHEN NOT free-running ------------
   // During forward 1× free-run the element owns currentTime (its own clock);
@@ -540,62 +537,59 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
     return () => v.removeEventListener('loadedmetadata', sync)
   }, [video, frameMs, canFreeRun, rate])
 
-  // --- poster staleness: dim immediately, spinner only past 150ms ------
-  // Cache-bust the poster with the head op id so it refreshes after any
-  // edit (the composed frame at the same at_ms changes when the timeline does).
-  // Show the proxy <video> only in PROXY mode where a proxy exists; otherwise a
-  // composed-frame poster (compose=1 in COMPOSED mode so visual edits show).
-  // The composed/proxy poster is SERVER-rendered. While PLAYING
-  // (rate≠0) the playhead ticks ~10×/s and, in COMPOSED mode (no <video> to
-  // free-run), each tick would refetch a fresh composed frame. A TITLED composed
-  // frame is slow to rasterize (resvg + ffmpeg overlay), so 10 requests/sec back
-  // renders back up and saturate cutd, making the whole app hang during title
-  // edits. SELF-CLOCK it: keep at most ONE
-  // composed frame in flight during play. A request marks the slot busy; the slot
-  // frees only when that frame has loaded (onPosterSettled), and the next playhead
-  // tick then requests the freshest position. So it degrades to "as fast as the
-  // server can render" and can NEVER queue — no storm regardless of title cost.
-  // When PAUSED (rate===0) the poster tracks the playhead exactly (scrubbing is
-  // human-paced, so there is no storm to throttle).
-  const [posterMs, setPosterMs] = useState(playheadMs)
-  const posterInFlight = useRef(false)
-  useEffect(() => {
-    if (rate === 0) { posterInFlight.current = false; setPosterMs(playheadMs); return }
-    if (!posterInFlight.current) { posterInFlight.current = true; setPosterMs(playheadMs) }
-  }, [playheadMs, rate])
+  // During playback let only one server-rendered frame load at a time. Hold
+  // its address until it settles, then catch up to the latest playhead. Paused
+  // seeks, edits and mode changes can replace a pending frame immediately.
+  const [posterInFlight, setPosterInFlight] = useState<{ src: string; ms: number } | null>(null)
   const [posterFailed, setPosterFailed] = useState<PreviewFrameFailure | null>(null)
   const posterToolRevision = usePreviewToolRevision(doctor)
-  useEffect(() => { setPosterFailed(null) }, [posterMs, headOpId, composed, posterToolRevision, projectKey])
-  const posterRequestMs = previewFrameMs(posterMs, durationMs, frameMs)
-  const posterSrc = !unavailableOnStage && !showVideo && offlineOverlays.length === 0 && hasAssets ? `${frameUrl(posterRequestMs, headOpId, composed)}&t=${posterToolRevision}` : null
+  const posterUrl = (ms: number) => `${frameUrl(ms, headOpId, composed)}&t=${posterToolRevision}`
+  const heldPoster = rate !== 0 && posterInFlight && posterUrl(posterInFlight.ms) === posterInFlight.src
+    ? posterInFlight : null
+  const needsPoster = !unavailableOnStage && !showVideo && offlineOverlays.length === 0 && hasAssets
+  const posterRequestMs = needsPoster ? heldPoster?.ms ?? previewFrameMs(playheadMs, durationMs, frameMs) : null
+  const posterSrc = posterRequestMs === null ? null : heldPoster?.src ?? posterUrl(posterRequestMs)
+  const endSrc = posterUrl(previewFrameMs(durationMs, durationMs, frameMs))
+  const { endFrame, captureEndFrame, holdingEnd, heldHidden, releaseEndFrame } = useEndFrame({
+    videoRef, clip: liveBaseVideo, overlays, rate,
+    playheadMs, durationMs, frameMs, stageScope, seekRevision,
+    hiddenLive, eligible: !captions.length && !overlaysDropped && !offlineOverlays.length && !dragOverride,
+    posterSrc, endSrc,
+    offlineAssetIds, changedAssetIds,
+  })
+  const atEnd = !!posterSrc && composed && rate === 0 && playheadMs === durationMs
+  // The outgoing overlay is still shown on the commit that starts the poster request.
+  const keepOverlay = atEnd && !holdingEnd && (composedShown || !!posterInFlight) && !offlineAssetIds.size && !changedAssetIds.size
+  const pendingEnd = atEnd && (!!posterInFlight || keepOverlay)
+  const onPosterBusy = () => {
+    setPosterFailed(null)
+    setShowSpinner(true)
+    if (posterSrc && posterRequestMs !== null) setPosterInFlight({ src: posterSrc, ms: posterRequestMs })
+  }
   const onPosterError = (failure: PreviewFrameFailure) => {
     setPosterFailed(failure)
     console.warn('[cut] preview frame failed', failure)
     onPosterSettled()
   }
-  // Spinner timer in a ref so onLoad/onError can CANCEL it. The bug: a poster
-  // that loads within 150ms (small/cached frames — every still image) fired
-  // onLoad → spinner off, but the pending 150ms timer then fired → spinner ON
-  // and STUCK (no posterSrc change to clean it up). That was the "endless
-  // rendering" over an image. Clearing the timer on load/error fixes it.
+  // Fast or cached frames must cancel the spinner before its timer fires.
   const spinnerTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const clearSpinnerTimer = () => { if (spinnerTimer.current) { clearTimeout(spinnerTimer.current); spinnerTimer.current = null } }
-  // A composed/proxy poster finished (loaded or errored): drop the stale tint +
-  // spinner, AND free the in-flight slot so the next playhead tick can request
-  // the next frame (the ≤1-in-flight self-clock).
   const onPosterSettled = () => {
+    releaseEndFrame()
     clearSpinnerTimer()
-    setPosterStale(false)
     setShowSpinner(false)
-    posterInFlight.current = false
+    setPosterInFlight(null)
   }
-  useEffect(() => {
+  // Acquire on a committed URL change, never on a clock tick. Play can
+  // start on an already loaded URL, which will not fire another load event.
+  useLayoutEffect(() => {
+    setPosterInFlight(posterSrc && posterRequestMs !== null ? { src: posterSrc, ms: posterRequestMs } : null)
+    setPosterFailed(null)
     if (!posterSrc) return
-    setPosterStale(true)
     clearSpinnerTimer()
     spinnerTimer.current = setTimeout(() => setShowSpinner(true), 150)
     return () => { clearSpinnerTimer(); setShowSpinner(false) }
-  }, [posterSrc])
+  }, [posterSrc, posterRequestMs, stageScope])
 
   useEffect(() => {
     if (changedInEdit) setRate(0)
@@ -724,14 +718,15 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   )
 
   const playing = rate !== 0
-  const baseKind = playing ? liveBaseVideo?.kind : liveBaseVideo && visibleBaseKind
-  const liveOnScreen = showVideo && (liveBaseVideo === null || visibleBaseKind !== null)
-  const waitingForBase = !playing && !!liveBaseVideo && !liveOnScreen && !exactOnScreen && !decodeProblem
+  const liveComposedPlayback = composed && (holdingEnd || (showVideo && playing))
+  const baseKind = playingStill ? null : playing ? liveBaseVideo?.kind : liveBaseVideo && visibleBaseKind
+  const liveOnScreen = showVideo && !playingStill && (liveBaseVideo === null || visibleBaseKind !== null)
+  const waitingForBase = !playing && !!liveBaseVideo && !liveOnScreen && !exactOnScreen
   return (
     <section ref={rootRef} tabIndex={-1} className="panel pv-root" data-panel="preview" data-cut-panel="preview" data-cut-playing={playing ? 'true' : 'false'} data-cut-preview-sound={audioOn ? 'on' : 'off'} data-cut-preview-guides={guides} data-cut-voiceover-playback={voiceoverPlayback ? `${voiceoverPlayback.requestId}:${voiceoverPlayback.bridgeEpoch}` : undefined} data-cut-fullscreen={isFullscreen ? 'true' : 'false'}
       data-cut-preview-mode={composed ? 'composed' : 'live'}
-      data-cut-preview-showing={exactOnScreen ? 'composed_frame' : liveOnScreen ? 'live_preview' : posterSrc ? (composed ? 'composed_frame' : 'source_frame') : 'none'}
-      data-cut-preview-hidden={liveOnScreen && !exactOnScreen ? hiddenLive.join(' ') : ''}
+      data-cut-preview-showing={exactOnScreen ? 'composed_frame' : liveOnScreen || holdingEnd ? 'live_preview' : posterSrc && !pendingEnd && !posterFailed ? (composed ? 'composed_frame' : 'source_frame') : 'none'}
+      data-cut-preview-hidden={holdingEnd ? heldHidden.join(' ') : liveOnScreen && !exactOnScreen ? hiddenLive.join(' ') : ''}
       data-cut-preview-media={baseKind ? (baseKind === 'proxy' ? 'proxy' : 'original') : ''}>
       {/* Hidden timeline-audio element: the sole sound source — the preview
           <video>s are muted, so this plays the full mix synced to the playhead. */}
@@ -756,16 +751,16 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
           <div className="pv-setup" data-cut-preview-ffmpeg-setup role="status" aria-live="polite">
             <div className="pv-setup-copy">
               <strong>Video tools needed</strong>
-              <span>Install FFmpeg to preview, import, and export media.</span>
+              <span>Set up FFmpeg to preview, import, and export media.</span>
             </div>
             <div className="pv-setup-actions">
               <Button
                 size="sm"
                 data-cut-preview-install-ffmpeg
                 onClick={openVideoToolsSetup}
-                tooltip="Open Settings and install video processing"
+                tooltip="Open Video processing in Settings to install or choose FFmpeg"
               >
-                Install FFmpeg
+                Open Settings
               </Button>
               <Button
                 size="sm"
@@ -779,9 +774,9 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                 size="sm"
                 data-cut-preview-ffmpeg-recheck
                 onClick={recheckVideoTools}
-                tooltip="Re-check video tools after installing FFmpeg"
+                tooltip="Check video tools again after installing FFmpeg"
               >
-                Re-check
+                Check again
               </Button>
             </div>
           </div>
@@ -798,11 +793,11 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
             key={stageScope}
             ref={stageRef}
             className="pv-stage"
-            data-cut-stage
+            data-cut-stage data-cut-base-pending={waitingForBase && composedOnTop || undefined}
             data-cut-preview-source-ms={showVideo && video ? video.srcMs : undefined}
             data-cut-preview-frame-ms={frameMs}
             data-cut-preview-rate={rate}
-            data-cut-preview-surface={exactOnScreen ? 'exact-frame' : liveComposedPlayback ? 'live-composite' : showVideo ? 'live-source' : composed ? 'exact-frame' : 'scrub-frame'}
+            data-cut-preview-surface={playingStill ? 'playback-still' : exactOnScreen ? 'exact-frame' : liveComposedPlayback ? 'live-composite' : showVideo || holdingEnd ? 'live-source' : pendingEnd ? 'pending-frame' : composed ? 'exact-frame' : 'scrub-frame'}
             style={{ width: stageBox.w || undefined, height: stageBox.h || undefined }}
           >
             {showVideo ? (
@@ -810,9 +805,12 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                 {/* Base track: on-screen element + the next clip parked behind it. */}
                 <BaseVideoDeck
                   deck={deck}
+                  pausedSource={(rate === 0 || rate === 1) && liveBaseVideo && !baseGrade && !hiddenLive.includes('color')
+                    ? pausedSourceInfo(liveBaseVideo, project) : undefined}
                   pausedAtMs={rate === 0 ? liveBaseVideo?.srcMs : undefined}
                   onVisibleBaseKind={setVisibleBaseKind}
-                  upcomingKey={upcoming ? playbackVideoKey(upcoming) : null}
+                  upcomingKey={playbackVideoKey(standby)}
+                  onProxyReady={preparing ? (proxy, element) => onReady(proxy, element, livePlayheadMs()) : undefined}
                   frontRef={videoRef}
                   frameMs={frameMs}
                   // Base clip's color grade, CSS-approximated (exact = COMPOSED / final).
@@ -827,11 +825,12 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                   <OverlayVideo
                     key={o.clipId}
                     layer={o}
-                    playheadMs={playheadMs}
-                    rate={rate}
+                    playheadMs={playheadMs} playbackRevision={`${seekRevision}:${headOpId}:${posterToolRevision}`}
+                    composedOnTop={composedOnTop} rate={rate} livePlayheadMs={livePlayheadMs}
                     preroll={preroll}
                     decode={decodeReporter}
                     onLiveDrawn={onLiveDrawn}
+                    onTitleCopyShown={onTitleCopyShown}
                     override={dragOverride?.clipId === o.clipId ? dragOverride.transform : null}
                   />
                 ))}
@@ -841,33 +840,35 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                 {captions.map((c) => (
                   <CaptionText key={c.id} cap={c} projectHeight={projectHeight} />
                 ))}
-                {/* Exact composed frame over the paused live preview. */}
-                <ComposedFrameOverlay enabled={composedOnTop} playheadMs={playheadMs} headOpId={headOpId}
-                  holdUntilLive={rate === 0 && !!liveBaseVideo && !visibleBaseKind}
-                  durationMs={durationMs} frameMs={frameMs} toolRevision={posterToolRevision} onShownChange={setComposedShown} />
-                {waitingForBase && (
-                  <div className="pv-chip pv-chip--loading" role="status" data-cut-preview-loading>
-                    Loading preview frame…
-                  </div>
-                )}
+                <PendingBaseFrame key={`${seekRevision}:${headOpId}:${posterToolRevision}`} videoRef={videoRef} {...pending}
+                  rate={rate} waiting={waitingForBase} decodeProblem={!!decodeProblem} canFreeRun={canFreeRun} frameMs={frameMs}
+                  proxyStatus={!preparing ? undefined : proxyPriority && !decodeProblem ? 'switching' : 'pending'}
+                  slot={deck.front === null || !eligible || baseGrade || overlays.length || captions.length || hiddenLive.length
+                    ? null : deck.slots[deck.front]} />
               </>
             ) : offlineOverlays.length > 0 ? (
               <PreviewOfflineOverlays entries={offlineOverlays}
                 relinkingAssetId={relinkingAssetId} onRelink={relinkAsset} onUseNew={acceptChangedAsset} />
-            ) : (
-              <>
-              <PreviewPoster
-                src={posterSrc!}
-                alt={`frame at ${timecode(playheadMs)}`}
-                className={posterStale ? 'pv-stale' : ''}
-                onLoad={() => { setPosterFailed(null); onPosterSettled() }}
-                onError={onPosterError}
-                onBusy={() => { setPosterFailed(null); setShowSpinner(true); posterInFlight.current = true }}
-                data-cut-poster
-              />
-              {posterFailed ? <PreviewFrameError failure={posterFailed} /> : null}
-              </>
+            ) : null}
+            <StagePoster src={posterSrc} seek={seekRevision} duration={durationMs} endSrc={endSrc} exact={exactOnScreen}
+              waiting={waitingForBase && composedOnTop && !!onlineOverlays.length && !offlineAssetIds.size && !changedAssetIds.size}
+              decodeBeforeLoad={holdingEnd || atEnd}
+              alt={`frame at ${timecode(playheadMs)}`}
+              className={rate === 0 && posterInFlight ? 'pv-stale' : ''}
+              onLoad={() => { setPosterFailed(null); onPosterSettled() }}
+              onError={onPosterError} onBusy={onPosterBusy}
+            />
+            {posterSrc && posterFailed ? <PreviewFrameError failure={posterFailed} /> : null}
+            {(showVideo || keepOverlay) && (
+              <ComposedFrameOverlay enabled={composedOnTop} largeOriginal={pending.largeOriginal} playheadMs={playheadMs} headOpId={headOpId}
+                playCover={composed && playCoverEligible && onlineOverlays.some(o => canCoverTitleStartup(o, rate) && !titleCopies.has(o.clipId))}
+                holdUntilLive={rate === 0 && !!liveBaseVideo && !visibleBaseKind}
+                seekRevision={seekRevision} pendingEnd={keepOverlay}
+                seekCover={!offlineAssetIds.size && !changedAssetIds.size && (onlineOverlays.length ? 'layers' : liveBaseVideo?.kind === 'proxy' && 'rewind')}
+                durationMs={durationMs} frameMs={frameMs} toolRevision={posterToolRevision} onShownChange={setComposedShown} />
             )}
+            {(rate === 1 || holdingEnd) && <div ref={endFrame} className="pv-base" aria-hidden="true"
+              style={{ display: holdingEnd ? 'block' : 'none', zIndex: 'var(--z-clip)', background: 'var(--media-well)' }} />}
             {/* Framing guides: thirds and safe-area overlay — pure SVG,
                 pointer-events none, tracks the letterboxed stage in %. Under the
                 transform handles so interaction chrome stays on top. */}
@@ -878,8 +879,8 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                 and composed modes (the box tracks the stage either way). */}
             {handleOverlays.map((o) => (
               <TransformHandles
-                key={o.clipId}
-                clipId={o.clipId}
+                key={o.clipId} clipId={o.clipId}
+                locked={isTrackLocked(project?.tracks ?? [], o.trackId)}
                 transform={dragOverride?.clipId === o.clipId ? dragOverride.transform : o.transform}
                 stageRef={stageRef}
                 pinResizePosition={o.keyedCamera}
@@ -966,7 +967,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
           showSpinner={showSpinner}
           posterChip={posterChip({
             project, playheadMs, durationMs, proxyBuilding, composed, failedSources, imageAssets, frameFailed: !!posterFailed,
-            overlayCount: overlays.length,
+            overlayCount: overlays.length, pendingEnd,
           })}
           livePreviewNotice={showVideo && !composedOnTop ? livePreviewNotice(hiddenLive, composed) : null}
         />

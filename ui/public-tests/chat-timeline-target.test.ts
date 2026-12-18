@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import type { Project } from '../src/lib/client'
 import {
+  commentTargetConflicts,
   createCommentChatTimelineTarget,
   createTimelineChatTarget,
   rebaseChatTimelineTarget,
@@ -171,8 +172,6 @@ const comment = fixture.comments[0]!
 const commentTarget = createCommentChatTimelineTarget({
   project: fixture,
   comment,
-  selectedClipIds: [],
-  selectedRange: null,
 })
 assert.equal(commentTarget?.kind, 'comment', 'a Comment shortcut preserves its own semantic anchor')
 assert.equal(commentTarget?.comment_id, 'cm1')
@@ -195,8 +194,6 @@ rangedCommentProject.comments[0] = {
 const rangedCommentTarget = createCommentChatTimelineTarget({
   project: rangedCommentProject,
   comment: rangedCommentProject.comments[0]!,
-  selectedClipIds: [],
-  selectedRange: null,
 })
 assert.deepEqual(
   rangedCommentTarget?.clips.map((clip) => [clip.clip_id, clip.target_range_ms]),
@@ -204,14 +201,28 @@ assert.deepEqual(
   'a ranged comment retains every clip intersecting its exact requested span',
 )
 
-const commentOnRange = createCommentChatTimelineTarget({
-  project: fixture,
-  comment,
-  selectedClipIds: [],
-  selectedRange: [1_200, 2_400],
+assert.ok(commentTarget)
+const conflicts = (selectedClipIds: string[], selectedRange: [number, number] | null) =>
+  commentTargetConflicts(commentTarget, { project: fixture, selectedClipIds, selectedRange })
+assert.deepEqual(conflicts([], null), [])
+assert.deepEqual(conflicts([], [1_000, 2_000]), [], 'same range needs no confirmation')
+assert.deepEqual(conflicts(['c1'], [1_000, 2_000]), ['Selected 1 clip · 0:00.000–0:10.000'],
+  'even a matching range cannot hide a selection extending past the comment')
+assert.deepEqual(conflicts([], [1_200, 2_400]), ['Selected range 0:01.200–0:02.400'])
+assert.deepEqual(conflicts(['c1'], null), ['Selected 1 clip · 0:00.000–0:10.000'])
+assert.deepEqual(commentTarget.range_ms, [1_000, 2_000])
+assert.deepEqual(commentTarget.clips[0].target_range_ms, [1_000, 2_000])
+const entireClip = createCommentChatTimelineTarget({
+  project: fixture, comment: { ...comment, at_ms: 0, end_ms: 10_000, anchor: undefined },
 })
-assert.equal(commentOnRange?.kind, 'range', 'an explicit range remains the target while retaining the comment link')
-assert.equal(commentOnRange?.comment_id, 'cm1')
+assert.ok(entireClip)
+assert.deepEqual(commentTargetConflicts(entireClip, {
+  project: fixture, selectedClipIds: ['c1'], selectedRange: [0, 10_000],
+}), [], 'a matching clip and range need no confirmation')
+
+// Older stored turns can still have an explicit range linked to a comment.
+assert.ok(range)
+const commentOnRange = { ...range, comment_id: comment.id }
 
 const afterStepBack = project('op_000006')
 const rebased = commentTarget && rebaseChatTimelineTarget(afterStepBack, commentTarget)

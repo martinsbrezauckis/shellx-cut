@@ -20,7 +20,7 @@ export interface AvailabilitySubject {
   selectedKinds?: readonly ('video' | 'audio' | 'caption' | 'still' | 'title' | 'shape')[]
   streams?: { audio?: boolean; video?: boolean }
   outputShape?: string
-  article?: { featureId?: string; editorTarget?: boolean }
+  article?: { editorTarget?: boolean }
   operation?: { timelinePosition?: number | null }
   embeddedManual?: boolean
 }

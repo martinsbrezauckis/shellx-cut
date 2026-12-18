@@ -236,12 +236,12 @@ export default function DirectorModal({ aspect, preset, onClose }: DirectorModal
 
       {phase === 'done' && (
         <div className="dir-done" data-cut-director-done>
-          <div className="dir-done-msg"><Icon name="check" size={16} tone="success" /> Reframed to {aspect}.</div>
+          <Notice tone="success">Reframed to {aspect}.</Notice>
           {qc && (
             <div className="dir-qc" data-cut-director-qc>
-              <div className={`dir-qc-verdict ${qc.review_count > 0 ? 'dir-qc-verdict--flag' : 'dir-qc-verdict--ok'}`}>
+              <Notice tone={qc.review_count > 0 ? 'warning' : 'success'}>
                 Quality checks: {qc.review_count > 0 ? `${qc.review_count} of ${qc.scene_count} scenes flagged` : `all ${qc.scene_count} scenes look good`}
-              </div>
+              </Notice>
               {qc.qc_sheet_url && <MediaImage className="dir-sheet" data-cut-director-qc-sheet src={engineMediaUrl(qc.qc_sheet_url)} alt="Quality check review sheet" />}
               {qc.review_count > 0 && (
                 <ul className="dir-qc-list">

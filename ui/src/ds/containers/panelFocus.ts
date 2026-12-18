@@ -3,7 +3,7 @@
 // focusable thing of the panel's body (then of the panel), or, when the panel holds none, on the panel
 // itself (given a temporary tabindex="-1" so it can take focus and a screen reader says its name).
 //
-//   useRegionCycling()      once, in the app shell (wave 2 mounts it); installs the document key handler
+//   useRegionCycling()      once, in the app shell; installs the document key handler
 //   focusAdjacentPanel(from, 1)  the move itself, for a test or a menu command "Next panel"
 //
 // The handler never stops a key it does not use, ignores a key some other handler already took

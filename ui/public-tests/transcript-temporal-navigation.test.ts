@@ -84,6 +84,11 @@ assert.equal(bounded.phrases.at(-1)?.startMs, 248_000)
 assert.deepEqual(phraseWindowStarts(longList.length, bounded.start), [0, 5], 'the final partial range remains selectable without a false 121-start label')
 assert.deepEqual(phraseWindowStarts(400, 268), [0, 120, 240, 268, 280], 'playback-follow retains its exact non-page-aligned range among stable pages')
 
+assert.equal(formatTranscriptTime, formatTemporalTime, 'transcript and seek controls share the exact time formatter')
+assert.equal(formatTemporalTime(-1), '0:00.000')
+assert.equal(formatTemporalTime(59_999.49), '0:59.999')
+assert.equal(formatTemporalTime(59_999.5), '1:00.000', 'rounding carries into the next minute')
+assert.equal(formatTemporalTime(3_601_007), '60:01.007', 'long clips keep total minutes and three millisecond digits')
 assert.equal(formatTemporalTime(62_345), '1:02.345', 'the shared presentation formats exact milliseconds')
 assert.equal(typeof TemporalRange, 'function', 'the shared range control remains independently importable')
 

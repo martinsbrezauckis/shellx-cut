@@ -6,6 +6,8 @@ export interface TimelineGestureHudState {
   label: string
   sub?: string
   tone: 'info' | 'warn'
+  /** Asset cards already show a filename below the pointer. */
+  above?: boolean
 }
 
 interface TimelineGestureHudProps {
@@ -26,7 +28,7 @@ export default function TimelineGestureHud({ hud }: TimelineGestureHudProps) {
     let left = hud.x + 14
     let top = hud.y + 16
     if (left + box.width > window.innerWidth - EDGE) left = Math.max(EDGE, hud.x - 14 - box.width)
-    if (top + box.height > window.innerHeight - EDGE) top = Math.max(EDGE, hud.y - 16 - box.height)
+    if (hud.above || top + box.height > window.innerHeight - EDGE) top = Math.max(EDGE, hud.y - 16 - box.height)
     el.style.left = `${left}px`
     el.style.top = `${top}px`
   }, [hud])

@@ -1,16 +1,13 @@
 import type { GreyRule } from '../types'
 
-// Greying rules of WP14 Inspector. Owned by that package lane; ids start with
-// 'inspector.'. A condition another package also has belongs in common.ts.
-// Read the greying contract (GREYING.md) before adding one: most conditions
-// need no rule (the control simply works, the place offers its starting
-// action, or a group sentence covers it).
+// Rules for Inspector use the `inspector.` prefix.
+// Rules shared with other screens live in common.ts.
 export const inspectorGreyRules: readonly GreyRule[] = [
   { id: 'inspector.nothing-to-reset', state: 'not-now', sentence: 'There is nothing to reset.' },
   { id: 'inspector.effect-first', state: 'not-now', sentence: 'This effect is already first.' },
   { id: 'inspector.effect-last', state: 'not-now', sentence: 'This effect is already last.' },
   { id: 'inspector.cleanup-running', state: 'busy', sentence: 'Wait for the voice cleanup to finish.' },
-  // wp14b (colour, video tools, motion, camera, captions, recording zoom, shape, title)
+  // Color, video tools, motion, camera, captions, recording zoom, shape and title
   { id: 'inspector.ring-needs-shape', state: 'not-now', sentence: 'Choose a circle or rounded shape first.' },
   { id: 'inspector.no-grade-to-save', state: 'not-now', sentence: 'Apply a grade to this clip first.', next: { label: 'Open color controls', surface: 'color' } },
   { id: 'inspector.pick-reference', state: 'not-now', sentence: 'Choose a clip to match first.' },

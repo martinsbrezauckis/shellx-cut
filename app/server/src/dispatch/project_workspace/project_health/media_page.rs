@@ -56,8 +56,14 @@ pub(super) fn checked_media_page(
             .expect("asset id came from the current project map");
         let source_available = source_is_available(&store.dir, asset);
         counts.offline += usize::from(!source_available);
-        let proxy = proxy_state(&store.dir, asset_id, asset);
-        let filmstrip = filmstrip_state(&store.dir, asset_id, asset);
+        let (proxy, filmstrip) = if store.project.is_portable_overlay(asset_id) {
+            (DerivedState::NotApplicable, DerivedState::NotApplicable)
+        } else {
+            (
+                proxy_state(&store.dir, asset_id, asset),
+                filmstrip_state(&store.dir, asset_id, asset),
+            )
+        };
         counts.proxy.add(proxy);
         counts.filmstrip.add(filmstrip);
         rows.push(json!({

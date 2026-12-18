@@ -18,48 +18,20 @@
 .sb-dot--closed { background: var(--err); }
 @keyframes sb-pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } } /* ds-allow: opacity a pulse animation of the connecting dot, not a dimmed state */
 
-/* Job pills (.tl-event pattern: orange dot, name, % mono tabular) */
-.sb-env, .sb-conn { flex: none; }
-/* A running-job pill keeps its full text and its cancel button. When the window
-   is too narrow for everything, the export-folder chip shortens its path (down
-   to a readable minimum) and the far right of the bar is cut off, never one chip
-   over another. */
-.sb-job {
-  flex: none;
-  display: flex; align-items: center; gap: var(--space-1_5);
-  background: var(--surface-3); border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-pill); padding: 2px 10px;
-  font-family: var(--mono); font-size: var(--fs-micro); color: var(--ink-2);
-}
-.sb-job-dot {
-  width: 6px; height: 6px; border-radius: var(--radius-round); background: var(--orange);
-  animation: sb-pulse var(--pulse-duration) ease-in-out infinite;
-}
-.sb-job-dot { flex: none; }
-.sb-job-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.sb-job-pct { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; color: var(--ink-3); }
-/* The cancel control is the shared IconButton (its look, hover, focus ring and busy state are the shared ones); only its place is set here. */
+/* Keep every label and action whole. Only the folder path and the reason text
+   of a failed job give way. Badges and buttons own their status and focus paint. */
+.sb-env, .sb-conn, .sb-job, .sb-job > :not(.sb-job-failed-text) { flex: none; }
+.sb-job { display: flex; align-items: center; gap: var(--space-1_5); }
 .sb-job-cancel { width: 24px; height: 24px; flex: none; }
-.sb-job--retry { border-color: color-mix(in srgb, var(--orange) 45%, var(--hairline-2)); }
-/* The pill may not shrink below its title, Details and dismiss controls: only
-   the reason text gives way (ellipsis). With min-width: 0 here, three rows in a
-   busy bar squeezed their pills under their content, so each pill's buttons
-   were covered by the next pill and could not be clicked. */
-.sb-job--failed { border-color: color-mix(in srgb, var(--err) 45%, var(--hairline-2)); flex: none; }
-/* A control inside a pill keeps its whole label: a shared Button would otherwise shrink to "D." (its label ends in an ellipsis when the box is
-   narrower than the label). Only the reason text of a failed note gives way. */
-.sb-job > .ds-btn, .sb-job > .ds-iconbtn, .sb .sb-receipt, .sb .sb-env { flex: none; }
-.sb-job-dot--failed { background: var(--err); animation: none; flex: none; }
-.sb-job-failed-title { flex: none; color: var(--ink); }
 /* The reason text is the one part of a failed note that gives way: it takes the room barFit.ts left for it (--note-text, set by the bar from its
    own measurements) and ends in an ellipsis; its full words are the tooltip of the row and of its buttons. */
 .sb-job-failed-text {
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  max-width: var(--note-text, 0px);
+  max-width: var(--note-text, 0px); /* Keep controls in view until the bar measures the remaining space. */
   color: var(--ink-3);
 }
-/* Measuring probe for one character of the title font; never seen. */
-.sb-probe { position: absolute; visibility: hidden; pointer-events: none; }
+/* Hidden copies keep the measurements independent of the current fit. */
+.sb-probe { position: absolute; visibility: hidden; pointer-events: none; display: grid; justify-items: start; width: max-content; }
 /* The "+N more failed" control is the shared Button; the pill rows set its place. */
 .sb-job-failed-more { flex: none; }
 
@@ -79,18 +51,6 @@
 .sb-output-path {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-
-/* Last receipt chip — click opens RECEIPTS tab */
-.sb-receipt {
-  display: flex; align-items: center; gap: var(--space-1_5);
-  font: var(--fw-bold) var(--fs-micro) var(--mono); letter-spacing: .06em;
-}
-.sb-receipt--pass { color: var(--green); background: var(--green-bg); }
-.sb-receipt--fail { color: var(--err); background: var(--err-bg); }
-.sb-receipt--unmeasured,
-.sb-receipt--waived { color: var(--amber); background: var(--amber-bg); }
-[data-theme="light"] .sb-receipt--waived { color: color-mix(in srgb, var(--amber) 98%, var(--ink)); }
-.sb-receipt--none { color: var(--ink-4); cursor: default; font-weight: var(--fw-regular); }
 
 /* Playhead/selection readout — mono fact */
 .sb-pos { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--ink-3); }

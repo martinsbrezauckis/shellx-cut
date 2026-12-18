@@ -56,13 +56,17 @@ impl ManifestOwner {
                 open_part.accepted_frames
             )));
         }
-        let staging = self.staging.as_ref().ok_or_else(|| {
-            ManifestError::Invalid(
-                "cannot discard without its owned private staging reservation".into(),
-            )
-        })?;
+        let staging_path = self
+            .staging
+            .as_ref()
+            .and_then(crate::staging::PrivateStagingGuard::path)
+            .ok_or_else(|| {
+                ManifestError::Invalid(
+                    "cannot discard without its owned private staging reservation".into(),
+                )
+            })?;
         ensure_staging_is_empty(open_part.encoder_path)?;
-        ensure_staging_is_empty(staging.path())?;
+        ensure_staging_is_empty(&staging_path)?;
         self.append(&Entry::DiscardEmptyOpen { sequence, at_ms })?;
         self.manifest.openings.clear();
         if let Some(staging) = self.staging.take() {

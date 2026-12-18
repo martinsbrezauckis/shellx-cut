@@ -1,3 +1,4 @@
+import { sourceMsAtTimelinePosition, type TimelineSourceWindow } from '../../lib/mediaTime'
 import type { ActiveVideo } from './model'
 
 /** Shared whole-millisecond playhead representation used by App and Preview. */
@@ -134,6 +135,49 @@ export function startsInPlace(paused: boolean, seeking: boolean, readyState: num
 /** Minimum time between published playhead ticks (a clip boundary publishes sooner). */
 export const PLAYBACK_PUBLISH_CADENCE_MS = 32
 
+/** An old layer can remain mounted across a cut while React catches up.
+ * Never seek or restart it against the next placement's clock. */
+export function liveOverlayTargetS(layer: TimelineSourceWindow & { durMs: number }, liveMs: number): number | null {
+  if (liveMs < layer.startMs || liveMs >= layer.startMs + layer.durMs) return null
+  return Math.max(0, sourceMsAtTimelinePosition(layer, liveMs) / 1000)
+}
+
+/** WebKitGTK can deliver video callbacks but publish the playhead a few
+ * ticks late. Seeking for one such reading withdraws both the decoder
+ * picture and the moving copy. Confirm small drift in the same direction
+ * across three publication intervals before disturbing playback. */
+export class OverlayDriftTracker {
+  private direction = 0
+  private since = 0
+
+  constructor(private revision?: string) {}
+
+  reset(revision?: string) {
+    this.direction = 0
+    this.revision = revision
+  }
+
+  needsSeek(behindMs: number, speed: number, now: number, gtk: boolean, revision?: string, lastSeekAt = -Infinity): boolean {
+    const changed = this.revision !== revision
+    const scale = Math.max(1, speed)
+    const drift = Math.abs(behindMs) / scale
+    if (drift <= overlayResyncDriftS() * 1000
+      || (!(gtk && changed) && now - lastSeekAt < MEDIA_RESYNC_INTERVAL_MS)) {
+      this.reset(revision)
+      return false
+    }
+    if (!gtk || changed || drift > MEDIA_START_IN_PLACE_MS) {
+      this.reset(revision)
+      return true
+    }
+    if (this.direction !== Math.sign(behindMs)) {
+      this.direction = Math.sign(behindMs)
+      this.since = now
+    }
+    return now - this.since >= 3 * PLAYBACK_PUBLISH_CADENCE_MS
+  }
+}
+
 /** Continuous wall-clock transport clock for an active playback session.
  *
  * Cuts, gaps, asset swaps, and slow decoders never stop or rewind the timeline
@@ -196,6 +240,31 @@ export function nextPlaybackBoundaryMs(
   if (rate > 0) return video ? video.startMs + video.durMs : nextVideoStartMs
   if (rate < 0) return video ? video.startMs : null
   return null
+}
+
+/** A recovery seek has a deadline for landing and a separate, bounded
+ * window for playback. Never extend either deadline on a repeated sample. */
+export class PlaybackRecovery {
+  landedAt: number | null = null
+  presentedTarget = false
+  private movingAt: number | null = null
+  private readonly seekDeadline: number
+
+  constructor(readonly progressAt: number, private readonly startedAt: number, readonly fromMs: number, wasSeeking: boolean) {
+    this.seekDeadline = startedAt + (wasSeeking ? 2 : 5) * MEDIA_RESYNC_INTERVAL_MS
+  }
+
+  pending(now: number, progressAt: number, movingOriginal: () => boolean): boolean {
+    if (this.landedAt === null) return now < this.seekDeadline
+    // Allow the measured seek cost for playback to begin before reloading.
+    const seekCost = Math.min(this.landedAt - this.startedAt, 2 * MEDIA_RESYNC_INTERVAL_MS)
+    const elapsed = now - this.landedAt
+    if (this.progressAt === progressAt) return elapsed < Math.max(MEDIA_STALL_MS, seekCost)
+    // Let late frames play. Only an original still presenting new pictures
+    // can use the remainder of that budget after the usual drift grace.
+    this.movingAt ??= now
+    return now - this.movingAt < MEDIA_LEAD_MS || (elapsed < seekCost && movingOriginal())
+  }
 }
 
 /** Tracks whether an active media element is advancing close to the live clock

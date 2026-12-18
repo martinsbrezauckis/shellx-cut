@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { callVerb } from '../../lib/client'
 import { useControl } from '../../lib/availability'
 import { Button } from '../../ds/controls'
@@ -13,6 +13,13 @@ export interface TitleEditSectionProps {
 /** Selected title clip editor. Re-renders the placed title in place via title.update. */
 export default function TitleEditSection({ clipId, text }: TitleEditSectionProps) {
   const [draft, setDraft] = useState(text)
+  const pendingSave = useRef<TitleEditSectionProps | null>(null)
+  useLayoutEffect(() => {
+    // A save can finish after more typing. Consume its echo once so undo and redo still replace the draft.
+    const saved = pendingSave.current
+    pendingSave.current = null
+    if (saved?.clipId !== clipId || saved.text !== text) setDraft(text)
+  }, [clipId, text])
   const [note, setNote] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const trimmed = draft.trim()
@@ -25,6 +32,7 @@ export default function TitleEditSection({ clipId, text }: TitleEditSectionProps
     if (!dirty || busy) return
     setBusy(true)
     setNote(null)
+    pendingSave.current = { clipId, text: trimmed }
     const r = await callVerb('title.update', {
       clip: clipId,
       text: trimmed,
@@ -35,6 +43,7 @@ export default function TitleEditSection({ clipId, text }: TitleEditSectionProps
       setNote('Title updated')
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
+      pendingSave.current = null
       setNote(failureText(r, 'The title could not be updated. Try again.'))
     }
     setTimeout(() => setNote(null), 4000)

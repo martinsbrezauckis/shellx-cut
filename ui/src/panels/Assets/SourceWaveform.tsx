@@ -7,6 +7,8 @@ import {
   useState,
 } from 'react'
 import { getWaveform, type Waveform } from '../../lib/client'
+import { formatTemporalTime as formatTime } from '../../lib/formatTemporalTime'
+import { useCanvasTheme } from '../../lib/useCanvasTheme'
 
 const SEEK_STEP_MS = 1_000
 const SEEK_LARGE_STEP_MS = 5_000
@@ -27,14 +29,6 @@ function clamp(value: number, max: number): number {
   return Math.max(0, Math.min(max, Math.round(value)))
 }
 
-function formatTime(ms: number): string {
-  const total = Math.max(0, Math.round(ms))
-  const minutes = Math.floor(total / 60_000)
-  const seconds = Math.floor((total % 60_000) / 1_000)
-  const millis = total % 1_000
-  return `${minutes}:${String(seconds).padStart(2, '0')}.${String(millis).padStart(3, '0')}`
-}
-
 /**
  * A display-only projection of the server-owned audio peaks. Seeking changes
  * the actual Source Monitor media element through the parent callback; it does
@@ -44,6 +38,7 @@ export default function SourceWaveform({ asset, durationMs, currentMs, inMs, out
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [wave, setWave] = useState<Waveform | null | undefined>(undefined)
   const [width, setWidth] = useState(0)
+  const theme = useCanvasTheme()
   const sourceMs = Math.max(0, wave?.source_ms ?? durationMs)
   const isSeekable = sourceMs > 0
   const state = wave === undefined ? 'loading' : wave ? 'ready' : 'unavailable'
@@ -91,9 +86,11 @@ export default function SourceWaveform({ asset, durationMs, currentMs, inMs, out
     const mid = height / 2
     const amplitude = Math.max(1, mid - 4)
 
-    ctx.fillStyle = 'rgba(94, 234, 212, 0.09)'
+    const css = getComputedStyle(canvas)
+    const color = (name: string) => css.getPropertyValue(name).trim() || css.color
+    ctx.fillStyle = color('--green-bg')
     ctx.fillRect(inX, 0, Math.max(1, outX - inX), height)
-    ctx.strokeStyle = 'rgba(94, 234, 212, 0.62)'
+    ctx.strokeStyle = color('--clip-strip-audio')
     ctx.lineWidth = 1
     ctx.beginPath()
     for (let x = 0; x < width; x += 1) {
@@ -109,23 +106,18 @@ export default function SourceWaveform({ asset, durationMs, currentMs, inMs, out
     }
     ctx.stroke()
 
-    ctx.lineWidth = 1
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.95)'
-    for (const mark of [inX, outX]) {
-      ctx.beginPath()
-      ctx.moveTo(mark + 0.5, 0)
-      ctx.lineTo(mark + 0.5, height)
-      ctx.stroke()
-    }
-    const currentX = position(currentMs)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'
-    ctx.lineWidth = 2
-    ctx.beginPath()
-    ctx.moveTo(currentX + 0.5, 0)
-    ctx.lineTo(currentX + 0.5, height)
-    ctx.stroke()
+    // A one-pixel gutter keeps the marks visible where they cross tall peaks.
+    const marks = [Math.min(inX, width - 1), Math.min(outX, width - 1)]
+    const playhead = Math.max(0, Math.min(position(currentMs) - 1, width - 2))
+    ctx.fillStyle = color('--surface-3')
+    for (const x of marks) ctx.fillRect(x - 1, 0, 3, height)
+    ctx.fillRect(playhead - 1, 0, 4, height)
+    ctx.fillStyle = color('--amber')
+    for (const x of marks) ctx.fillRect(x, 0, 1, height)
+    ctx.fillStyle = color('--ink')
+    ctx.fillRect(playhead, 0, 2, height)
     ctx.restore()
-  }, [currentMs, inMs, outMs, sourceMs, wave, width])
+  }, [currentMs, inMs, outMs, sourceMs, theme, wave, width])
 
   const seekAtPointer = (event: PointerEvent<HTMLDivElement>) => {
     if (!isSeekable) return
@@ -182,7 +174,7 @@ export default function SourceWaveform({ asset, durationMs, currentMs, inMs, out
       </div>
       <div className="source-waveform__legend" id="source-waveform-help">
         <span>Audio waveform</span>
-        <span className="source-waveform__range">Amber marks show In and Out · White line is current</span>
+        <span className="source-waveform__range">Amber marks show In and Out · Thick line is current</span>
         <span className="source-waveform__status" data-cut-source-waveform-status aria-live="polite">{status}</span>
       </div>
     </section>

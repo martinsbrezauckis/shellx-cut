@@ -11,16 +11,26 @@ import {
   isManualFrontendMessage,
   manualPostMessageTargetOrigin,
 } from './protocol'
+import { List, nextRowIndex, Row } from '../ds/containers'
+import { Kbd } from '../ds/controls'
+import { Notice, type NoticeTone } from '../ds/feedback'
 import { TextField } from '../ds/inputs'
 import './manual-shell.css'
 
 type RevealStatus =
-  | { kind: 'idle'; text: string }
   | { kind: 'pending'; text: string }
   | { kind: 'shown'; text: string }
   | { kind: 'surface-only'; text: string }
   | { kind: 'unavailable'; text: string }
   | { kind: 'missing'; text: string }
+
+const REVEAL_TONE: Record<RevealStatus['kind'], NoticeTone> = {
+  pending: 'running',
+  shown: 'success',
+  'surface-only': 'info',
+  unavailable: 'warning',
+  missing: 'error',
+}
 
 const DEFAULT_FEATURE_ID = MANUAL_FEATURES[0]?.id ?? ''
 
@@ -62,7 +72,7 @@ function displayGroup(group: string): string {
 }
 
 function initialRevealStatus(): RevealStatus {
-  return { kind: 'idle', text: 'Select a feature to locate it in Cut.' }
+  return { kind: 'pending', text: 'Opening the editor…' }
 }
 
 export default function ManualShell() {
@@ -91,7 +101,7 @@ export default function ManualShell() {
 
   const postReveal = useCallback((featureId: string) => {
     if (!embeddedReady) {
-      setRevealStatus({ kind: 'pending', text: 'Opening the editor…' })
+      setRevealStatus(initialRevealStatus())
       return
     }
 
@@ -175,7 +185,7 @@ export default function ManualShell() {
         pendingReveals.current.delete(event.data.requestId)
         if (featureId !== selectedId || event.data.featureId !== selectedId) return
 
-        const defaultText: Record<Exclude<RevealStatus['kind'], 'idle' | 'pending'>, string> = {
+        const defaultText: Record<Exclude<RevealStatus['kind'], 'pending'>, string> = {
           shown: 'Opened and highlighted in the editor.',
           'surface-only': 'Opened the nearest editor surface.',
           unavailable: 'This entry explains a capability without one editor control.',
@@ -205,22 +215,13 @@ export default function ManualShell() {
     return () => window.removeEventListener('keydown', focusSearch)
   }, [])
 
-  const moveFocus = (event: React.KeyboardEvent<HTMLButtonElement>, featureId: string) => {
-    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-cut-manual-feature]')]
-    const index = buttons.findIndex((button) => button.dataset.cutManualFeature === featureId)
-    if (index < 0) return
-    const nextIndex = event.key === 'Home'
-      ? 0
-      : event.key === 'End'
-        ? buttons.length - 1
-        : event.key === 'ArrowDown'
-          ? Math.min(index + 1, buttons.length - 1)
-          : event.key === 'ArrowUp'
-            ? Math.max(index - 1, 0)
-            : index
-    if (nextIndex === index && !['Home', 'End', 'ArrowDown', 'ArrowUp'].includes(event.key)) return
+  // The keyboard moves through the whole filtered index, including across group boundaries.
+  const moveFocus = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (!['Home', 'End', 'ArrowDown', 'ArrowUp'].includes(event.key)) return
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-cut-manual-feature]')]
+    const next = nextRowIndex(rows.length, rows.indexOf(event.currentTarget), event.key)
     event.preventDefault()
-    buttons[nextIndex]?.focus()
+    rows[next]?.focus()
   }
 
   if (!selectedFeature) return null
@@ -239,6 +240,7 @@ export default function ManualShell() {
             data-cut-manual-search
             type="search"
             aria-label="Search the manual"
+            aria-keyshortcuts="/"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
@@ -250,33 +252,34 @@ export default function ManualShell() {
             placeholder="Find a tool or workflow"
             autoComplete="off"
           />
-          <kbd aria-hidden="true">/</kbd>
+          <span aria-hidden="true"><Kbd keys="/" /></span>
         </div>
 
         <nav className="manual-shell__index" aria-label="Feature index" data-cut-manual-index>
           {groupedFeatures.length > 0 ? groupedFeatures.map(([group, features]) => (
             <section className="manual-shell__group" key={group} aria-labelledby={`manual-group-${group}`}>
               <h2 id={`manual-group-${group}`}>{displayGroup(group)}</h2>
-              <ul>
+              <List labelledBy={`manual-group-${group}`} roving={false}>
                 {features.map((feature) => {
                   const selected = feature.id === selectedFeature.id
                   return (
                     <li key={feature.id}>
-                      <button
-                        type="button"
+                      <Row
+                        as="div"
+                        role="button"
+                        rowKey={feature.id}
                         data-cut-manual-feature={feature.id}
-                        className={selected ? 'is-selected' : undefined}
+                        selected={selected}
                         aria-current={selected ? 'page' : undefined}
-                        onClick={() => activateFeature(feature.id)}
-                        onKeyDown={(event) => moveFocus(event, feature.id)}
-                      >
-                        <span>{feature.label}</span>
-                        <small>{feature.where}</small>
-                      </button>
+                        primary={feature.label}
+                        secondary={feature.where}
+                        onActivate={() => activateFeature(feature.id)}
+                        onKeyDown={moveFocus}
+                      />
                     </li>
                   )
                 })}
-              </ul>
+              </List>
             </section>
           )) : (
             <p className="manual-shell__empty">No manual entries match “{query}”.</p>
@@ -297,9 +300,9 @@ export default function ManualShell() {
               <dd>{selectedFeature.api}</dd>
             </div>
           </dl>
-          <p className={`manual-shell__reveal-status is-${revealStatus.kind}`} role="status">
+          <Notice tone={REVEAL_TONE[revealStatus.kind]} form="compact">
             {revealStatus.text}
-          </p>
+          </Notice>
         </section>
       </aside>
 

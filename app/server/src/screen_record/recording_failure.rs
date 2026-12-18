@@ -1,5 +1,6 @@
 //! What a failed recording tells the person and the agent.
 
+use cut_core::CutError;
 use record_capture::{CaptureReadinessState, CaptureReadinessStatus};
 use record_core::RecordError;
 use record_recovery::{RecoveryReceipt, RecoveryState};
@@ -123,8 +124,32 @@ pub(super) fn log_recording_tool_failure(capture_id: Option<&str>, kind: &str) {
     tracing::warn!(capture_id = %capture_id, kind = %kind, "recording video tool failed");
 }
 
+/// A native RecordError may contain an OS path or framework message. Keep its
+/// stable code for clients, but give public replies only Cut-owned sentences.
+pub fn record_err(e: RecordError) -> CutError {
+    #[cfg(windows)]
+    if e.code == record_core::error_codes::FFMPEG {
+        log_recording_tool_failure(None, &e.code);
+    }
+    let public_code = match e.code.as_str() {
+        "screen_share_cancelled" | "screen_share_denied" | "permission_denied" => e.code.as_str(),
+        record_capture::VIDEO_ENCODER_UNAVAILABLE => record_capture::VIDEO_ENCODER_UNAVAILABLE,
+        record_core::error_codes::CONFLICT => cut_core::error_codes::CONFLICT,
+        record_core::error_codes::NOT_FOUND => record_core::error_codes::NOT_FOUND,
+        record_core::error_codes::INVALID_ARGS => record_core::error_codes::INVALID_ARGS,
+        record_core::error_codes::IO => record_core::error_codes::IO,
+        record_core::error_codes::FFMPEG => record_core::error_codes::FFMPEG,
+        record_core::error_codes::CAPTURE => record_core::error_codes::CAPTURE,
+        record_core::error_codes::UNIMPLEMENTED => record_core::error_codes::UNIMPLEMENTED,
+        record_core::error_codes::GUARDRAIL => record_core::error_codes::GUARDRAIL,
+        _ => record_core::error_codes::CAPTURE,
+    };
+    let (message, cause, action) = public_error_parts(&e);
+    CutError::new(public_code, message, cause).with_suggested_action(action)
+}
+
 /// Map a native RecordError into fixed, path-free Cut sentences (heading, cause, next step).
-pub(super) fn public_error_parts(e: &RecordError) -> (&'static str, &'static str, &'static str) {
+fn public_error_parts(e: &RecordError) -> (&'static str, &'static str, &'static str) {
     match e.code.as_str() {
         record_core::error_codes::CAPTURE if nothing_recorded(e) => (
             NOTHING_RECORDED,
@@ -153,6 +178,20 @@ pub(super) fn public_error_parts(e: &RecordError) -> (&'static str, &'static str
             "The video encoder is unavailable.",
             "No compatible video encoder was available for this recording.",
             "Choose an available video encoder and start again.",
+        ),
+        record_core::error_codes::CONFLICT
+            if e.message == record_capture::WGC_REAPER_ACTIVE_MESSAGE =>
+        {
+            (
+                record_capture::WGC_REAPER_ACTIVE_MESSAGE,
+                record_capture::WGC_REAPER_ACTIVE_CAUSE,
+                record_capture::WGC_REAPER_ACTIVE_ACTION,
+            )
+        }
+        record_core::error_codes::CONFLICT => (
+            "Another recording is still finishing.",
+            "The previous recording has not finished closing yet.",
+            "Wait for the earlier recording to finish, or restart Cut.",
         ),
         record_core::error_codes::FFMPEG => (
             "The video tool could not finish the recording.",

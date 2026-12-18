@@ -209,7 +209,7 @@ fn the_notice_is_one_fixed_sentence_about_what_cut_checked() {
     );
 }
 
-// Round 4: the checked status view must not repeat the journal's own claims
+// The checked status view must not repeat the journal's own claims
 // once a check has failed (counts, state, the named result file).
 
 fn status_of(root: &Path) -> crate::CaptureRecoveryStatus {

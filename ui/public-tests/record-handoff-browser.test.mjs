@@ -472,7 +472,7 @@ test('an early Stop says nothing was recorded and how to record, with no recover
 })
 
 // The environment report's operating system reaches Record through the fixture's `os` query value. Only
-// macOS asks for Audio Capture permission, so only macOS may read that sentence under Test system audio.
+// macOS asks for Audio Capture permission, so only macOS may read that sentence under Test computer sound.
 for (const [os, search] of [['linux', '?os=linux'], ['windows', '?os=windows'], ['not yet known', '']]) {
   test(`the system audio hint has no macOS sentence when the system is ${os}`, async t => {
     const { page, errors } = await fixture(t, null, doctor, false, null, search)
@@ -664,11 +664,11 @@ test('a paused take says the time in plain words and the preview says it is paus
 
 test('a recording marker shows a temporary confirmation inside live controls for about two seconds', async t => {
   const { page, errors } = await fixture(t, quickPreset, doctor, true)
-  await page.locator('[data-cut-action="record-start"]').click()
-  await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'recording')
-
-  await page.locator('[data-cut-action="record-marker"]').click()
+  const pause = page.locator('[data-cut-action="record-pause-resume"]')
   const confirmation = page.locator('[data-cut-rec-live-controls] [data-cut-rec-marker-feedback]')
+  await page.locator('[data-cut-action="record-start"]').click()
+  await pause.waitFor()
+  await page.locator('[data-cut-action="record-marker"]').click()
   await confirmation.waitFor({ timeout: 2000 })
   assert.match(await confirmation.textContent(), /^Marker added at 0:\d{2}$/)
   assert.equal(await confirmation.getAttribute('role'), 'status')
@@ -683,16 +683,50 @@ test('a recording marker shows a temporary confirmation inside live controls for
     assert.ok(style.w > 0 && style.h > 0, `${theme}: marker confirmation is visibly laid out`)
     assert.notEqual(style.color, style.bg, `${theme}: marker confirmation has distinct ink vs background`)
   }
-
   await page.waitForTimeout(2400)
   assert.equal(await confirmation.count(), 0, 'the marker confirmation clears after about two seconds')
-
-  // F12 routes through the same live-controls confirmation and clears immediately when recording stops.
+  const target = await pause.boundingBox()
+  assert.ok(target, 'Pause is visible before F12')
   await page.keyboard.press('F12')
   await confirmation.waitFor({ timeout: 2000 })
   assert.match(await confirmation.textContent(), /^Marker added at 0:\d{2}$/)
+  assert.deepEqual(await pause.boundingBox(), target, 'F12 must leave Pause under the pointer')
   await page.locator('[data-test-stop]').click()
   await page.waitForFunction(() => document.querySelector('[data-cut-rec-result-view]'))
   assert.equal(await confirmation.count(), 0, 'marker confirmation clears cleanly when capture stops')
+  assert.deepEqual(errors, [])
+})
+
+test('quiet system audio keeps its saved track and warns without guessing why', async t => {
+  const preset = { ...quickPreset, systemAudio: true }
+  const note = 'System audio was silent or very quiet in the parts Cut checked. If you expected sound, play something and run Test system audio.'
+  const { page, errors } = await fixture(t, preset, doctor, false, name => {
+    if (name === 'screen_record.status') return { ok: true, result: {
+      capture_id: 'capture-fixture', ready: true, terminal: false, since_first_screen_frame_ms: 0,
+      audio_meters: {
+        microphone: { state: 'not_requested', stale: true },
+        system_audio: { state: 'live', stale: false, peak_dbfs: -90, rms_dbfs: -96 },
+      },
+    } }
+    if (name === 'screen_record.stop') return { ok: true, result: {
+      capture_id: 'capture-fixture', raw_path: '/fixture/raw.mp4', raw_has_system: true,
+      raw_streams: { screen: '/fixture/source.mp4', system: '/fixture/system.wav' }, notes: [note],
+    } }
+  })
+  assert.equal(await page.locator('[data-cut-rec-system-audio-toggle]').innerText(), 'Computer sound')
+  assert.equal(await page.getByRole('switch', { name: 'Computer sound', exact: true }).isChecked(), true)
+  assert.equal(await page.locator('[data-cut-action="record-system-audio-probe"]').innerText(), 'Test computer sound')
+  await page.locator('[data-cut-action="record-start"]').click()
+  const meter = page.locator('[data-cut-rec-audio-meter="system audio"]')
+  await meter.waitFor({ timeout: 5000 })
+  assert.match(await meter.innerText(), /Computer sound[\s\S]*silent or very quiet/i)
+  assert.equal(await meter.getByRole('meter', { name: 'Computer sound level' }).isVisible(), true)
+  await page.locator('[data-test-stop]').click()
+  const saved = page.locator('[data-cut-rec-result="saved"]')
+  await saved.waitFor({ timeout: 5000 })
+  assert.match(await saved.innerText(), /Computer sound was silent or very quiet in the parts Cut checked\. If you expected sound, play something and run Test computer sound\./)
+  await saved.locator('[data-cut-action="record-details-toggle"]').click()
+  assert.match(await saved.innerText(), /Screen · Computer sound\. Computer sound track saved/)
+  assert.doesNotMatch(await saved.innerText(), /sound was captured|permission denied/i)
   assert.deepEqual(errors, [])
 })

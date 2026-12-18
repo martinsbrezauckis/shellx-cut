@@ -1,22 +1,16 @@
 // panels/Review/Receipts.tsx — the Render history & checks tab: RenderReceipt cards
-// Verdict banner readable across the room (`6/6 PASS` /
-// `2 FAILED` / amber `CHECKING…`); check rows with status dot + key metric;
-// click row → expandable evidence block with measured values and CLICKABLE
-// timecode seek links (evidence is data, never prose-only).
+// Shared verdict, export details and check disclosures with timecode seek links.
 // Profile-aware battery: checks waived by a footage profile render WAIVED
 // (amber-muted — never green; measured outcome shown), and the
 // `footage_profile` entry renders as a metadata row, not a check row.
-// Judge (verify.judge): completed → verdict badge (pass=green / fail=red /
-// needs_review=amber) + confidence + backend/cost line + issues with seek
-// links; not_run → dashed-amber stub (a stub never looks like a pass, rule 3);
-// error → red line with the cause.
+// A visual review has its own verdict and never changes the measured result.
 // Callers: Review/index.tsx. Deps: ./shared, lib/client types.
 
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import { editorMedia } from '../../lib/editorMedia'
 import { exportUrl as sharedExportUrl } from '../../lib/client'
 import type { CheckResult, JudgeEnvelope, JudgeIssue, RenderReceipt } from '../../lib/client'
-import { Icon } from '../../icons'
+import { Card, Disclosure, FactList, List, Row } from '../../ds/containers'
 import { TemporalPoint } from '../../components/TemporalNavigation'
 import { dispatchVerb, fmtDur, fmtTc } from './shared'
 import { ExportCheckReceiptList, summarizeExportChecks } from '../../components/exportChecks'
@@ -26,8 +20,8 @@ import { encodeLine } from './encodeLine'
 import { isNotApplicable, notApplicable } from '../../lib/checkApplicability'
 import { unmeasuredReason } from '../../statusbar/receiptSummary'
 import { useControl } from '../../lib/availability'
-import { Button } from '../../ds/controls'
-import { EmptyState } from '../../ds/feedback'
+import { Badge, Button } from '../../ds/controls'
+import { EmptyState, Notice, type NoticeTone } from '../../ds/feedback'
 import { checkLabel, senseLabel } from './reviewText'
 import { Hint } from '../../components/Hint'
 import { outputDirectoryForPath } from '../../lib/exportDestination'
@@ -111,31 +105,36 @@ function gatingChecks(r: RenderReceipt): CheckResult[] {
   return (r.checks ?? []).filter((c) => c.name !== 'footage_profile')
 }
 
-function verdictOf(r: RenderReceipt): { label: string; kind: 'pass' | 'fail' | 'pending' | 'unmeasured' } {
+function verdictOf(r: RenderReceipt): { label: string; tone: NoticeTone } {
+  const listed = r.export_checks ? summarizeExportChecks(r.export_checks, 'finished_file') : null
+  if (listed) {
+    const tone = listed.mark === 'fine' ? 'success' : listed.mark === 'not_checked' ? 'warning' : 'error'
+    return { label: listed.text, tone }
+  }
   // Checks that do not apply to this export are counted apart, never as a pass.
   const notApplicableCount = gatingChecks(r).filter(isNotApplicable).length
   const na = notApplicableCount > 0 ? ` · ${notApplicableCount} N/A` : ''
   const checks = gatingChecks(r).filter((c) => !isNotApplicable(c))
-  if (checks.length === 0 && notApplicableCount > 0) return { label: `${notApplicableCount} N/A`, kind: 'pending' }
+  if (checks.length === 0 && notApplicableCount > 0) return { label: `${notApplicableCount} N/A`, tone: 'warning' }
   const pending = checks.filter((c) => typeof c.pass !== 'boolean').length
   const unmeasured = checks.filter(isUnmeasured).length
   const failed = checks.filter((c) => c.pass === false && !isUnmeasured(c)).length
-  if (pending > 0 || checks.length === 0) return { label: 'CHECKING…', kind: 'pending' }
+  if (pending > 0 || checks.length === 0) return { label: 'CHECKING…', tone: 'running' }
   if (failed > 0) {
     return {
       label: `${failed} FAILED${unmeasured > 0 ? ` · ${unmeasured} UNMEASURED` : ''}`,
-      kind: 'fail',
+      tone: 'error',
     }
   }
-  if (unmeasured > 0) return { label: `${unmeasured} UNMEASURED`, kind: 'unmeasured' }
+  if (unmeasured > 0) return { label: `${unmeasured} UNMEASURED`, tone: 'warning' }
   const waived = checks.filter((c) => waiverOf(c)).length
   const allWaived = waived === checks.length
   // Waivers don't break the aggregate, but the banner must not read as green PASS.
-  if (allWaived) return { label: `${waived} WAIVED`, kind: 'pending' }
-  if (waived > 0) return { label: `${checks.length - waived}/${checks.length} PASS · ${waived} waived`, kind: 'pending' }
+  if (allWaived) return { label: `${waived} WAIVED`, tone: 'warning' }
+  if (waived > 0) return { label: `${checks.length - waived}/${checks.length} PASS · ${waived} waived`, tone: 'warning' }
   return {
     label: `${checks.length}/${checks.length} PASS${na}`,
-    kind: 'pass',
+    tone: 'success',
   }
 }
 
@@ -183,16 +182,13 @@ function checksTime(ts: string | undefined): string {
 }
 
 function ReceiptCard({ receipt, onSeek }: CardProps) {
-  const cardId = useId()
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
-  const [folderNote, setFolderNote] = useState('')
+  const [folderNote, setFolderNote] = useState<{ message: string; failed: boolean } | null>(null)
   const [openingFolder, setOpeningFolder] = useState(false)
-  // With the export check list the headline is the list's own summary, so the card says it once.
-  const listed = receipt.export_checks ? summarizeExportChecks(receipt.export_checks, 'finished_file') : null
-  const v = listed
-    ? { label: listed.text, kind: (listed.mark === 'fine' ? 'pass' : listed.mark === 'not_checked' ? 'unmeasured' : 'fail') as 'pass' | 'unmeasured' | 'fail' }
-    : verdictOf(receipt)
+  const verdict = verdictOf(receipt)
   const profileEntry = (receipt.checks ?? []).find((c) => c.name === 'footage_profile')
   const encode = encodeLine(receipt)
   const notMeasured = receipt.export_checks ? null : unmeasuredReason(gatingChecks(receipt))
@@ -202,47 +198,37 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
   const download = useControl('receipt-download', { 'review.no-output-file': !downloadUrl })
 
   return (
-    <div className={`rr-rc rr-rc--${v.kind}`} data-cut-receipt={receipt.render_id}>
-      {/* banner: the across-the-room verdict */}
-      <div className={`rr-rc__banner rr-rc__banner--${v.kind}`}>{v.label}</div>
-      {/* The engine's verdict in words: which checks failed, what that means,
-          the way forward. Shown only when something did not pass. */}
-      {(receipt.outcome?.verdict === 'problems' || receipt.outcome?.verdict === 'warnings') && (
-        <div
-          className="rr-rc__encode-note"
-          role="status"
-          data-cut-receipt-outcome={receipt.render_id}
-          data-cut-receipt-verdict={receipt.outcome.verdict}
-        >
-          {receipt.outcome.summary}
-          {receipt.outcome.action ? ` ${receipt.outcome.action}` : ''}
-        </div>
-      )}
+    <Card className="rr-rc" data-cut-receipt={receipt.render_id}>
+      <Notice title={verdict.label} live="off" tone={verdict.tone}>
+        {(receipt.outcome?.verdict === 'problems' || receipt.outcome?.verdict === 'warnings') && (
+          <span role="status" data-cut-receipt-outcome={receipt.render_id} data-cut-receipt-verdict={receipt.outcome.verdict}>
+            {receipt.outcome.summary}
+            {receipt.outcome.action ? ` ${receipt.outcome.action}` : ''}
+          </span>
+        )}
+      </Notice>
       {notMeasured && (
-        <div className="rr-rc__encode-note" data-cut-receipt-not-measured={receipt.render_id}>
+        <Notice tone="warning" data-cut-receipt-not-measured={receipt.render_id}>
           Not measured: {notMeasured}.
           {/not installed/.test(notMeasured) && ' Choose Install captions in Settings to measure these checks.'}
-        </div>
+        </Notice>
       )}
       <div className="rr-rc__meta">
-        {receipt.render_id} · {fmtDur(receipt.duration_ms)} · {receipt.preset} ·{' '}
-        {receipt.output_hash?.replace(/^sha256:/, '').slice(0, 10)}
-        {/* The rendered VIDEO is the deliverable — give it a one-click download.
-            render.final writes exports/<id>.mp4, served (fenced) on /api/export/*. */}
-        {' '}
+        <span>{fmtDur(receipt.duration_ms)}</span>
         <Button
           variant="link"
           size="sm"
           data-cut-action="receipt-download"
           data-cut-receipt-download={receipt.render_id}
-          availability={download}
+          availability={download} busy={downloading}
           tooltip="Download the rendered video (.mp4)"
           onClick={() => {
             if (!downloadUrl) return
             setDownloadError(null)
+            setDownloading(true)
             void editorMedia.download(downloadUrl, `${receipt.render_id}.mp4`).catch((error) => {
               setDownloadError(error instanceof Error ? error.message : 'Cut could not download this video. Try again.')
-            })
+            }).finally(() => setDownloading(false))
           }}
         >
           Download video
@@ -250,25 +236,36 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
         {folder && (
           <Button variant="link" size="sm" data-cut-action="receipt-export-folder" data-cut-receipt-export-folder={receipt.render_id} busy={openingFolder}
             onClick={() => void (async () => {
-              setFolderNote('')
-              if (isTauri()) {
-                setOpeningFolder(true)
-                try {
+              setFolderNote(null)
+              setOpeningFolder(true)
+              try {
+                if (isTauri()) {
                   const reply = await revealExportFolder(receipt.render_id)
-                  setFolderNote(reply.message)
-                } finally { setOpeningFolder(false) }
-              } else {
-                try { await writeClipboardText(folder); setFolderNote('Export folder path copied.') }
-                catch { setFolderNote('Could not copy the path. Select the path in this receipt and copy it instead.') }
-              }
+                  setFolderNote({ message: reply.message, failed: reply.status === 'refused' })
+                } else {
+                  await writeClipboardText(folder)
+                  setFolderNote({ message: 'Export folder path copied.', failed: false })
+                }
+              } catch {
+                setDetailsOpen(true)
+                setFolderNote({ message: 'Could not copy the path. Select the folder in Export details and copy it instead.', failed: true })
+              } finally { setOpeningFolder(false) }
             })()}>
             {isTauri() ? 'Show in folder' : 'Copy folder path'}
           </Button>
         )}
-        {downloadError && <span role="alert" data-cut-receipt-download-error>{downloadError}</span>}
       </div>
-      {folder && <code className="rr-rc__folder" data-cut-receipt-folder-path={receipt.render_id}>{folder}</code>}
-      {folderNote && <p role="status" data-cut-receipt-folder-note={receipt.render_id}>{folderNote}</p>}
+      {downloadError && <Notice tone="error" live="assertive" data-cut-receipt-download-error>{downloadError}</Notice>}
+      {folderNote && <Notice tone={folderNote.failed ? 'error' : 'success'} data-cut-receipt-folder-note={receipt.render_id}>{folderNote.message}</Notice>}
+      <Disclosure title="Export details" variant="details" keepMounted open={detailsOpen} onOpenChange={setDetailsOpen}
+        data-cut-receipt-details={receipt.render_id}>
+        <FactList items={[
+          { label: 'Render ID', value: receipt.render_id, mono: true },
+          { label: 'Preset', value: receipt.preset },
+          ...(receipt.output_hash ? [{ label: 'File hash', value: receipt.output_hash, mono: true }] : []),
+          ...(folder ? [{ label: 'Folder', value: <span className="rr-rc__folder" data-cut-receipt-folder-path={receipt.render_id}>{folder}</span>, mono: true }] : []),
+        ]} />
+      </Disclosure>
       {encode && (
         <div className="rr-rc__encode" data-cut-receipt-encode={receipt.render_id}>
           <span>{encode.text}</span>
@@ -288,10 +285,10 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
             </span>
           )}
           {encode.detail && (
-            <details className="rr-rc__encode-detail">
-              <summary data-cut-action="receipt-encode-detail-toggle">Technical detail</summary>
+            <Disclosure variant="details" title="Technical detail" keepMounted
+              data-cut-action="receipt-encode-detail-toggle" className="rr-rc__encode-detail">
               <code>{encode.detail}</code>
-            </details>
+            </Disclosure>
           )}
         </div>
       )}
@@ -320,24 +317,24 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
           const state = na ? 'na' : unmeasured ? 'unmeasured' : waiver ? 'waived' : typeof c.pass !== 'boolean' ? 'pending' : c.pass ? 'pass' : 'fail'
           const metric = keyMetric(c)
           const isOpen = expanded === c.name
-          const evidenceId = `${cardId}-check-${c.name}`
+          const hint = na ? `Not applicable: ${na.reason}` : undefined
           const seeks = isOpen ? collectSeeks(c.evidence) : []
           return (
-            <div key={c.name} className={`rr-check rr-check--${state}`} data-cut-check={c.name} data-cut-check-state={state}>
-              <Hint as="button" type="button" className="rr-check__row" data-cut-receipt-check-toggle={c.name} aria-expanded={isOpen} aria-controls={evidenceId} tip={na ? `Not applicable: ${na.reason}` : undefined} onClick={() => setExpanded(isOpen ? null : c.name)}>
-                <span className={`rr-dot rr-dot--${state}`} />
-                <span className="rr-check__name" data-cut-check-name={c.name}>{checkLabel(c.name)}</span>
-                {/* a waived row always shows what was actually measured */}
-                {waiver && (
-                  <span className={`rr-check__measured rr-check__measured--${waiver.measured_pass ? 'pass' : 'fail'}`}>
-                    measured {waiver.measured_pass ? 'PASS' : 'FAIL'}
-                  </span>
-                )}
-                {metric && <span className="rr-check__metric">{metric}</span>}
-                <span className={`rr-check__state rr-check__state--${state}`}>{state === 'na' ? 'N/A' : state.toUpperCase()}</span>
-              </Hint>
+            <Disclosure key={c.name} wrapTitle keepMounted open={isOpen} onOpenChange={(open) => setExpanded(open ? c.name : null)}
+              data-cut-receipt-check-toggle={c.name} tooltip={hint} data-cut-hint={hint}
+              containerProps={{ 'data-cut-check': c.name, 'data-cut-check-state': state }}
+              bodyProps={{ 'data-cut-evidence': isOpen ? c.name : undefined }}
+              title={<>
+                <span data-cut-check-name={c.name}>{checkLabel(c.name)}</span>
+                {metric && ` · ${metric}`}{waiver && ' '}
+                {waiver && <Badge status={waiver.measured_pass ? 'neutral' : 'error'}>measured {waiver.measured_pass ? 'PASS' : 'FAIL'}</Badge>}
+              </>}
+              summary={<Badge status={na ? 'neutral' : state === 'pass' ? 'success' : state === 'fail' ? 'error' : 'review'}>
+                {na ? 'N/A' : state.toUpperCase()}
+              </Badge>}
+            >
               {isOpen && (
-                <div id={evidenceId} className="rr-check__evidence" data-cut-evidence={c.name}>
+                <>
                   {na && (
                     <div className="rr-check__na-note" data-cut-check-not-applicable={c.name}>
                       Does not apply to this export: {na.reason}
@@ -356,7 +353,6 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
                         <TemporalPoint
                           key={`${s.label}-${i}`}
                           atMs={s.ms}
-                          className="rr-seek"
                           data={{ 'data-cut-seek': String(s.ms) }}
                           onActivate={onSeek}
                         >
@@ -368,14 +364,14 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
                   <pre className="rr-check__json">
                     {JSON.stringify(unmeasured ? { details: c.details, evidence: c.evidence } : c.evidence ?? c.details ?? null, null, 1)}
                   </pre>
-                </div>
+                </>
               )}
-            </div>
+            </Disclosure>
           )
         })}
       </div>
       <JudgeSection judge={receipt.judge} onSeek={onSeek} />
-    </div>
+    </Card>
   )
 }
 
@@ -419,7 +415,6 @@ function ProfileRow({ entry }: { entry: CheckResult }) {
 
 function JudgeSection({ judge, onSeek }: { judge: JudgeEnvelope | null | undefined; onSeek: (atMs: number) => void }) {
   const [open, setOpen] = useState(false)
-  const bodyId = useId()
   if (!judge || judge.status === 'not_run') {
     // D42: no completed review: one sentence and the step (the review is asked for on the Quality checks tab).
     return (
@@ -450,7 +445,7 @@ function JudgeSection({ judge, onSeek }: { judge: JudgeEnvelope | null | undefin
     )
   }
   const verdict = review.verdict
-  const vKind = verdict === 'pass' ? 'pass' : verdict === 'fail' ? 'fail' : 'review'
+  const status = verdict === 'pass' ? 'success' : verdict === 'fail' ? 'error' : 'review'
   const issues = review.issues ?? []
   // backend/cost line: model · frames · senses · $cost · wall time
   const b = judge.backend
@@ -466,39 +461,38 @@ function JudgeSection({ judge, onSeek }: { judge: JudgeEnvelope | null | undefin
     .join(' · ')
 
   return (
-    <div className="rr-judge" data-cut-judge={verdict}>
-      <button type="button" className="rr-judge__head" data-cut-receipt-judge-toggle aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((o) => !o)}>
-        <span className={`rr-judge__badge rr-judge__badge--${vKind}`}>
-          Visual review: {verdict === 'needs_review' ? 'NEEDS REVIEW' : verdict.toUpperCase()}
-        </span>
-        {typeof review.confidence === 'number' && (
-          <span className="rr-judge__conf">{review.confidence.toFixed(2)} confidence</span>
-        )}
-        {issues.length > 0 && <span className="rr-judge__count">{issues.length} issue{issues.length > 1 ? 's' : ''}</span>}
-        <span className="rr-judge__chev"><Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} /></span>
-      </button>
-      {costLine && <div className="rr-judge__backend">{costLine}</div>}
+    <Disclosure wrapTitle keepMounted open={open} onOpenChange={setOpen} data-cut-receipt-judge-toggle
+      containerProps={{ 'data-cut-judge': verdict }} bodyProps={{ className: 'rr-judge__body' }}
+      title={<>Visual review
+        {typeof review.confidence === 'number' && ` · ${review.confidence.toFixed(2)} confidence`}
+        {issues.length > 0 && ` · ${issues.length} issue${issues.length > 1 ? 's' : ''}`}
+      </>}
+      summary={<Badge status={status}>{verdict === 'needs_review' ? 'NEEDS REVIEW' : verdict.toUpperCase()}</Badge>}
+    >
       {open && (
-        <div id={bodyId} className="rr-judge__body">
+        <>
+          {costLine && <div className="rr-judge__backend">{costLine}</div>}
           {review.summary && <div className="rr-judge__summary">{review.summary}</div>}
-          {issues.map((iss: JudgeIssue, i: number) => (
-            <div key={i} className="rr-judge__issue" data-cut-judge-issue={i}>
-              <div className="rr-judge__issue-head">
-                <span className={`rr-judge__sev rr-judge__sev--${iss.severity ?? 'minor'}`}>{iss.severity ?? 'minor'}</span>
-                {iss.kind && <span className="rr-judge__kind">{iss.kind}</span>}
-                {typeof iss.at_ms === 'number' && (
-                  <TemporalPoint atMs={iss.at_ms} className="rr-seek" data={{ 'data-cut-seek': String(iss.at_ms) }} onActivate={onSeek}>
-                    @ {fmtTc(iss.at_ms)}
-                  </TemporalPoint>
-                )}
-              </div>
-              {iss.evidence && <div className="rr-judge__evidence">{iss.evidence}</div>}
-              {iss.suggested_fix && <div className="rr-judge__fix">fix: {iss.suggested_fix}</div>}
-            </div>
-          ))}
+          {issues.length > 0 && <List label="Visual review issues" density="dense">
+            {issues.map((iss: JudgeIssue, i: number) => (
+              <Row key={i} data-cut-judge-issue={i}>
+                <div className="rr-judge__issue-head">
+                  <Badge status={iss.severity === 'critical' || iss.severity === 'major' ? 'error' : 'review'}>{iss.severity ?? 'minor'}</Badge>
+                  {iss.kind && <span className="rr-judge__kind">{iss.kind}</span>}
+                  {typeof iss.at_ms === 'number' && (
+                    <TemporalPoint atMs={iss.at_ms} data={{ 'data-cut-seek': String(iss.at_ms) }} onActivate={onSeek}>
+                      @ {fmtTc(iss.at_ms)}
+                    </TemporalPoint>
+                  )}
+                </div>
+                {iss.evidence && <div className="rr-judge__evidence">{iss.evidence}</div>}
+                {iss.suggested_fix && <div className="rr-judge__fix">fix: {iss.suggested_fix}</div>}
+              </Row>
+            ))}
+          </List>}
           {issues.length === 0 && <div className="rr-judge__noissues">no issues raised</div>}
-        </div>
+        </>
       )}
-    </div>
+    </Disclosure>
   )
 }

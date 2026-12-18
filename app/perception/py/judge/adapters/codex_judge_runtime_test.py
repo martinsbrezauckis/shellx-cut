@@ -284,6 +284,14 @@ class CodexRuntimeTests(unittest.TestCase):
         self.assertEqual(sent[-2]["params"]["cursor"], "1")
         self.assertEqual(sent[-1]["params"]["cwds"], ["/tmp/job"])
 
+    def test_feature_page_without_cursor_is_not_a_complete_inventory(self):
+        events = queue.Queue()
+        for request_id, result in enumerate(({}, {"config": {}}, {"data": []}), 1):
+            events.put(("stdout", json.dumps({"id": request_id, "result": result}).encode()))
+        with patch.object(runtime, "_spawn", return_value=(_DoneProcess(), events)):
+            with self.assertRaisesRegex(runtime.ProbeError, "^codex_feature_inventory_shape$"):
+                runtime.config_read(["fixture"], "/tmp/job", {}, 1, include_features=True)
+
     def test_premodel_probe_pins_catalog_and_disables_all_effective_mcp(self):
         bundled = {"models": [{"slug": "vision-fixture", "supported_in_api": True,
                                "input_modalities": ["text", "image"],

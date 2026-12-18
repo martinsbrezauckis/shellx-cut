@@ -45,8 +45,9 @@ interface ManualFrontendBridgeOptions {
 const PASSIVE_REVEAL_OPENERS = new Set([
   '[data-cut-render-opts]',
   '[data-cut-export-btn]',
-  // The timeline toolbar's More menu and the Assets filter list only list controls.
+  // The timeline and preview More menus and the Assets filter list only list controls.
   '[data-cut-action="timeline-more"]',
+  '[data-cut-action="preview-transport-more"]',
   '[data-cut-asset-filter-choice]',
   '[data-cut-action="timeline-automate"][aria-expanded]',
   '[data-cut-rec-settings-tab="background"]',
@@ -90,21 +91,27 @@ function isShown(element: Element | null): boolean {
   return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'
 }
 
-function waitForElement(selector: string, timeoutMs = 1_500): Promise<HTMLElement | null> {
-  const current = document.querySelector<HTMLElement>(selector)
+function waitForElement(selector: string, visibleUntil?: AbortSignal): Promise<HTMLElement | null> {
+  const find = () => {
+    const element = document.querySelector<HTMLElement>(selector)
+    return visibleUntil && !isShown(element) ? null : element
+  }
+  const current = find()
   if (current) return Promise.resolve(current)
   return new Promise((resolve) => {
-    const observer = new MutationObserver(() => {
-      const element = document.querySelector<HTMLElement>(selector)
-      if (!element) return
+    const finish = (element: HTMLElement | null) => {
       window.clearTimeout(timeout)
       observer.disconnect()
+      visibleUntil?.removeEventListener('abort', cancel)
       resolve(element)
+    }
+    const cancel = () => finish(null)
+    const observer = new MutationObserver(() => {
+      const element = find()
+      if (element) finish(element)
     })
-    const timeout = window.setTimeout(() => {
-      observer.disconnect()
-      resolve(document.querySelector<HTMLElement>(selector))
-    }, timeoutMs)
+    const timeout = window.setTimeout(() => finish(find()), 1_500)
+    visibleUntil?.addEventListener('abort', cancel)
     observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true })
   })
 }
@@ -133,6 +140,7 @@ function targetLabel(target: ManualFeatureTarget): string {
  */
 export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDrawer }: ManualFrontendBridgeOptions): void {
   const suppressSelectionRef = useRef(false)
+  const pendingOpener = useRef<AbortController | null>(null)
   // What this bridge opened and has not closed again: the only things a later reveal or leaving the Manual may close.
   const openingsRef = useRef<readonly RevealOpening[]>(NO_OPENINGS)
 
@@ -155,6 +163,7 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
 
   /** Leaving the Manual: undo what the reveals opened. */
   const leave = useCallback(async (): Promise<void> => {
+    pendingOpener.current?.abort()
     const record = openingsRef.current
     if (record.length === 0) return
     const selectors = record.flatMap((o) => (o.kind === 'menu' ? [o.selector] : []))
@@ -168,6 +177,7 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
   }, [])
 
   const reveal = useCallback(async (request: ManualRevealRequest): Promise<void> => {
+    pendingOpener.current?.abort()
     const target = manualFeatureTarget(request.featureId)
     const embedded = isEmbeddedManualFrontend()
     const reply = (result: Omit<ManualRevealResult, 'schema' | 'type' | 'featureId' | 'requestId'>) => {
@@ -224,14 +234,30 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
     let openerWasInvoked = false
     let actionOpenerWasSkipped = false
     if (target.openSelector) {
-      // A mounted opener can still be hidden while the surface switch renders.
-      if (surfaceOpened) {
+      let opener: HTMLElement | null
+      if (surfaceOpened && target.surface === 'assets') {
+        // Left tabs stay mounted behind display:none. Wait for the pane to show, but never
+        // open a list behind a new interaction or a later Manual request.
+        const pending = new AbortController()
+        pendingOpener.current = pending
+        const cancel = () => pending.abort()
+        document.addEventListener('pointerdown', cancel, { capture: true, signal: pending.signal })
+        document.addEventListener('keydown', cancel, { capture: true, signal: pending.signal })
+        opener = await waitForElement(target.openSelector, pending.signal)
+        if (pendingOpener.current === pending) pendingOpener.current = null
+        const interrupted = pending.signal.aborted
+        pending.abort()
+        if (!opener || interrupted) {
+          reply({ status: 'surface-only' })
+          return
+        }
+      } else if (surfaceOpened) {
         await nextFrame()
         await nextFrame()
+        opener = await waitForElement(target.openSelector)
+      } else {
+        opener = document.querySelector<HTMLElement>(target.openSelector)
       }
-      let opener = surfaceOpened
-        ? await waitForElement(target.openSelector)
-        : document.querySelector<HTMLElement>(target.openSelector)
       // An opener can sit inside the More menu or a Record settings tab.
       if (!isShown(opener) && pressOverflow()) {
         await nextFrame()
@@ -298,7 +324,7 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
         },
       }))
       reply({
-        status: actionOpenerWasSkipped || usedFallback ? 'surface-only' : 'shown',
+        status: target.precision === 'surface' || actionOpenerWasSkipped || usedFallback ? 'surface-only' : 'shown',
         ...(actionOpenerWasSkipped
           ? { message: 'The action was highlighted without running it.' }
           : {}),
