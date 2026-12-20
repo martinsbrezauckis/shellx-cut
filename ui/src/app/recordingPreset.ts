@@ -19,6 +19,7 @@ export interface RecordingPreset {
   systemAudio: boolean
   keys: boolean
   raw: boolean
+  standalone?: boolean
   quality?: { output_size: 'source' | '1080p' | '720p'; profile: 'standard' | 'high' }
   cameraId?: string
   cameraSeparate?: boolean
@@ -71,6 +72,7 @@ export function parseRecordingPreset(value: unknown): RecordingPreset | null {
   if (p.durationMs !== null && (typeof p.durationMs !== 'number' || !Number.isSafeInteger(p.durationMs) || p.durationMs <= 0)) return null
   if (p.startCountdownSeconds !== undefined && ![0, 3, 5].includes(p.startCountdownSeconds)) return null
   if (typeof p.audio !== 'boolean' || typeof p.systemAudio !== 'boolean' || typeof p.keys !== 'boolean' || typeof p.raw !== 'boolean') return null
+  if (p.standalone !== undefined && typeof p.standalone !== 'boolean') return null
   if (p.quality && (!['source', '1080p', '720p'].includes(p.quality.output_size) || !['standard', 'high'].includes(p.quality.profile))) return null
   if (p.cameraId !== undefined && (typeof p.cameraId !== 'string' || !p.cameraId.trim())) return null
   if (p.cameraSeparate !== undefined && typeof p.cameraSeparate !== 'boolean') return null
@@ -96,6 +98,7 @@ export function parseRecordingPreset(value: unknown): RecordingPreset | null {
     systemAudio: p.systemAudio,
     keys: p.keys,
     raw: p.raw,
+    ...(p.standalone === true && !p.raw ? { standalone: true } : {}),
     ...(p.quality ? { quality: p.quality } : {}),
     ...(p.cameraId ? { cameraId: p.cameraId } : {}),
     ...(p.cameraSeparate !== undefined ? { cameraSeparate: p.cameraSeparate } : {}),

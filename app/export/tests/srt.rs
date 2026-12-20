@@ -7,6 +7,50 @@ use common::scenario;
 use cut_export::{export_srt, ExportError};
 
 #[test]
+fn subtitle_exports_use_all_visible_tracks_in_time_order() {
+    let timeline = serde_json::json!({"settings": {}, "tracks": [
+        {"kind":"caption", "visible":false, "clips":[{"text":"HIDDEN", "range_ms":[0,1000]}]},
+        {"kind":"caption", "clips":[{"text":"later", "range_ms":[2000,3000]}]},
+        {"kind":"caption", "visible":true, "clips":[{"text":"earlier", "range_ms":[1000,1900]}]}
+    ]});
+    for output in [
+        export_srt(&timeline).unwrap(),
+        cut_export::export_vtt(&timeline).unwrap(),
+        cut_export::export_transcript(
+            &timeline,
+            cut_export::transcript::TranscriptFormat::Txt,
+            false,
+        )
+        .unwrap(),
+    ] {
+        assert!(!output.contains("HIDDEN"), "{output}");
+        assert!(
+            output.find("earlier").unwrap() < output.find("later").unwrap(),
+            "{output}"
+        );
+    }
+    let hidden_only = serde_json::json!({"settings": {}, "tracks": [
+        {"kind":"caption", "visible":false, "clips":[{"text":"HIDDEN", "range_ms":[0,1000]}]}
+    ]});
+    assert!(matches!(
+        export_srt(&hidden_only),
+        Err(ExportError::NoCaptions)
+    ));
+    assert!(matches!(
+        cut_export::export_vtt(&hidden_only),
+        Err(ExportError::NoCaptions)
+    ));
+    assert!(matches!(
+        cut_export::export_transcript(
+            &hidden_only,
+            cut_export::transcript::TranscriptFormat::Txt,
+            false
+        ),
+        Err(ExportError::NoCaptions)
+    ));
+}
+
+#[test]
 fn srt_exact_output_for_scenario() {
     let srt = export_srt(&scenario()).expect("render srt");
     let expected = "1\n\
@@ -86,12 +130,33 @@ fn srt_skips_empty_cleaned_text_and_normalizes_cr() {
 }
 
 #[test]
-fn srt_without_caption_track_is_actionable_error() {
-    let tl = serde_json::json!({"settings": {"fps": 30}, "assets": {}, "tracks": []});
-    let err = export_srt(&tl).unwrap_err();
-    assert!(matches!(err, ExportError::NoCaptions));
-    assert!(
-        err.to_string().contains("captions.generate"),
-        "must suggest the fix"
-    );
+fn no_caption_cues_error_covers_missing_hidden_and_empty_tracks() {
+    let tracks = [
+        serde_json::json!([]),
+        serde_json::json!([{"kind":"caption", "visible":false, "clips":[
+            {"text":"Existing cue", "range_ms":[0,1000]}
+        ]}]),
+        serde_json::json!([{"kind":"caption", "visible":true, "clips":[
+            {"text":"  ", "range_ms":[0,1000]}
+        ]}]),
+    ];
+    for tracks in tracks {
+        let timeline = serde_json::json!({"settings": {}, "tracks": tracks});
+        for error in [
+            export_srt(&timeline).unwrap_err(),
+            cut_export::export_vtt(&timeline).unwrap_err(),
+            cut_export::export_transcript(
+                &timeline,
+                cut_export::transcript::TranscriptFormat::Txt,
+                false,
+            )
+            .unwrap_err(),
+        ] {
+            assert!(matches!(error, ExportError::NoCaptions));
+            assert_eq!(
+                error.to_string(),
+                "timeline has no usable cues on visible caption tracks"
+            );
+        }
+    }
 }

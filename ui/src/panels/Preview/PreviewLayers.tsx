@@ -150,7 +150,10 @@ export function OverlayVideo({
   const canCopy = !!videoSrc && usesPausedBaseCanvas()
   const proxy = canCopy && layer.kind === 'proxy' && !layer.isDrawnTitle
   const title = canCopy && !!layer.isQtrleTitle && typeof createImageBitmap === 'function'
-  const titleComposed = title && composedOnTop
+  // A transparent first pixel cannot confirm a GTK canvas copy. Read
+  // imported QTRLE overlays as bitmaps too, including fully clear frames.
+  const alphaFrame = !!(layer.isDrawnTitle || layer.isQtrleOverlay)
+  const titleComposed = alphaFrame && composedOnTop
   const previousComposed = useRef(titleComposed)
   const frameKey = proxy || title ? `${videoSrc}:${targetS}:${playbackRevision}` : `${videoSrc}:${targetS}`
   const pausedKey = canCopy && rate === 0 && !preroll ? frameKey : null
@@ -164,7 +167,7 @@ export function OverlayVideo({
   // before the startup effect adopts that same bitmap.
   const showCanvas = (!!pausedKey || starting) && shownFrame === frameKey
   // A native title may keep the previous seek visible even when the Live notice says it is missing.
-  const hideVideo = !proxy && (showCanvas || startup.shown || (pausedKey && layer.isDrawnTitle))
+  const hideVideo = !proxy && (showCanvas || startup.shown || (pausedKey && alphaFrame))
   const activePlayRef = useRef(shouldPlay)
   activePlayRef.current = shouldPlay
   // React can publish multiple consecutive ticks late on GTK. Compare
@@ -195,12 +198,12 @@ export function OverlayVideo({
       setShownFrame(shown ? pausedKey : null)
       onLiveDrawn?.(layer.clipId, shown)
     }
-    if (pausedKey && pausedCanvas.current && layer.isDrawnTitle && typeof createImageBitmap === 'function') {
-      return mountPausedTitle(v, pausedCanvas.current, targetS, report, title && enteringLive)
+    if (pausedKey && pausedCanvas.current && alphaFrame && typeof createImageBitmap === 'function') {
+      return mountPausedTitle(v, pausedCanvas.current, targetS, report, enteringLive)
     }
     const frame = pausedKey && pausedCanvas.current
       ? pausedOverlayFrame(v, pausedCanvas.current, targetS, report, () => {
-        if (!layer.isDrawnTitle) publishUserActionMessage('Live preview could not confirm an overlay frame. Turn Composed on to check it.',
+        if (!alphaFrame) publishUserActionMessage('Live preview could not confirm an overlay frame. Turn Composed on to check it.',
           { source: 'preview-media', code: 'overlay_frame_unavailable' })
       }) : null
     const st = syncStateRef.current
@@ -322,7 +325,7 @@ export function OverlayVideo({
       v.removeEventListener('canplay', sync)
       v.removeEventListener('seeked', sync)
     }
-  }, [targetS, rate, layer.clipId, layer.src, layer.srcOutMs, layer.speed, layer.reverse, layer.freezeAtMs, layer.isDrawnTitle,
+  }, [targetS, rate, layer.clipId, layer.src, layer.srcOutMs, layer.speed, layer.reverse, layer.freezeAtMs, alphaFrame,
     preroll, videoSrc, pausedKey, onLiveDrawn, playbackRevision, shouldPlay, canCopy, titleComposed])
 
   const filter = gradeFilter(layer.grade)

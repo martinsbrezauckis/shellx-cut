@@ -1,12 +1,12 @@
 # The debug API — REST, WebSocket, and MCP
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.207; published=0.6.206 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.208; published=0.6.207 -->
 
 Role: the single-page operator reference for driving ShellX Cut from outside
 the UI — every endpoint, the security model, and MCP client setup. The verb
 catalog itself lives in `schema/verbs.json` (contract) and
 `skill/shellx-cut/reference.md` (the per-verb guide).
-This reference describes the Debug API in v0.6.207 prepublication source (release status is recorded in the marker above).
+This reference describes the Debug API in v0.6.208 prepublication source (release status is recorded in the marker above).
 
 For `ui.screenshot`, read the returned notes: if the preview frame cannot be verified in the picture, use `render.frame` to inspect the composed frame.
 

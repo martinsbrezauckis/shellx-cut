@@ -115,7 +115,7 @@ export interface VerbResult<T = unknown> {
   /** Latest durable project revision after a successful controlled mutation. */
   project_revision?: string
   /** Non-fatal findings (public verb contract) — e.g. media.relink's relink_shorter_than_used. */
-  warnings?: Array<{ code: string; message: string }>
+  warnings?: Array<{ code: string; message: string; suggested_action?: string }>
   error?: CutError
 }
 
@@ -180,7 +180,7 @@ export interface VerbArgs {
   'project.format': { width?: number; height?: number; fps?: number; rationale?: string }
   'project.color': { working?: 'rec709' | 'rec2020' | 'srgb' | 'linear'; output?: 'rec709' | 'rec2020' | 'srgb' | 'linear'; rationale?: string }
   'project.brand': { brand?: BrandKit; clear?: boolean; rationale?: string }
-  'project.set_output_dir': { dir?: string; only_if_empty?: boolean; rationale?: string }
+  'project.set_output_dir': { dir?: string; expected_dir?: string; only_if_empty?: boolean; rationale?: string }
   'project.get_output_dir': Record<string, never>
   'project.revert': { to: string; if_tip?: string; rationale?: string }
   'project.undo': Record<never, never>
@@ -693,7 +693,7 @@ export interface VerbArgs {
   'captions.set_style': { ref: string; style: CaptionStyle; rationale?: string }
   // Caption style gallery: save/apply/list presets.
   'captions.save_style': { name: string; ref?: string; style?: CaptionStyle; rationale?: string }
-  'captions.apply_style': { name: string; ref?: string; rationale?: string }
+  'captions.apply_style': { name: string; ref?: string; track?: string; rationale?: string }
   'captions.list_styles': Record<string, never>
   // Set a caption clip's absolute timeline range (retime = shift both edges,
   // trim = move one). edit.move/edit.trim REFUSE caption clips, so this is the
@@ -749,7 +749,7 @@ export interface VerbArgs {
   // Memory-only native source preview. Exact source identities come from the
   // current recorder enumeration; Portal is Linux's user-consented selection.
   'screen_record.preview_capability': Record<string, never>
-  'screen_record.preview_start': { source: RecordingSourcePreviewSelection; region_selection?: boolean }
+  'screen_record.preview_start': { source: RecordingSourcePreviewSelection; region_selection?: boolean; paused_capture_id?: string }
   'screen_record.preview_status': Record<string, never>
   'screen_record.preview_frame': Record<string, never>
   'screen_record.preview_pause': { expected_generation: number; expected_lease_nonce: string }

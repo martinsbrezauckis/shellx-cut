@@ -7,6 +7,9 @@ manual and generated help text, see [the manual source](../../../docs/public/sit
 
 Find a Cut feature, understand its purpose and prerequisites, then reveal the
 real control without the documentation performing the edit for the user.
+Readers can copy the selected article's title, location, explanation, requirement,
+and Debug/API context for an assistant. The copy action reports success or failure
+beside the article and leaves search results and other pages out of the clipboard.
 
 ## Structural fingerprint
 

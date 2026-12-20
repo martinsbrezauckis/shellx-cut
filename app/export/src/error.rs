@@ -59,8 +59,8 @@ pub enum ExportError {
     #[error("timeline has no video or audio clips to export")]
     EmptyTimeline,
 
-    /// `export.srt` with no caption track / no caption clips.
-    #[error("timeline has no caption track; run captions.generate first")]
+    /// Caption export with no usable cues on visible caption tracks.
+    #[error("timeline has no usable cues on visible caption tracks")]
     NoCaptions,
 
     /// `captions.import` could not parse a subtitle file (no usable cues).

@@ -52,6 +52,9 @@ test('raw copy retains exact project job through status and cancel failures', as
     if (name === 'jobs.status') { status.push(route); return }
     if (name === 'jobs.cancel') { cancelled.push(route); return }
     if (name === 'project.set_output_dir' && holdAuthorization) { authorized.push(route); return }
+    if (name === 'project.get_output_dir') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+      ok: true, result: { dir: null, destination: 'project_exports', usable: true, problem: null, suggested_action: null },
+    }) })
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, result: {} }) })
   })
   const waitFor = async (items, count) => {
@@ -108,6 +111,13 @@ test('raw copy retains exact project job through status and cancel failures', as
   await reply(woken, { ok: true, result: record('copy-1', 'done') })
   await page.waitForFunction(() => document.querySelector('[data-test-note]')?.textContent?.includes('Copy saved'))
 
+  await page.evaluate(() => window.resetCopyTake())
+  await page.waitForFunction(() => document.querySelector('[data-test-owner]')?.getAttribute('data-test-owner')?.endsWith(':null'))
+  assert.equal(await page.locator('[data-test-note]').textContent(), '', 'New recording retires the prior take confirmation')
+  await page.evaluate(() => window.newCopyTake())
+  await page.waitForFunction(() => document.querySelector('[data-test-take]')?.getAttribute('data-test-take') === 'take-2')
+  assert.equal(await page.locator('[data-test-note]').textContent(), '', 'a new raw take with a reused path has no copy confirmation')
+
   await page.locator('[data-test-copy]').click()
   await reply(await waitFor(submitted, 2), { ok: true, result: { job_id: 'copy-2' } })
   await reply(await waitFor(status, 6), { ok: true, result: record('copy-2', 'failed', { outcome: 'cancelled' }) })
@@ -143,8 +153,8 @@ test('raw copy retains exact project job through status and cancel failures', as
   assert.equal(lost.request().postDataJSON().expected_origin_path_sha256, PROJECT_A)
   await page.evaluate(() => window.changeCopyCapture())
   await lost.abort('failed')
-  await page.waitForFunction(() => document.querySelector('[data-test-note]')?.textContent?.includes('Could not confirm that copying started'))
-  assert.equal(await page.locator('[data-test-note]').textContent(), 'Could not confirm that copying started. Check Jobs before trying again; a second attempt may create a duplicate.')
+  await page.waitForFunction(() => !document.querySelector('[data-test-copy]')?.disabled)
+  assert.equal(await page.locator('[data-test-note]').textContent(), '', 'lost old-capture response cannot label the current capture')
   await page.waitForTimeout(100)
   assert.equal(submitted.length, 4, 'lost pre-ID response is never resubmitted automatically')
   assert.equal(await page.locator('[data-test-copy]').isDisabled(), false, 'manual copy stays available after pre-ID loss')
@@ -163,24 +173,27 @@ test('raw copy retains exact project job through status and cancel failures', as
   await page.evaluate(() => window.changeCopyProject())
   await page.waitForFunction(project => document.querySelector('[data-test-owner]')?.getAttribute('data-test-owner') === `${project}:/fixture/raw-b.mp4`, PROJECT_B)
   await page.evaluate(() => window.__releaseCopyPicker('/fixture/output/copy.mp4'))
-  await page.waitForFunction(() => document.querySelector('[data-test-note]')?.textContent?.includes('Recording changed before copy started'))
+  await page.waitForFunction(() => !document.querySelector('[data-test-copy]')?.disabled)
+  assert.equal(await page.locator('[data-test-note]').textContent(), '', 'stale picker cannot leave a note on another owner')
   assert.equal(submitted.length, 6, 'stale picker result cannot submit old source to a new project')
   assert.equal(await page.locator('[data-test-copy]').isDisabled(), false)
   holdAuthorization = true
   await page.locator('[data-test-copy]').click()
   const heldAuthorization = await waitFor(authorized, 1)
+  assert.equal(heldAuthorization.request().postDataJSON().expected_project_origin_sha256, PROJECT_B)
   await page.evaluate(() => window.returnCopyProject())
   await page.waitForFunction(project => document.querySelector('[data-test-owner]')?.getAttribute('data-test-owner') === `${project}:/fixture/raw-a.mp4`, PROJECT_A)
   await page.evaluate(() => window.changeCopyProject())
   await page.waitForFunction(project => document.querySelector('[data-test-owner]')?.getAttribute('data-test-owner') === `${project}:/fixture/raw-b.mp4`, PROJECT_B)
   holdAuthorization = false
   await reply(heldAuthorization, { ok: true, result: {} })
-  await page.waitForFunction(() => document.querySelector('[data-test-note]')?.textContent?.includes('Recording changed before copy started'))
   await page.waitForFunction(() => !document.querySelector('[data-test-copy]')?.disabled)
+  assert.equal(await page.locator('[data-test-note]').textContent(), '', 'owner round trip cannot revive an old authorization notice')
   assert.equal(submitted.length, 6, 'A to B to A owner generation change invalidates held authorization even when keys match again')
   holdAuthorization = true
   await page.locator('[data-test-copy]').click()
   const unmountedAuthorization = await waitFor(authorized, 2)
+  assert.equal(unmountedAuthorization.request().postDataJSON().expected_project_origin_sha256, PROJECT_B)
   await page.evaluate(() => window.unmountCopyHook())
   await page.locator('[data-test-unmounted]').waitFor({ state: 'attached' })
   holdAuthorization = false

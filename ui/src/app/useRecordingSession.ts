@@ -1,4 +1,6 @@
+import { indicator, appendInitialStudioEvent } from './recordingSessionSignals'
 import { watchPolishProgress } from './polishProgress'
+import { saveStandalonePolishedRecording } from './saveStandalonePolishedRecording'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb, type Project } from '../lib/client'
 import { timelineClipSpans } from '../lib/commentAnchors'
@@ -34,6 +36,7 @@ export interface RecordingSessionState {
   resultProjectSession: number | null
   projectName: string | null
   raw: boolean
+  standalone: boolean
   rawPath: string | null
   savedWithProblem: boolean
   source: string | null
@@ -70,6 +73,7 @@ export interface RecordingDraftView {
   systemAudio: boolean
   keys: boolean
   raw: boolean
+  standalone: boolean
   cameraSeparate?: boolean
   cameraDeviceId: string | null
   studio: StudioState
@@ -82,32 +86,13 @@ export interface RecordingDraftView {
 
 const INITIAL: RecordingSessionState = {
   phase: 'idle', setupError: false, captureId: null, resultCaptureId: null, resultProjectIdentity: null, resultProjectSession: null,
-  projectName: null, raw: false, rawPath: null, savedWithProblem: false,
+  projectName: null, raw: false, standalone: false, rawPath: null, savedWithProblem: false,
   source: null, plan: null, clipId: null, editExtent: null, startedAt: null, endedAt: null, message: '', indicatorWarning: null, countdownRemaining: 0,
   recoveryAction: null, initialStudioWarning: null, startResult: null, rawStreams: null, inputHook: UNOBSERVED_INPUT_HOOK, cursorCorrelation: null, cadence: null, quality: null, rawHasMic: false, rawHasSystem: false,
 }
 const STARTING_MESSAGE = 'Starting recording… waiting for the first screen frame.'
 const ADOPTED_MESSAGE = 'Recording started outside this window (for example by an agent). Stop saves it as an unedited MP4.'
 const UNKNOWN_START = 'The recorder returned an incomplete Start response. Recording ownership is unknown; restart Cut before another capture.'
-
-async function indicator(command: 'begin_recording_indicator' | 'end_recording_indicator', captureId: string): Promise<string | null> {
-  const shell = (window as unknown as { __TAURI__?: { core?: { invoke?: (name: string, args: object) => Promise<unknown> } } }).__TAURI__
-  if (!shell?.core?.invoke) return null
-  try {
-    const result = await shell.core.invoke(command, { captureId }) as { applied?: boolean; reason?: string | null }
-    return result.applied === true ? null : result.reason ?? 'The desktop did not confirm its recording indicator.'
-  } catch (error) {
-    return `Desktop recording indicator failed: ${error instanceof Error ? error.message : 'unknown error'}`
-  }
-}
-
-async function appendInitialStudioEvent(captureId: string, event: StudioEventPayload): Promise<boolean> {
-  try {
-    const reply = await callVerb('screen_record.studio_event', { capture_id: captureId, event: { t_ms: 0, ...event } })
-    const saved = (reply.result as { last_event?: { source?: string; kind?: string; t_ms?: number } } | undefined)?.last_event
-    return reply.ok && saved?.source === event.source && saved?.kind === event.kind && saved?.t_ms === 0
-  } catch { return false }
-}
 
 /** Exactly one owner for native capture, result, recovery, and both F9 routes. */
 export type FallbackProjectStartOutcome =
@@ -231,7 +216,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
       const sourceFailure = regionFailure(preset)
       if (sourceFailure) { showSetup(sourceFailure); return }
       publish({ resultProjectSession: null,
-        phase: 'starting', message: 'Checking current source, devices, and permissions…', raw: preset.raw,
+        phase: 'starting', message: 'Checking current source, devices, and permissions…', raw: preset.raw, standalone: preset.standalone === true,
         rawPath: null, source: null, plan: null, resultCaptureId: null, resultProjectIdentity: null,
         clipId: null, editExtent: null, endedAt: null, recoveryAction: null, initialStudioWarning: null, startResult: null,
         rawStreams: null, inputHook: UNOBSERVED_INPUT_HOOK, cursorCorrelation: null, cadence: null, quality: null })
@@ -632,6 +617,17 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
       const targetProjectIdentity = projectIdentityRef.current
       if (!targetProjectIdentity || !sameProjectIdentity(targetProjectIdentity, projectRef.current?.project_identity)) {
         publish({ phase: 'error', message: withSavedNotes('Raw MP4 saved, but the open project changed before polish. Reopen the recording project to continue.', notes) })
+        return
+      }
+      if (preset.standalone) {
+        publish({ phase: 'finalizing', message: 'Raw MP4 saved. Saving polished MP4…' })
+        const saved = await saveStandalonePolishedRecording(result.source, result.plan, targetProjectIdentity.origin_path_sha256)
+        if (!saved.ok) {
+          publish({ phase: 'error', message: withSavedNotes(`Raw MP4 saved, but polished MP4 was not confirmed: ${saved.message}`, notes) })
+          return
+        }
+        publish({ phase: 'done', message: withSavedNotes('Raw and polished MP4 files saved. The current edit was not changed.', notes) })
+        resultRef.current()
         return
       }
       const polishing = closing ? `${SAVING_BEFORE_CLOSE} Adding the editable clip…` : 'Raw MP4 saved. Polishing and adding the editable clip…'

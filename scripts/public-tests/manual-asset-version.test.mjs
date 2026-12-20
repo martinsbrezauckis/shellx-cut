@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -27,7 +28,7 @@ function version(bytes) {
 }
 
 test('manual shared asset versions follow bytes and check catches stale references', async (t) => {
-  const scratch = await mkdtemp(join(root, '.manual-version-test-'))
+  const scratch = await mkdtemp(join(tmpdir(), 'cut-manual-version-test-'))
   try {
     for (const file of inputs) {
       await mkdir(dirname(join(scratch, file)), { recursive: true })

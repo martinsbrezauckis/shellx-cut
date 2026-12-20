@@ -811,6 +811,7 @@ function Editor() {
     })
     const offEvents = events.subscribe((ev: CutEvent) => {
       switch (ev.type) {
+        case 'event_gap': void syncProject(true); break
         case 'op_applied':
           // Pull from our cached revision even when the event predecessor does
           // not match it: that deliberately missed-event gap is then repaired
@@ -824,8 +825,7 @@ function Editor() {
             void syncProject(true)
           }
           break
-        case 'render_done':
-          break // receipts arrive via receipt_ready; pills via statusbar/
+        case 'render_done': break // receipts arrive via receipt_ready; pills via statusbar/
         case 'receipt_ready':
           // Deduplicate by render_id — the same guard the resync path uses.
           // (:143). Without it a receipt the resync already folded in (a tab

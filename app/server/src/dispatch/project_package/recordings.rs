@@ -121,7 +121,7 @@ fn named_recording_file(
         Ok(false) => {}
     }
     let (canonical, stamp, bytes, sha256) =
-        inspect_source(&path).map_err(|_| format!("{label} is missing or cannot be read"))?;
+        inspect_source(&path, None).map_err(|_| format!("{label} is missing or cannot be read"))?;
     if !canonical.starts_with(&project_root) {
         return Err(format!("{label} is outside this project"));
     }

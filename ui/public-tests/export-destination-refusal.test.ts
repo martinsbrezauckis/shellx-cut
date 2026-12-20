@@ -10,6 +10,8 @@ import {
   withAuthorizedOutputPath,
 } from '../src/lib/exportDestination'
 import { outputFolderLabel, outputFolderStatusFrom, outputFolderTitle } from '../src/lib/outputFolderStatus'
+import { exportSaveAs } from '../src/topbar/exportSaveAs'
+import { EXPORT_OPTIONS } from '../src/topbar/model'
 
 const values = new Map([['cut.outputDir', '/chosen/exports']])
 Object.assign(globalThis, {
@@ -85,12 +87,15 @@ Object.assign(globalThis, {
       return Response.json({ ok: true, result })
     }
     assert.equal(url, '/api/verb/project.set_output_dir')
-    const { dir, only_if_empty } = JSON.parse(String(options.body))
+    const { dir, expected_dir, only_if_empty } = JSON.parse(String(options.body))
     applies.push(dir)
     conditionalCalls.push(only_if_empty === true)
     if (agentBeforeSet) {
       engine = agentBeforeSet
       agentBeforeSet = null
+    }
+    if (expected_dir !== undefined && expected_dir !== (engine.dir ?? '')) {
+      return Response.json({ ok: false, error: { code: 'conflict', message: 'Folder changed.' } })
     }
     if (only_if_empty && engine.dir) return Response.json({ ok: true, result: engine })
     if (refused) return Response.json({ ok: false, error: { code: 'invalid_args', message: refused, suggested_action: refused === 'That folder is read-only.' ? 'Choose a writable folder' : undefined } })
@@ -189,3 +194,54 @@ await refreshOutputFolder()
 assert.equal(getStoredOutputDir(), null, 'an already cleared installation stays cleared')
 assert.deepEqual(applies, [])
 console.log('PASS legacy export folder carry-over is applied once; clearing, refusal and engine choices are preserved')
+
+// Save As holds the opening project across its waits and restores only its
+// temporary destination. A later choice in the shared session wins.
+installation(null, chosen('/original'))
+let openingProjectActive = true
+const openingGuard = {
+  origin: 'opening-project',
+  assertActive: () => { if (!openingProjectActive) throw new Error('The project changed') },
+}
+assert.equal(await withAuthorizedOutputPath('/temporary/file.mp4', async () => {
+  openingProjectActive = false
+  return 'exported'
+}, openingGuard), 'exported')
+assert.equal(engine.dir, '/original', 'the temporary destination is restored even after a project switch')
+
+installation(null, chosen('/original'))
+openingProjectActive = true
+await withAuthorizedOutputPath('/temporary/file.mp4', async () => {
+  engine = chosen('/newer')
+  return 'exported'
+}, openingGuard)
+assert.equal(engine.dir, '/newer', 'a newer session destination is never overwritten by restore')
+
+installation(null, chosen('/original'))
+await withAuthorizedOutputPath('/temporary/file.mp4', async () => {
+  agentBeforeSet = chosen('/newer')
+}, openingGuard)
+assert.equal(engine.dir, '/newer', 'a choice made during the restore request survives restore and fallback clear')
+
+installation(null, chosen('/original'))
+openingProjectActive = false
+await assert.rejects(withAuthorizedOutputPath('/temporary/file.mp4', async () => 'should not run', openingGuard), /project changed/)
+assert.deepEqual(applies, [], 'a stale project never authorizes a Save As destination')
+
+const picked: Array<[string, string, string | undefined]> = []
+const notes: string[] = []
+const option = EXPORT_OPTIONS.find((entry) => entry.id === 'ass')!
+let liveProject = 'opening'
+const chooser = async () => {
+  liveProject = 'replacement'
+  return '/temporary/captions.ass'
+}
+await exportSaveAs(option, { key: 'opening', origin: 'origin-a' }, () => liveProject,
+  async (path, key, origin) => { picked.push([path, key, origin]) }, (message) => notes.push(message), chooser)
+assert.deepEqual(picked, [], 'switching projects in Save As does not dispatch the export')
+assert.deepEqual(notes, ['The project changed. Choose Export again.'])
+liveProject = 'opening'
+await exportSaveAs(option, { key: 'opening', origin: 'origin-a' }, () => liveProject,
+  async (path, key, origin) => { picked.push([path, key, origin]) }, (message) => notes.push(message),
+  async () => '/temporary/captions.ass')
+assert.deepEqual(picked, [['/temporary/captions.ass', 'opening', 'origin-a']], 'Save As passes its opening identity and path')

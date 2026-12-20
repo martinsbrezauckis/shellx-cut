@@ -1,6 +1,6 @@
 // ContextMenu: the same menu, opened at the pointer by a right click, or at the focused element by the Menu key
 // and Shift+F10. It is drawn while it is mounted: the caller keeps `{menu && <ContextMenu .../>}` as today's
-// ContextMenuFrame is used.
+// the shared overlay is used.
 //
 //   const context = useContextMenu<{ clipId: string }>()
 //   <div {...context.bind({ clipId })}>...</div>

@@ -11,14 +11,16 @@
 // keyframed opacity, gamma / LUT / grade stacks / power windows / input color
 // spaces, adjustment layers and track blend modes. While such an element is at
 // the playhead the monitor says so instead of silently showing less. Pure.
+import type { OverlayLayer } from './composite'
 import type { Project } from '../../lib/client'
 import { layoutTrack } from '../Timeline/layout'
 
-export type HiddenElement = 'titles' | 'fades' | 'transitions' | 'effects' | 'motion' | 'color' | 'adjustments'
+export type HiddenElement = 'titles' | 'overlays' | 'fades' | 'transitions' | 'effects' | 'motion' | 'color' | 'adjustments'
 
 /** Plain words for each kind, in the order they are listed. */
 export const HIDDEN_ELEMENT_WORDS: Record<HiddenElement, string> = {
   titles: 'titles',
+  overlays: 'transparent overlays',
   fades: 'fades',
   transitions: 'transitions',
   effects: 'effects',
@@ -26,7 +28,7 @@ export const HIDDEN_ELEMENT_WORDS: Record<HiddenElement, string> = {
   color: 'color details',
   adjustments: 'adjustment layers',
 }
-const ORDER: HiddenElement[] = ['titles', 'fades', 'transitions', 'effects', 'motion', 'color', 'adjustments']
+const ORDER: HiddenElement[] = ['titles', 'overlays', 'fades', 'transitions', 'effects', 'motion', 'color', 'adjustments']
 
 type RawClip = Record<string, unknown>
 const nonEmpty = (value: unknown) => Array.isArray(value) && value.length > 0
@@ -44,9 +46,12 @@ function isTitleClip(project: Project, trackId: string, clip: RawClip): boolean 
 /** Elements at `atMs` that only the composed frame shows, in display order. */
 export function hiddenInLivePreview(
   project: Project | null, atMs: number, imageAssets?: Set<string>, liveDrawn?: ReadonlySet<string>,
+  overlays: readonly OverlayLayer[] = [],
 ): HiddenElement[] {
   if (!project) return []
   const found = new Set<HiddenElement>()
+  // Only resolved layers count. The base, preroll and hidden tracks do not.
+  if (overlays.some(layer => layer.isQtrleOverlay && !liveDrawn?.has(layer.clipId))) found.add('overlays')
   for (const track of project.tracks) {
     if (track.kind !== 'video' || track.visible === false) continue
     const blend = (track as { blend_mode?: unknown }).blend_mode

@@ -43,6 +43,10 @@ test('render queue keeps exact admission and status across modal, mode, and proj
   const statuses = []
   const statusTimes = []
   const authorizations = []
+  const outputDirCalls = []
+  let outputDir = null
+  const outputStatus = () => ({ dir: outputDir, resolved_dir: outputDir ?? '/fixture/project/exports',
+    destination: outputDir ? 'chosen' : 'project_exports', usable: true, problem: null, suggested_action: null })
   let preflights = 0
   let holdAuthorization = false
   await page.route('**/api/verb/**', route => {
@@ -50,9 +54,19 @@ test('render queue keeps exact admission and status across modal, mode, and proj
     if (name === 'render.queue') { submitted.push(route); return }
     if (name === 'jobs.status') { statuses.push(route); statusTimes.push(Date.now()); return }
     if (name === 'project.get_output_dir' && holdAuthorization) { authorizations.push(route); return }
+    if (name === 'project.set_output_dir') {
+      const body = route.request().postDataJSON()
+      outputDirCalls.push(body)
+      if (body.expected_dir !== undefined && body.expected_dir !== (outputDir ?? '')) {
+        return route.fulfill({ status: 200, contentType: 'application/json',
+          body: JSON.stringify({ ok: false, error: { code: 'conflict', message: 'Output folder changed' } }) })
+      }
+      outputDir = body.dir ?? null
+    }
     if (name === 'verify.pregate') preflights += 1
     const result = name === 'verify.pregate' ? { pass: true, risks: [] }
-      : name === 'jobs.list' ? { jobs: [] } : {}
+      : name === 'jobs.list' ? { jobs: [] }
+        : name === 'project.get_output_dir' || name === 'project.set_output_dir' ? outputStatus() : {}
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, result }) })
   })
   const waitFor = async (items, count) => {
@@ -179,6 +193,7 @@ test('render queue keeps exact admission and status across modal, mode, and proj
   await page.locator('[data-cut-render-queue-close]').click()
   await page.locator('[data-test-a]').click()
 
+  outputDir = '/fixture/output'
   await page.evaluate(() => localStorage.setItem('cut.outputDir', '/fixture/output'))
   await openQueue()
   holdAuthorization = true
@@ -187,9 +202,10 @@ test('render queue keeps exact admission and status across modal, mode, and proj
   await page.evaluate(() => window.queueFixtureProject('b'))
   await page.evaluate(() => window.queueFixtureProject('a'))
   holdAuthorization = false
-  await reply(heldAuthorization, { ok: true, result: {} })
+  await reply(heldAuthorization, { ok: true, result: outputStatus() })
   await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'form')
   assert.equal(submitted.length, 8, 'A to B to A during output authorization cannot submit stale queue')
+  assert.equal(outputDirCalls.length, 0, 'stale authorization cannot replace the shared destination')
 
   await page.evaluate(() => { window.__TAURI__ = { core: { invoke: async () => ({}) }, event: { listen: async () => () => {} } } })
   await openQueue()
@@ -204,5 +220,26 @@ test('render queue keeps exact admission and status across modal, mode, and proj
   await page.locator('[data-cut-render-queue-output-pick="0"]').click()
   await page.waitForTimeout(50)
   assert.equal(await page.locator('[data-test-row-output]').textContent(), '', 'rejected native picker leaves output unchanged')
+
+  await page.evaluate(() => { window.__releaseQueuePicker = null })
+  await page.locator('[data-cut-render-queue-output-pick="0"]').click()
+  await page.waitForFunction(() => typeof window.__releaseQueuePicker === 'function')
+  await page.evaluate(() => { const release = window.__releaseQueuePicker; window.__releaseQueuePicker = null; release('/fixture/chosen/one.mp4') })
+  await page.locator('[data-cut-render-queue-output-pick="1"]').click()
+  await page.waitForFunction(() => typeof window.__releaseQueuePicker === 'function')
+  await page.evaluate(() => { const release = window.__releaseQueuePicker; window.__releaseQueuePicker = null; release('/fixture/chosen/two.mp4') })
+  await start()
+  const explicitQueue = await waitFor(submitted, 9)
+  assert.equal(explicitQueue.request().postDataJSON().expected_origin_path_sha256, PROJECT_A)
+  assert.deepEqual(outputDirCalls[0], {
+    dir: '/fixture/chosen', expected_project_origin_sha256: PROJECT_A, expected_dir: '/fixture/output',
+  }, 'picker authorizes only the selected directory against the starting project and destination')
+  await reply(explicitQueue, { ok: true, result: { queue_id: 'q9', count: 2, jobs: [] } })
+  await reply(await waitFor(statuses, 11), { ok: true, result: record('q9', 'done', { progress: 1,
+    result: { count: 2, succeeded: 2, failed: 0, jobs: [{ ok: true }, { ok: true }] } }) })
+  await page.locator('[data-cut-render-queue-done-close]').click()
+  assert.deepEqual(outputDirCalls[1], { dir: '/fixture/output', expected_dir: '/fixture/chosen' },
+    'restoration is guarded by the exact transient directory')
+  assert.equal(outputDir, '/fixture/output', 'successful queue restores the original session destination')
   assert.deepEqual(errors, [])
 })

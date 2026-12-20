@@ -1,6 +1,5 @@
 //! screen_record.rs — IN-PROCESS bridge to the integrated Cut recorder crates
 //! and replaces the former spawned-CLI sidecar.
-//!
 //! Role: cutd LINKS the `record-*` crates (record-core / -engine / -render /
 //! -capture, same Cargo workspace) and calls their public APIs DIRECTLY — there is
 //! no child process, no recorder binary to resolve or stage, no stdout parsing.
@@ -8,7 +7,6 @@
 //! pass bakes a content-addressed clip (dispatch.rs orchestrates bake → media.import
 //! → edit.insert); every actual record-crate call lives here so the rest of cutd
 //! stays recorder-agnostic.
-//!
 //! What this module exposes (all in-process, no spawn):
 //!   - `doctor()`                      → `record_capture::doctor()` capability cards
 //!   - `autoedit(track, out)`          → `record_engine::autoedit` (EventTrack→EditPlan)
@@ -16,7 +14,6 @@
 //!   - `gif(source, out, fps, width)`  → `record_render::ffmpeg::mp4_to_gif`
 //!   - shared Start capture owner     → `record_capture::live_capture()` on a
 //!                                       background thread, bounded or explicit-stop
-//!
 //! LIVE CAPTURE NOTE: the live backend (`capture-{linux,windows,macos}`, enabled
 //! per-target in Cargo.toml) needs a real desktop session at RUNTIME (Linux XDG
 //! ScreenCast portal / Windows WGC / macOS ScreenCaptureKit) — it can't capture on
@@ -65,6 +62,9 @@ pub(crate) mod finalization_budget;
 #[cfg(any(windows, target_os = "macos", test))]
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod foreground_region_selection;
+pub(crate) mod generated_source;
+#[cfg(test)]
+mod generated_source_tests;
 pub(crate) mod make_editable;
 pub(crate) mod microphone;
 mod monitor_start_admission;

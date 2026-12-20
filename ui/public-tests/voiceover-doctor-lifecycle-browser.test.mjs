@@ -213,3 +213,48 @@ test('voiceover names the Windows microphone block and a failed take reason', as
   assert.doesNotMatch(failed, /private recovery state/)
   assert.deepEqual(errors, [])
 })
+
+test('a recovered Preview poll shows active voiceover and clears its retry warning', async t => {
+  const { page, errors, next } = await openFixture(t)
+  const pending = []
+  const take = {
+    request_id: 'voiceover-retry', accepted_revision: PROJECT_REVISION,
+    audio_track: 'audio-1', start_ms: 0, out_ms: null,
+    owner_claim: { session_id: 'AAAAAAAAAAAAAAAAAAAAAA', capability: 'c'.repeat(43) },
+  }
+  await page.route('**/api/verb/voiceover.start', route => route.fulfill({
+    json: { ok: true, result: { ...take, phase: 'countdown', countdown_remaining_ms: 3000 } },
+  }))
+  const warning = 'Return to the Timeline that started the take and retry Preview playback.'
+  await page.route('**/api/verb/voiceover.tick', route => {
+    if (!pending.length) {
+      pending.push('refused')
+      return route.fulfill({ json: { ok: false, error: {
+        code: 'conflict', message: 'Preview did not start voiceover playback', suggested_action: warning,
+      } } })
+    }
+    pending.push(route)
+  })
+  await page.route('**/api/verb/voiceover.stop', route => route.fulfill({
+    json: { ok: true, result: { ...take, phase: 'placed', placement: { clip_id: 'c1' } } },
+  }))
+  await page.locator('[data-cut-action="voiceover-controls"]').click()
+  await (await next(1)).fulfill({ json: { ok: true, result: {
+    mode: 'microphone', start_allowed: true, microphone_access: 'granted', microphones: [],
+    microphone_selection: { mode: 'system_default', status: 'ready' },
+  } } })
+  await page.locator('[data-cut-voiceover-control="ready"]').waitFor()
+  await page.locator('[data-cut-action="voiceover-record"]').click()
+  const status = page.locator('[data-cut-voiceover-status]')
+  await page.locator('[data-cut-voiceover-status="error"]').waitFor({ timeout: 5000 })
+  assert.equal(await status.textContent(), warning)
+  for (let i = 0; pending.length < 2 && i < 100; i++) await page.waitForTimeout(25)
+  assert.ok(pending[1], 'the active take must retry')
+  await pending[1].fulfill({ json: { ok: true, result: { ...take, phase: 'recording' } } })
+  await page.locator('[data-cut-voiceover-control="recording"]').waitFor({ timeout: 5000 })
+  assert.equal(await status.textContent(), 'Recording voiceover')
+  assert.equal(await status.getAttribute('data-cut-voiceover-status'), 'recording')
+  await page.locator('[data-cut-action="voiceover-stop"]').click()
+  await page.getByText('Voiceover added to the timeline', { exact: true }).waitFor({ timeout: 5000 })
+  assert.deepEqual(errors, [])
+})

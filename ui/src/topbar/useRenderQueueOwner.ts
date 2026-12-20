@@ -144,11 +144,13 @@ export function useRenderQueueOwner(project: Project | null, projectSession: num
     setState(previous => ({ ...previous, phase: 'submitting', originKey, error: null, progress: 0, result: null }))
     let dispatched = false
     try {
-      const reply = await withAuthorizedOutputPath(explicitPath, () => {
+      const assertActive = () => {
         if (!intentCurrent(epoch) || projectRef.current !== originKey) throw new Error('project changed before queue submission')
+      }
+      const reply = await withAuthorizedOutputPath(explicitPath, () => {
         dispatched = true
         return callVerb('render.queue', { jobs, rationale: `batch deliver ${jobs.length} renders`, expected_origin_path_sha256: originKey })
-      })
+      }, { assertActive, origin: originKey })
       if (!liveRef.current) return
       if (!reply.ok) {
         setState(previous => ({ ...previous, phase: 'form', error: reply.error?.message ?? reply.error?.code ?? 'Render queue was refused.' }))

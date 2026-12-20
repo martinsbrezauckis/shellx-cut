@@ -100,10 +100,22 @@ export async function handleVoiceoverPlaybackCommand({
       owner_capability: owner.owner.capability,
     },
   }))
-  await waitForUiCommitTick()
-  if (!document.querySelector('[data-cut-panel="preview"][data-cut-playing="true"]')) {
-    reject(requested, pageRefusals.voiceoverNotPlaying())
-    return
+  // The next animation frame can precede React's commit on WebKit. Wait
+  // briefly for this take's playback marker, including its retry epoch.
+  const deadline = performance.now() + 500
+  const marker = `${requestId}:${bridgeEpoch}`
+  for (;;) {
+    await waitForUiCommitTick()
+    const preview = document.querySelector('[data-cut-panel="preview"][data-cut-playing="true"]')
+    if (activeVoiceoverOwner()?.owner.capability !== owner.owner.capability) {
+      reject(requested, pageRefusals.voiceoverNotOwner())
+      return
+    }
+    if (preview?.getAttribute('data-cut-voiceover-playback') === marker) break
+    if (performance.now() >= deadline) {
+      reject(requested, pageRefusals.voiceoverNotPlaying())
+      return
+    }
   }
   answer(requested, state, {
     request_id: requestId,

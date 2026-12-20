@@ -7,14 +7,12 @@ export const UI_RELAY_ARGUMENT_KEYS = ['request_id', 'expected_revision'] as con
 // events.ts — WS events client with auto-reconnect (public verb contract "events").
 // Role: single shared connection to GET /api/events; typed event union
 // mirroring server::events::Event; exponential-backoff reconnect (0.5s→8s)
-// so a restarted cutd picks the UI back up without a reload:
-// open the UI at any moment, see live state). Also the UI side of the
+// so a restarted cutd picks the UI back up without a reload. Also the UI side of the
 // ui-bridge relay: announces this tab as the UI client (ui_hello on every
 // open — registration must not depend on a later ui_state push, which is
 // dropped while the socket is still CONNECTING), answers screenshot_request
 // frames via lib/capture (the ui.screenshot verb, UI contract verification
-// primitive), and forwards ui_command frames (ui.open/playhead/select) to
-// subscribers. Callers: App.tsx (connect once), panels (subscribe).
+// primitive), and forwards ui_command frames (ui.open/playhead/select) to subscribers. Callers: App.tsx, panels.
 // Deps: WebSocket, lib/capture (lazy import — capture lib loads on demand).
 
 import { outputFolderStatusFrom, type OutputFolderStatus } from './outputFolderStatus'
@@ -30,6 +28,7 @@ import type { UiObservableState } from '../app/uiControlState'
  * ui.playhead / ui.select. Every current server command carries a request_id;
  * older frames remain parseable but cannot be falsely acknowledged. */
 export type CutEvent =
+  | { type: 'event_gap'; missed_events: number }
   | {
     type: 'op_applied'
     op: OpRecord
@@ -409,6 +408,7 @@ export function cutEventFrom(v: unknown): CutEvent | null {
   const obj = recordFrom(v)
   if (!obj) return null
   switch (obj.type) {
+    case 'event_gap': return Number.isSafeInteger(obj.missed_events) && Number(obj.missed_events) > 0 ? { type: 'event_gap', missed_events: Number(obj.missed_events) } : null
     case 'op_applied': {
       const op = opRecordFrom(obj.op)
       if (!op) return null

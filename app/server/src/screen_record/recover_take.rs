@@ -807,19 +807,7 @@ pub(crate) async fn recover_handler(
                     .with_suggested_action("Keep the recording files and try recovery again; if it still fails, report this message to support.")
                 })?
                 .map_err(|error| super::raw_mux::recovery_mux_error(&args.capture_id, error))?;
-                publish(&staged, &joined).map_err(|refused| {
-                    let cause = if refused.0.ends_with("it was left untouched") {
-                        "The existing recovered take was left untouched."
-                    } else {
-                        "The recovered recording could not be saved."
-                    };
-                    refusal(
-                        error_codes::CONFLICT,
-                        "recovery refused: the recovered take could not be saved by its name",
-                        cause.into(),
-                        "delete recovered-take.mp4 from the recording folder, then recover again",
-                    )
-                })?;
+                super::generated_source::publish_joined_take(&staged, &joined, &capture_dir)?;
                 take = joined;
             }
         }

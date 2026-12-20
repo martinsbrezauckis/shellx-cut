@@ -8,6 +8,8 @@ import { humanFailureMessage, isAgentInstruction } from '../../lib/userActionFee
 import { useRecordingJobPolling, type RecordingJobStatus } from './useRecordingJobPolling'
 
 interface CopyJob { id: string; projectKey: string; ownerKey: string }
+interface CopyOwner { projectKey: string | null; ownerKey: string | null }
+interface CopyNotice { owner: CopyOwner; text: string }
 
 const CONTROL_OR_ESCAPE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
 const OS_ERROR_DETAIL = /\(os error \d+\)/i
@@ -68,140 +70,133 @@ export function useRawRecordingCopy(rawPath: string | null, projectKey: string |
   const chooser = useAvailability('shell.desktop')
   const [job, setJob] = useState<CopyJob | null>(null)
   const [submitting, setSubmitting] = useState(false)
-  const [note, setNote] = useState('')
+  const [notice, setNotice] = useState<CopyNotice | null>(null)
   const pendingRef = useRef(false)
   const admittedRef = useRef<CopyJob | null>(null)
   const cancelRef = useRef(false)
   const liveRef = useRef(true)
   const projectRef = useRef(projectKey)
   const ownerKey = projectKey && rawPath ? JSON.stringify([projectKey, takeKey, rawPath]) : null
-  const ownerRef = useRef(ownerKey)
-  const ownerGenerationRef = useRef({ projectKey, ownerKey, value: 0 })
-  if (ownerGenerationRef.current.projectKey !== projectKey || ownerGenerationRef.current.ownerKey !== ownerKey) {
-    ownerGenerationRef.current = { projectKey, ownerKey, value: ownerGenerationRef.current.value + 1 }
+  const ownerRef = useRef<CopyOwner>({ projectKey, ownerKey })
+  if (ownerRef.current.projectKey !== projectKey || ownerRef.current.ownerKey !== ownerKey) {
+    ownerRef.current = { projectKey, ownerKey }
   }
+  const owner = ownerRef.current
   projectRef.current = projectKey
-  ownerRef.current = ownerKey
 
   useEffect(() => {
     liveRef.current = true
     return () => { liveRef.current = false }
   }, [])
 
-  useEffect(() => {
-    if (job && job.projectKey !== projectKey) {
-      setNote('A previous project copy is unresolved. Return to that project to check its status.')
-    } else if (job && job.ownerKey !== ownerKey) {
-      setNote('A previous recording copy is still being checked. Wait before copying this recording.')
-    }
-  }, [job, projectKey, ownerKey])
-
   const isCurrent = useCallback((job: CopyJob) => liveRef.current && admittedRef.current === job
       && job.projectKey === projectRef.current, [])
+  const showJobNote = useCallback((job: CopyJob, text: string) => {
+    const current = ownerRef.current
+    if (admittedRef.current === job && job.projectKey === current.projectKey && job.ownerKey === current.ownerKey) {
+      setNotice({ owner: current, text })
+    }
+  }, [])
   const onStatus = useCallback((job: CopyJob, status: RecordingJobStatus) => {
     if (status === 'unknown' || status === 'mismatch') {
-      if (job.ownerKey === ownerRef.current) setNote('Copy status unknown; checking again…')
+      showJobNote(job, 'Copy status unknown; checking again…')
       return
     }
     if (status.state === 'done' || status.state === 'failed') {
+      if (status.state === 'done') showJobNote(job, 'Copy saved.')
+      else showJobNote(job, status.outcome === 'cancelled' || status.error?.code === 'job_cancelled'
+        ? 'Copy canceled.' : copyFailureNote(status.error))
       admittedRef.current = null
       setJob(null)
-      if (job.ownerKey !== ownerRef.current) setNote('Previous recording copy finished. You can copy this recording now.')
-      else if (status.state === 'done') setNote('Copy saved.')
-      else setNote(status.outcome === 'cancelled' || status.error?.code === 'job_cancelled'
-        ? 'Copy canceled.' : copyFailureNote(status.error))
       return
     }
-    if (job.ownerKey === ownerRef.current) {
-      const fallback = status.state === 'queued' ? 'Copy queued…' : 'Saving copy…'
-      setNote(typeof status.message === 'string' && status.message.trim() ? status.message.trim() : fallback)
-    }
-  }, [])
+    const fallback = status.state === 'queued' ? 'Copy queued…' : 'Saving copy…'
+    showJobNote(job, typeof status.message === 'string' && status.message.trim() ? status.message.trim() : fallback)
+  }, [showJobNote])
   const wakeRef = useRecordingJobPolling({ job, projectKey, kind: 'screen_record_copy_raw', isCurrent, onStatus })
 
   const saveCopy = useCallback(async () => {
     if (!rawPath || !ownerKey || !projectKey || pendingRef.current || admittedRef.current) return
-    if (chooser.state === 'absent') { setNote(availabilitySentence('shell.desktop')); return }
+    const intentCurrent = () => liveRef.current && ownerRef.current === owner
+    const showIntentNote = (text: string) => {
+      if (intentCurrent()) setNotice({ owner, text })
+    }
+    if (chooser.state === 'absent') { showIntentNote(availabilitySentence('shell.desktop')); return }
     pendingRef.current = true
     setSubmitting(true)
-    setNote('Choosing where to save the copy…')
-    const intentGeneration = ownerGenerationRef.current.value
-    const intentCurrent = () => liveRef.current && projectKey === projectRef.current
-      && ownerKey === ownerRef.current && intentGeneration === ownerGenerationRef.current.value
+    showIntentNote('Choosing where to save the copy…')
+    const assertActive = () => {
+      if (!intentCurrent()) throw new Error('recording changed before copy started')
+    }
     let submitted = false
     try {
       const path = await pickExportOutput({ title: 'Save a copy of the raw recording', defaultPath: 'raw_recording-copy.mp4', filters: [{ name: 'MP4 video', extensions: ['mp4'] }] })
       if (!liveRef.current) return
-      if (!intentCurrent()) {
-        setNote('Recording changed before copy started. Choose Save a copy again.')
-        return
-      }
+      if (!intentCurrent()) return
       if (!path) {
-        if (ownerKey === ownerRef.current) setNote('Copy canceled. The original MP4 is saved.')
+        showIntentNote('Copy canceled. The original MP4 is saved.')
         return
       }
-      if (ownerKey === ownerRef.current) setNote('Queueing raw MP4 copy…')
+      showIntentNote('Queueing raw MP4 copy…')
       const reply = await withAuthorizedOutputPath(path, () => {
-        if (!intentCurrent()) {
-          throw new Error('recording changed before copy started')
-        }
+        assertActive()
         submitted = true
         return callVerb('screen_record.copy_raw', { source: rawPath, path, expected_origin_path_sha256: projectKey })
-      })
+      }, { assertActive, origin: projectKey })
       if (!liveRef.current) return
       if (!reply.ok) {
-        if (ownerKey === ownerRef.current) setNote(copyFailureNote(reply.error))
+        showIntentNote(copyFailureNote(reply.error))
         return
       }
       const id = (reply.result as { job_id?: unknown } | undefined)?.job_id
       if (typeof id !== 'string' || !id.trim() || id !== id.trim()) {
-        setNote(projectKey === projectRef.current
-          ? 'Could not confirm that copying started. Check Jobs before trying again; a second attempt may create a duplicate.'
-          : 'Could not confirm that copying started in the previous project. Open it and check Jobs before trying again; a second attempt may create a duplicate.')
+        showIntentNote('Could not confirm that copying started. Check Jobs before trying again; a second attempt may create a duplicate.')
         return
       }
       const admitted = { id, projectKey, ownerKey }
       admittedRef.current = admitted
       setJob(admitted)
-      if (projectKey !== projectRef.current) setNote('A previous project copy is unresolved. Return to that project to check its status.')
-      else if (ownerKey !== ownerRef.current) setNote('A previous recording copy is still being checked. Wait before copying this recording.')
     } catch (error) {
       if (!liveRef.current) return
       if (submitted) {
-        setNote(projectKey === projectRef.current
-          ? 'Could not confirm that copying started. Check Jobs before trying again; a second attempt may create a duplicate.'
-          : 'Could not confirm that copying started in the previous project. Open it and check Jobs before trying again; a second attempt may create a duplicate.')
+        showIntentNote('Could not confirm that copying started. Check Jobs before trying again; a second attempt may create a duplicate.')
       } else if (!intentCurrent()) {
-        setNote('Recording changed before copy started. Choose Save a copy again.')
+        return
       } else {
-        setNote('Could not save copy. Check access and try again.')
+        showIntentNote('Could not save copy. Check access and try again.')
       }
     } finally {
       pendingRef.current = false
       if (liveRef.current) setSubmitting(false)
     }
-  }, [rawPath, ownerKey, projectKey, chooser.state])
+  }, [rawPath, ownerKey, projectKey, owner, chooser.state])
 
   const cancelCopy = useCallback(async () => {
     const admitted = admittedRef.current
-    if (!admitted || admitted.projectKey !== projectRef.current || cancelRef.current) return
+    if (!admitted || admitted.projectKey !== projectRef.current || admitted.ownerKey !== ownerRef.current.ownerKey || cancelRef.current) return
     cancelRef.current = true
-    setNote('Canceling copy…')
+    showJobNote(admitted, 'Canceling copy…')
     try {
       const reply = await callVerb('jobs.cancel', { job_id: admitted.id, expected_origin_path_sha256: admitted.projectKey })
       if (liveRef.current && admittedRef.current === admitted && admitted.projectKey === projectRef.current && !reply.ok) {
-        setNote('Copy cancellation not confirmed; checking copy status…')
+        showJobNote(admitted, 'Copy cancellation not confirmed; checking copy status…')
       }
     } catch {
       if (liveRef.current && admittedRef.current === admitted && admitted.projectKey === projectRef.current) {
-        setNote('Copy cancellation not confirmed; checking copy status…')
+        showJobNote(admitted, 'Copy cancellation not confirmed; checking copy status…')
       }
     } finally {
       cancelRef.current = false
       wakeRef.current?.()
     }
-  }, [])
+  }, [showJobNote])
 
+  const blockedNote = job && job.ownerKey !== ownerKey
+    ? job.projectKey !== projectKey
+      ? 'A previous project copy is unresolved. Return to that project to check its status.'
+      : 'A previous recording copy is still being checked. Wait before copying this recording.'
+    : ''
   return { jobId: job?.id ?? null, running: !!job || submitting,
-    cancelable: !!job && job.projectKey === projectKey, note, saveCopy, cancelCopy }
+    cancelable: !!job && job.projectKey === projectKey && job.ownerKey === ownerKey,
+    note: blockedNote || (notice?.owner === owner ? notice.text : ''), saveCopy, cancelCopy }
 }

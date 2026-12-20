@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(35);
+// Reopen may take 5 s before a 120 s ScreenCast picker and 35 s activation.
+const PORTAL_RESUME_MAX: Duration = Duration::from_secs(165);
 
 pub(super) async fn pause(args: Value) -> Result<VerbResult, CutError> {
     #[derive(serde::Deserialize)]
@@ -200,6 +202,24 @@ async fn drive(
             return Err(conflict("This pause or resume did not complete. Read the recording status before trying again."));
         }
         if now >= deadline {
+            // ScreenCast consent is a person-operated dialog with its own
+            // finite portal deadline. Preserve the ordinary 35 s deadline
+            // for every other silent recording stream.
+            if kind == StreamBoundaryKind::Resume
+                && cfg!(target_os = "linux")
+                && now < at + PORTAL_RESUME_MAX
+            {
+                if gate.portal_consent_pending(boundary.generation) {
+                    deadline = (now + ack_timeout).min(at + PORTAL_RESUME_MAX);
+                    continue;
+                }
+                if let Some(approved) = gate.portal_consent_approved_at(boundary.generation) {
+                    if now < approved + ack_timeout {
+                        deadline = (approved + ack_timeout).min(at + PORTAL_RESUME_MAX);
+                        continue;
+                    }
+                }
+            }
             // A "pause ended" write still on its way to the drive decides this
             // Resume itself. Answering "failed" now would let capture open
             // afterwards. Stop ends this wait above.

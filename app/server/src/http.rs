@@ -22,6 +22,10 @@ mod media_changed_tests;
 mod media_handles;
 mod preview_color;
 mod relay_registration;
+mod source_classify;
+#[cfg(test)]
+#[path = "http/source_private_generated_tests.rs"]
+mod source_private_generated_tests;
 mod source_stream;
 
 use crate::dispatch::dispatch;
@@ -3035,42 +3039,6 @@ fn source_content_type(path: &std::path::Path, kind: &str) -> &'static str {
     }
 }
 
-fn classify_source_media(
-    path: &std::path::Path,
-    recorded_hash: &str,
-    verified_kind: Option<(String, Option<u8>)>,
-    probe_binding: Option<String>,
-) -> Result<crate::state::SourceMediaVerdict, String> {
-    // The stream has already passed verified_asset_record. Keep the same
-    // private-state boundary when rechecking the file before probing it.
-    match crate::userdata::state_home_contains(path) {
-        Ok(false) => {}
-        Ok(true) if crate::library::project_blob_digest(path, recorded_hash).is_some() => {}
-        _ => return Ok(crate::state::SourceMediaVerdict::Refused),
-    }
-    if let (Some((kind, limited_matrix)), Some(binding)) = (verified_kind, probe_binding) {
-        if is_playable_media_kind(&kind)
-            && cut_media::cache_trust::source_unchanged_for(path, &binding)
-        {
-            return Ok(crate::state::SourceMediaVerdict::Media {
-                kind,
-                limited_matrix,
-            });
-        }
-    }
-    match cut_media::probe_source(path) {
-        Ok(probe) if is_playable_media_kind(&probe.kind) => {
-            Ok(crate::state::SourceMediaVerdict::Media {
-                kind: probe.kind,
-                limited_matrix: preview_color::limited_matrix(&probe.raw),
-            })
-        }
-        Ok(_) => Ok(crate::state::SourceMediaVerdict::Refused),
-        Err(error) if error.code == cut_core::error_codes::TOOL_MISSING => Err(error.message),
-        Err(_) => Ok(crate::state::SourceMediaVerdict::Refused),
-    }
-}
-
 /// GET /api/source/{asset} — stream a registered asset's ORIGINAL source media for
 /// the preview `<video>` when no proxy exists yet, allowing editing while
 /// the proxy builds, or when proxy generation is toggled off). FENCED: the asset id
@@ -3145,6 +3113,19 @@ async fn serve_source_stream(
         Ok((path, _)) => path,
         Err(error) => return source_conflict_response(error),
     };
+    // The verifier admits only this project's engine-drawn, spec-bound title.
+    // Carry that exact path proof into the classifier's second private-state
+    // check; a title-shaped file or another project's drawing proves nothing.
+    let trusted_title = matches!(crate::userdata::state_home_contains(&path), Ok(true))
+        && crate::dispatch::trusted_title_source(
+            &state,
+            &project_dir,
+            &recorded_path,
+            &recorded_hash,
+        )
+        .await
+        .as_deref()
+            == Some(path.as_path());
     let declared_kind = match declared_kind {
         Ok(kind) => kind,
         Err(()) => {
@@ -3175,8 +3156,18 @@ async fn serve_source_stream(
         Some(cached) => cached,
         None => {
             let probe_path = path.clone();
+            let probe_project_dir = project_dir.clone();
+            let probe_recorded_path = recorded_path.clone();
             match tokio::task::spawn_blocking(move || {
-                classify_source_media(&probe_path, &recorded_hash, verified_kind, probe_binding)
+                source_classify::classify_source_media(
+                    &probe_path,
+                    &probe_project_dir,
+                    &probe_recorded_path,
+                    &recorded_hash,
+                    trusted_title,
+                    verified_kind,
+                    probe_binding,
+                )
             })
             .await
             {
@@ -3845,8 +3836,8 @@ async fn handle_ws(mut socket: WebSocket, state: AppState, allowed_ui: bool, pri
                             break; // client gone
                         }
                     }
-                    // Lagged: client missed events; it must resync via project.ops.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    // Signal lost frames so a subscriber can refresh project and job state.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => if socket.send(Message::Text(crate::events::wire_event_gap(missed).to_string())).await.is_err() { break },
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }

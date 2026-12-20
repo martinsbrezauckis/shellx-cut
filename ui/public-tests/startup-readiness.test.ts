@@ -44,6 +44,6 @@ assert.doesNotMatch(
 )
 assert.match(
   rightRailSource,
-  /\{railPinned && \(\s*<Suspense fallback=\{<SurfaceLoading label="Loading review" \/>\}>\s*<Review/s,
-  'Review must load only with the user-pinned rail and retain a bounded loading surface',
+  /\{\(railPinned \|\| \(railOpen && layout\.workspaceMode === 'edit'\)\) && \(\s*<Suspense fallback=\{<SurfaceLoading label="Loading review" \/>\}>\s*<Review/s,
+  'Review loads lazily in the pinned rail or open Edit overlay and keeps a loading surface',
 )

@@ -1,4 +1,5 @@
 import { memo, type KeyboardEvent, type MouseEvent } from 'react'
+import { clipSelectionCue } from './clipSelectionCue'
 import { Icon } from '../../icons'
 import { Badge, Button, IconButton } from '../../ds/controls'
 import { TRACK_HEIGHT, msToPx, shortDur, type LaidItem } from './layout'
@@ -85,6 +86,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
     ? ` · Out of sync: ${offsets.map(({ partner, ms }) => `${signedOffset(ms)} with linked clip ${partner}`).join(', ')}`
     : ''
   const clipTitle = `${label} · ${shortDur(item.durMs)}${pipTitle ? ` · ${pipTitle}` : ''}${offline ? ' · Source file missing' : changed ? ' · Changed on disk' : ''}${syncTip}`
+  const selectionCue = clipSelectionCue(selected)
   const openKeyboardMenu = (event: KeyboardEvent<HTMLDivElement>) => {
     // Enter on the focused clip selects it (Ctrl/Cmd adds, as with the mouse). Space is NOT
     // bound here: it stays Play everywhere. The timeline owns the selection rule and listens.
@@ -116,14 +118,15 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
       <Hint as="div"
         className={['tl-clip', `tl-clip--${item.kind}`, 'tl-clip--subframe', selected ? 'tl-clip--selected' : ''].join(' ')}
         style={{ left }}
-        tip={`Clip shorter than one frame: ${item.durMs} ms (one frame is ${frameMs} ms at ${fps} fps). Select it and press Delete to remove it.${syncTip}`}
+        tip={`Clip shorter than one frame: ${item.durMs} ms (one frame is ${frameMs} ms at ${fps} fps). ${selectionCue} Select it and press Delete to remove it.${syncTip}`}
         data-cut-action="clip"
         data-cut-clip={item.id}
+        data-cut-clip-selected={selected ? 'true' : 'false'}
         data-cut-subframe="true"
         data-cut-locked={locked || undefined}
         tabIndex={0}
         role="group"
-        aria-label={`${label}: clip shorter than one frame${syncTip}`}
+        aria-label={`${label}: clip shorter than one frame. ${selectionCue}${syncTip}`}
         onMouseDown={(e) => onClipDown(e, item, 'move')}
         onKeyDown={openKeyboardMenu}
       >
@@ -145,15 +148,16 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
         changed ? 'tl-clip--changed' : '',
       ].join(' ')}
       style={{ left, width }}
-      tip={locked ? `${clipTitle} · ${ruleSentence('track.locked')}` : clipTitle}
+      tip={`${clipTitle} · ${selectionCue}${locked ? ` · ${ruleSentence('track.locked')}` : ''}`}
       data-cut-action="clip"
       data-cut-clip={item.id}
+      data-cut-clip-selected={selected ? 'true' : 'false'}
       data-cut-locked={locked || undefined}
       data-cut-offline-asset={offline ? item.asset : undefined}
       data-cut-changed-asset={changed ? item.asset : undefined}
       tabIndex={0}
       role="group"
-      aria-label={`${label} clip context menu${selected ? ', selected' : ''}${syncTip}`}
+      aria-label={`${label}. ${selectionCue} Press Shift+F10 for the clip menu.${syncTip}`}
       aria-keyshortcuts="Shift+F10 ContextMenu"
       onMouseDown={(e) => onClipDown(e, item, 'move')}
       onKeyDown={openKeyboardMenu}

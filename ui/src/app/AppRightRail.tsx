@@ -30,8 +30,8 @@ const Inspector = lazy(() => import('../panels/Inspector'))
 const AgentChat = lazy(() => import('../panels/AgentChat'))
 const GradeDrawer = lazy(() => import('../panels/Grade'))
 const MixerDrawer = lazy(() => import('../panels/Mixer'))
-// The default layout keeps the Review rail collapsed and unpinned. Keep its
-// receipt/QC body out of the entry chunk until the user deliberately pins it.
+// The default layout keeps Tools closed. Keep the Review receipt/QC body out
+// of the entry chunk until the user opens Tools.
 // This lets the real app root commit without parsing an inactive surface.
 const Review = lazy(() => import('../panels/Review'))
 interface AppRightRailProps {
@@ -362,7 +362,7 @@ export default function AppRightRail({
           </div>
         )}
         {railPinned && project && !layout.reviewCollapsed && <Resizer axis="y" id="tools-review" data-cut-divider="tools-review" label="Resize Tools and Review" onDrag={split.drag} {...split.keys} />}
-        {railPinned && (
+        {(railPinned || (railOpen && layout.workspaceMode === 'edit')) && (
           <Suspense fallback={<SurfaceLoading label="Loading review" />}>
             <Review
               project={project}

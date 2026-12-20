@@ -35,6 +35,28 @@ async function verifyGeneratedManual(): Promise<void> {
   assert.doesNotMatch(menu.requirement, /between enabled commands/i)
   assert.match(menu.requirement, /focus an unavailable command.*reason.*screen reader/i)
   assert.match(menu.requirement, /Enter and Space cannot run/i)
+
+  const recordWorkspace = MANUAL_FEATURES.find((feature) => feature.id === 'cut.record.studio')
+  const recordWorkflow = MANUAL_FEATURES.find((feature) => feature.id === 'cut.workflow.recording')
+  assert.ok(recordWorkspace && recordWorkflow)
+  for (const article of [recordWorkspace, recordWorkflow]) {
+    assert.match(article.description, /Polished clip in Edit/)
+    assert.match(article.description, /Polished MP4 file/)
+    assert.match(article.description, /Raw MP4 file/)
+    assert.match(article.description, /default export folder/)
+  }
+  assert.match(recordWorkflow.description, /leaves the current edit unchanged/)
+
+  const title = MANUAL_FEATURES.find((feature) => feature.id === 'cut.header.title')
+  const captions = MANUAL_FEATURES.find((feature) => feature.id === 'cut.workflow.captions')
+  assert.ok(title && captions)
+  assert.match(title.description, /Place anywhere.*drag the text.*nine positions/)
+  assert.match(title.description, /arrow key to move 1%.*Shift\+Arrow for 10%/)
+  assert.match(title.description, /Dark background behind text starts on/)
+  assert.match(captions.description, /one speech-caption track or to All captions and text cards/)
+  assert.match(captions.description, /Hide a caption track to omit it from preview and caption exports/)
+  assert.match(captions.description, /SRT, WebVTT or styled ASS/)
+  assert.match(captions.description, /Karaoke ASS.*timing estimated/)
 }
 
 async function verifySchemaReferenceParity(): Promise<void> {

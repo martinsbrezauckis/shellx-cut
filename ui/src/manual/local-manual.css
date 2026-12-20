@@ -22,6 +22,8 @@
   text-transform: uppercase;
 }
 .local-manual__where { color: var(--accent); font: var(--type-caption-strong); }
+.local-manual__heading { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.local-manual__heading > div { min-width: 0; }
 .local-manual__detail h2 { margin: var(--space-1_5) 0 var(--space-2); font: var(--type-title); }
 .local-manual__detail p { margin: 0; color: var(--ink-2); font: var(--type-caption); }
 .local-manual__detail dl { display: grid; gap: var(--space-2); margin: var(--space-3) 0; }

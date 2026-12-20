@@ -26,9 +26,9 @@ export const TIME_DISPLAY_LABEL: Record<TimeDisplayMode, string> = {
 
 /** Human title for the toggle control. */
 export const TIME_DISPLAY_TITLE: Record<TimeDisplayMode, string> = {
-  ms: 'Time: milliseconds (HH:MM:SS.mmm) — click for frames',
-  frames: 'Time: frames (absolute frame number) — click for SMPTE timecode',
-  smpte: 'Time: SMPTE timecode (HH:MM:SS:FF) — click for milliseconds',
+  ms: 'Timeline playhead in milliseconds (HH:MM:SS.mmm). Click to show frames.',
+  frames: 'Timeline playhead as an absolute frame number. Click to show timecode.',
+  smpte: 'Timeline playhead as timecode (HH:MM:SS:FF). Click to show milliseconds.',
 }
 
 export function getTimeDisplay(): TimeDisplayMode {

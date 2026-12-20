@@ -235,15 +235,18 @@ test('recording delivery survives conditional Record and keyed project workspace
   const statuses = []
   const cancellations = []
   const authorizations = []
+  const defaultFolder = { dir: null, destination: 'project_exports', usable: true, problem: null, suggested_action: null }
+  const folderChanges = []
   let holdAuthorization = false
   let take = 0
   await page.route('**/api/verb/**', route => {
     const name = new URL(route.request().url()).pathname.split('/').at(-1)
-    if (name === 'screen_record.export') { exports.push(route); return }
-    if (name === 'screen_record.copy_raw') { copies.push(route); return }
-    if (name === 'jobs.status') { statuses.push(route); return }
-    if (name === 'jobs.cancel') { cancellations.push(route); return }
+    const held = { 'screen_record.export': exports, 'screen_record.copy_raw': copies,
+      'jobs.status': statuses, 'jobs.cancel': cancellations }[name]
+    if (held) { held.push(route); return }
     if (name === 'project.get_output_dir' && holdAuthorization) { authorizations.push(route); return }
+    if (name === 'project.get_output_dir') return reply(route, { ok: true, result: defaultFolder })
+    if (name === 'project.set_output_dir') folderChanges.push(route.request().postDataJSON())
     if (name === 'screen_record.start') take += 1
     const result = name === 'screen_record.doctor' ? doctor
       : name === 'screen_record.start' ? { capture_id: `take-${take}`, pause: { enabled: false } }
@@ -363,17 +366,20 @@ test('recording delivery survives conditional Record and keyed project workspace
   assert.equal(await page.locator('[data-test-export-note]').textContent(), '', 'old take completion leaves the new take without a notice')
 
   await page.evaluate(() => localStorage.setItem('cut.outputDir', '/fixture/output'))
+  const beforeSwitch = folderChanges.length
   holdAuthorization = true
   await page.locator('[data-cut-action="record-export"]').click()
   const heldAuthorization = await waitFor(authorizations, 1)
+  assert.deepEqual(heldAuthorization.request().postDataJSON(), {}, 'the default destination is a read-only query')
   await page.locator('[data-test-project-b]').click()
   await page.waitForFunction(() => document.querySelector('[data-test-owns-result]')?.textContent === 'false')
   await page.locator('[data-test-project-a]').click()
   await page.waitForFunction(() => document.querySelector('[data-test-owns-result]')?.textContent === 'true')
   holdAuthorization = false
-  await reply(heldAuthorization, { ok: true, result: {} })
+  await reply(heldAuthorization, { ok: true, result: defaultFolder })
   await page.waitForFunction(() => document.querySelector('[data-cut-action="record-export"]')?.getAttribute('aria-disabled') !== 'true')
   assert.equal(await page.locator('[data-test-export-note]').textContent(), '', 'the retired intent cannot write a notice after returning')
+  assert.equal(folderChanges.length, beforeSwitch, 'an abandoned read cannot replace the shared folder')
   assert.equal(exports.length, 3, 'held authorization cannot revive an old intent after A to B to A')
   await page.locator('[data-cut-action="record-export"]').click()
   await reply(await waitFor(exports, 4), { ok: true, result: { job_id: 17 } })
@@ -400,10 +406,10 @@ test('recording delivery survives conditional Record and keyed project workspace
   await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'done')
   assert.equal(await page.locator('[data-test-copy-job]').textContent(), 'copy-2', 'new take with reused raw path retains old copy')
   assert.equal(await page.locator('[data-cut-action="record-save-raw-copy"]').getAttribute('aria-busy'), 'true', 'the copy shows its own work as busy and ignores a second press')
+  assert.match(await page.locator('[data-test-copy-note]').textContent(), /previous recording copy is still being checked/i, 'unresolved old copy blocks the new take with context')
   await reply(oldTakeCopyStatus, { ok: true, result: record('copy-2', 'screen_record_copy_raw', 'done') })
   await page.waitForFunction(() => document.querySelector('[data-test-copy-job]')?.textContent === '')
-  assert.match(await page.locator('[data-test-copy-note]').textContent(), /Previous recording copy finished/, 'old copy is not labelled as new take save')
-
+  assert.equal(await page.locator('[data-test-copy-note]').textContent(), '', 'late old copy completion cannot label the new take')
   const failureNotice = 'The export could not be completed. Check your export settings and try again.'
   const notice = page.locator('[data-cut-rec-export-note]')
   const cancelExport = page.locator('[data-cut-action="record-export-cancel"]')
@@ -437,10 +443,11 @@ test('recording delivery survives conditional Record and keyed project workspace
   holdAuthorization = true
   await page.locator('[data-cut-action="record-export"]').click()
   const unmountedAuthorization = await waitFor(authorizations, 2)
+  assert.deepEqual(unmountedAuthorization.request().postDataJSON(), {}, 'the default destination is a read-only query')
   await page.locator('[data-test-unmount-delivery]').click()
   await page.locator('[data-test-delivery]').waitFor({ state: 'detached' })
   holdAuthorization = false
-  await reply(unmountedAuthorization, { ok: true, result: {} })
+  await reply(unmountedAuthorization, { ok: true, result: defaultFolder })
   await page.waitForTimeout(100)
   assert.equal(exports.length, 7, 'authorization released after owner unmount cannot submit')
   assert.deepEqual(errors, [])

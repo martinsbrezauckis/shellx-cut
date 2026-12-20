@@ -5,7 +5,7 @@
     {
       "name": "export.srt",
       "domain": "export",
-      "description": "Export captions as .srt — the ONLY SRT exporter (captions.export_srt dropped). Default path <project>/exports/captions.srt; an explicit FENCED path must end in .srt.",
+      "description": "Export usable cues from every visible caption track as .srt — the ONLY SRT exporter (captions.export_srt dropped). Default path <project>/exports/captions.srt; an explicit FENCED path must end in .srt.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -38,7 +38,7 @@
     {
       "name": "export.vtt",
       "domain": "export",
-      "description": "Export the caption track to WebVTT (HTML5 <track> standard for web-published video). Default <project>/exports/captions.vtt; an explicit FENCED path must end in .vtt.",
+      "description": "Export usable cues from every visible caption track to WebVTT (HTML5 <track> standard for web-published video). Default <project>/exports/captions.vtt; an explicit FENCED path must end in .vtt.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -72,7 +72,7 @@
     {
       "name": "export.ass",
       "domain": "export",
-      "description": "Export the caption track to ASS/SSA — the PORTABLE styled-caption standard (SRT/VTT carry no styling; ASS keeps font/size/color/position and is what ffmpeg burns via libass). karaoke:false (default) writes one styled Dialogue per caption line. karaoke:true writes WORD-LEVEL `\\k` fill (the TikTok/Hormozi look): each line's words highlight in turn, timed across the clip, with a dim SecondaryColour so the fill is visible (word timing is estimated from the line duration, proportional to word length). Default <project>/exports/captions.ass; an explicit FENCED path must end in .ass. Round-trips with captions.import (which parses .ass back to plain caption lines).",
+      "description": "Export usable cues from every visible caption track to ASS/SSA — the PORTABLE styled-caption standard (SRT/VTT carry no styling; ASS keeps font/size/color/position and is what ffmpeg burns via libass). karaoke:false (default) writes one styled Dialogue per caption line. karaoke:true writes WORD-LEVEL `\\k` fill (the TikTok/Hormozi look): each line's words highlight in turn, timed across the clip, with a dim SecondaryColour so the fill is visible (word timing is estimated from the line duration, proportional to word length). Default <project>/exports/captions.ass; an explicit FENCED path must end in .ass. Round-trips with captions.import (which parses .ass back to plain caption lines).",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -110,7 +110,7 @@
     {
       "name": "export.transcript",
       "domain": "export",
-      "description": "Write the caption track as a readable transcript — the script of the FINAL cut (timeline-accurate; reflects what survived the cut, not the raw recording) — for show notes, blog repurposing, or an accessibility transcript page. Cues join into paragraphs, a new paragraph after a natural >2s pause. format txt (plain paragraphs) | md (heading + paragraphs, [m:ss]-prefixed when timestamps:true). Requires a caption track with usable cues.",
+      "description": "Write usable cues from every visible caption track as a readable transcript — the script of the FINAL cut (timeline-accurate; reflects what survived the cut, not the raw recording) — for show notes, blog repurposing, or an accessibility transcript page. Cues join into paragraphs, a new paragraph after a natural >2s pause. format txt (plain paragraphs) | md (heading + paragraphs, [m:ss]-prefixed when timestamps:true). Requires a caption track with usable cues.",
       "args": {
         "type": "object",
         "required": [],

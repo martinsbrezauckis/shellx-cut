@@ -51,7 +51,7 @@ function ExportRow({ option, videoToolsMissing, oddProjectSize, onExport, onSave
   })
   return (
     <div className="tb-export-option-row" data-cut-export-option-row={option.id}>
-      <Button variant="quiet" className="tb-export-option" data-cut-action="export-option" data-cut-export-option={option.id} availability={answer} onClick={onExport}>
+      <Button variant="quiet" className="tb-export-option" data-cut-action="export-option" data-cut-export-option={option.id} availability={answer} tooltip={option.id === 'ass_karaoke' ? 'Highlights words in turn. Timing is estimated from each caption’s duration and word lengths.' : undefined} onClick={onExport}>
         {option.label}
       </Button>
       <Availability rule="shell.desktop">

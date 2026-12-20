@@ -100,6 +100,9 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
   const exportClip = useCallback(async () => {
     if (!capture || !ownerKey || !projectKey || pendingRef.current || admittedRef.current) return
     const intentCurrent = () => liveRef.current && ownerRef.current === owner
+    const assertActive = () => {
+      if (!intentCurrent()) throw new Error('recording changed before export started')
+    }
     if (!intentCurrent()) return
     const showIntentNote = (text: string) => {
       if (intentCurrent()) setNotice({ owner, text })
@@ -111,7 +114,7 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
     let submitted = false
     try {
       const response = await withAuthorizedOutputPath(path, () => {
-        if (!intentCurrent()) throw new Error('recording changed before export started')
+        assertActive()
         submitted = true
         return callVerb('screen_record.export', {
           source: capture.source,
@@ -120,7 +123,7 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
           path,
           expected_origin_path_sha256: projectKey,
         })
-      })
+      }, { assertActive, origin: projectKey })
       if (!liveRef.current) return
       if (!response.ok) {
         showIntentNote(`export failed: ${response.error?.message ?? 'error'}`)

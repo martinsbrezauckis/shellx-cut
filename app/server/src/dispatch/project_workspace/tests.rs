@@ -365,3 +365,79 @@ async fn open_after_activation_completes_with_warning_if_recent_index_save_fails
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+async fn rename_commits_and_emits_event_when_recent_index_save_fails() {
+    const CHILD_ENV: &str = "SHELLX_CUT_TEST_RENAME_INDEX_FAIL_CHILD";
+    const TEST_NAME: &str =
+        "dispatch::project_workspace::tests::rename_commits_and_emits_event_when_recent_index_save_fails";
+
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new();
+        let store = ProjectStore::create(root.path(), "before", None).unwrap();
+        let project_dir = store.dir.clone();
+        activate_project_locked(&state, store).await.unwrap();
+        let mut events = state.events.subscribe();
+
+        let result = project_rename(&state, json!({"name": "after"}), Actor::system())
+            .await
+            .expect("committed rename must return success despite index failure");
+        assert!(result.ok);
+        assert_eq!(result.result.as_ref().unwrap()["name"], "after");
+        assert_eq!(result.op_ids.as_ref().unwrap().len(), 1);
+        assert!(result.warnings.as_ref().unwrap().iter().any(|warning| {
+            warning.code == "projects_index_unavailable"
+                && warning.message.contains("project was renamed")
+                && warning.detail.contains_key("suggested_action")
+        }));
+        let mut saw_rename = false;
+        while let Ok(event) = events.try_recv() {
+            if let Event::OpApplied { op } = event {
+                saw_rename |= op.verb == "project.rename"
+                    && Some(&op.op_id) == result.op_ids.as_ref().unwrap().first();
+            }
+        }
+        assert!(saw_rename, "durable rename must emit its operation event");
+        assert_eq!(
+            ProjectStore::open(&project_dir).unwrap().project.name,
+            "after"
+        );
+
+        let index_path = std::path::PathBuf::from(std::env::var_os("SHELLX_CUT_HOME").unwrap())
+            .join("projects.json");
+        std::fs::remove_dir(index_path).unwrap();
+        project_open(
+            &state,
+            json!({"path": project_dir.clone()}),
+            Actor::system(),
+        )
+        .await
+        .expect("reopen should repair the recent list");
+        let entry = crate::projects_index::load_for_test()
+            .entries
+            .into_iter()
+            .find(|entry| {
+                entry.path == crate::projects_index::normalize_path(&project_dir.to_string_lossy())
+            })
+            .expect("reopened project in recent list");
+        assert_eq!(entry.name, "after");
+        return;
+    }
+
+    let broken_home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(broken_home.path().join("projects.json")).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST_NAME, "--nocapture"])
+        .env(CHILD_ENV, "1")
+        .env("SHELLX_CUT_HOME", broken_home.path())
+        .output()
+        .expect("spawn child test for recent-index warning path");
+    assert!(
+        output.status.success(),
+        "child failed ({:?}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}

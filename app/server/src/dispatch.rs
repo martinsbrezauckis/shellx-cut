@@ -1255,9 +1255,9 @@ use edit_tools::{
     plugins_enable, plugins_list, shape_update, title_add, title_templates, title_update,
     transitions_list,
 };
-pub(crate) use edit_tools::{build_shape_spec, build_title_spec, ShapeArgs, TitleArgs};
-
-// transcript.* handlers live in transcript_load.rs.
+pub(crate) use edit_tools::{
+    build_shape_spec, build_title_spec, trusted_title_source, ShapeArgs, TitleArgs,
+};
 mod transcript_load;
 pub(crate) use transcript_load::load_transcript;
 

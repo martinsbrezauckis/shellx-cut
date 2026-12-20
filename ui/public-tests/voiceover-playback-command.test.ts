@@ -10,12 +10,16 @@ async function exercise(options: {
   playhead?: number
   commit?: boolean
   playing?: boolean
+  delayFrames?: number
+  staleEpoch?: boolean
+  canceled?: boolean
   wrongOwner?: boolean
   staleProject?: boolean
   locked?: boolean
 } = {}) {
   const saved = ['window', 'document'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
   const stateRef = { current: { state_revision: 7, playhead_ms: options.playhead ?? 0 } } as CommandArgs['stateRef']
+  let samples = 0
   const calls: string[] = []
   const answers: unknown[][] = []
   const errors: Array<{ code: string; message: string }> = []
@@ -39,7 +43,9 @@ async function exercise(options: {
     },
     querySelector(selector: string) {
       assert.equal(selector, '[data-cut-panel="preview"][data-cut-playing="true"]')
-      return options.playing === false ? null : {}
+      if (options.canceled) clearVoiceoverOwner()
+      if (options.playing === false || samples++ < (options.delayFrames ?? 0)) return null
+      return { getAttribute: () => identity.request_id + (options.staleEpoch ? ':2' : ':1') }
     },
   } })
   clearVoiceoverOwner()
@@ -116,6 +122,24 @@ test('committed no-op seek still refuses when Preview did not actually begin pla
   assert.equal(result.answers.length, 0)
   assert.match(result.errors[0].message, /Preview did not begin/)
   assert.ok(result.calls.includes('playback'))
+})
+
+test('voiceover waits for a delayed Preview commit before acknowledging the take', async () => {
+  const result = await exercise({ delayFrames: 2 })
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.calls, ['playback', 'answer'])
+})
+
+test('ordinary playback or a stale Preview epoch cannot acknowledge a new take', async () => {
+  const result = await exercise({ staleEpoch: true })
+  assert.equal(result.answers.length, 0)
+  assert.match(result.errors[0].message, /Preview did not begin/)
+})
+
+test('a take canceled while Preview commits cannot start recording', async () => {
+  const result = await exercise({ delayFrames: 1, canceled: true })
+  assert.equal(result.answers.length, 0)
+  assert.match(result.errors[0].message, /does not own/)
 })
 
 test('ordinary Preview still clamps and stops at either content boundary', () => {

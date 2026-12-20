@@ -2,7 +2,6 @@
 //!
 //! Kept as a child module of `dispatch` so this extraction is behavior-preserving:
 //! handlers still share the same project commit, job, event, and error helpers.
-
 use super::*;
 use std::io::Read;
 use std::sync::Arc;
@@ -24,6 +23,7 @@ pub(crate) use source_verdicts::VerdictKind;
 mod source_verdicts_open;
 pub(crate) use source_verdicts_open::{prepare_open_source_verdicts, start_open_media_checks};
 mod verified_asset;
+mod verified_asset_errors;
 pub(crate) use verified_asset::{
     inspect_asset_record_cached, verified_asset_info, verified_asset_record, SourceVerdictStatus,
 };

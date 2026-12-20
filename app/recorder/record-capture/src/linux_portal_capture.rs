@@ -10,6 +10,9 @@ use record_core::Result;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(test)]
+pub(crate) static FAIL_NEXT_DISPLAY_REOPEN: AtomicBool = AtomicBool::new(false);
+
 enum SessionOwner {
     Display(Session<Screencast>),
     Region(LinuxRegionCaptureGrant),
@@ -70,6 +73,13 @@ impl CapturePortal {
         match &self.owner {
             SessionOwner::Region(grant) => grant.reopen_remote(stop).await,
             SessionOwner::Display(session) => {
+                #[cfg(test)]
+                if FAIL_NEXT_DISPLAY_REOPEN.swap(false, Ordering::AcqRel) {
+                    return Err(cap_err(
+                        "reopen display stream",
+                        "test forced a closed portal session",
+                    ));
+                }
                 let proxy = Screencast::new()
                     .await
                     .map_err(|e| cap_err("connect ScreenCast portal", e))?;

@@ -57,7 +57,7 @@ const hiddenTrack = project([media('c1', 0, 10000)], [{ id: 'title1', kind: 'vid
 assert.deepEqual(hiddenInLivePreview(hiddenTrack, 1000), [], 'a hidden track hides nothing')
 assert.equal(livePreviewNotice(['titles', 'fades'], true), 'Playback preview: titles and fades appear when paused')
 assert.equal(livePreviewNotice(['titles'], false), 'Titles are not shown. Turn COMPOSED on to see them')
-assert.equal(Object.keys(HIDDEN_ELEMENT_WORDS).length, 7)
+assert.equal(Object.keys(HIDDEN_ELEMENT_WORDS).length, 8)
 
 // --- ui.state carries the mode and what the monitor shows ----------------------
 const el = (dataset: Record<string, string>) => ({ dataset })

@@ -4,7 +4,7 @@ import { publishUserActionHint } from '../../lib/userActionFeedback'
 import { Button, IconButton, Toolbar, ToolbarSeparator } from '../../ds/controls'
 import { Menu } from '../../ds/overlays'
 import type { TimeDisplayMode, LaidItem } from './layout'
-import { formatClock, MAX_ZOOM, ZOOM_KEY_FACTOR } from './layout'
+import { BASE_PPS, formatClock, MAX_ZOOM, ZOOM_KEY_FACTOR } from './layout'
 import { TIME_DISPLAY_LABEL, TIME_DISPLAY_TITLE } from '../../lib/timedisplay'
 import { Icon } from '../../icons'
 import SpeedControl, { SpeedCustomField } from './SpeedControl'
@@ -236,9 +236,9 @@ export default function TimelineToolbar({
         <span className="tl-tc-mode" data-cut-time-mode={timeMode}>{TIME_DISPLAY_LABEL[timeMode]}</span>
       </Button>
       <div className="tl-zoom-chip">
-        <IconButton size="xs" label="Zoom out" tooltip="Zoom out" shortcut="-" glyph="&minus;" data-cut-zoom-out="" data-cut-action="zoom-out" availability={zoomOut} onClick={() => onZoom(zoom / ZOOM_KEY_FACTOR, playheadMs)} />
-        <span>{zoomLabel}</span>
-        <IconButton size="xs" label="Zoom in" tooltip="Zoom in" shortcut="+" glyph="+" data-cut-zoom-in="" data-cut-action="zoom-in" availability={zoomIn} onClick={() => onZoom(zoom * ZOOM_KEY_FACTOR, playheadMs)} />
+        <IconButton size="xs" label="Zoom out" tooltip={`Show more time on the timeline. At 1×, one second spans ${BASE_PPS} pixels.`} shortcut="-" glyph="&minus;" data-cut-zoom-out="" data-cut-action="zoom-out" availability={zoomOut} onClick={() => onZoom(zoom / ZOOM_KEY_FACTOR, playheadMs)} />
+        <span data-cut-zoom-readout>Zoom {zoomLabel}</span>
+        <IconButton size="xs" label="Zoom in" tooltip={`Show more detail on the timeline. At 1×, one second spans ${BASE_PPS} pixels.`} shortcut="+" glyph="+" data-cut-zoom-in="" data-cut-action="zoom-in" availability={zoomIn} onClick={() => onZoom(zoom * ZOOM_KEY_FACTOR, playheadMs)} />
       </div>
 
       <Toolbar label="Timeline tools" className="tl-tools" data-cut-tools="" ref={strip}>

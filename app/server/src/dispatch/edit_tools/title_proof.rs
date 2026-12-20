@@ -56,63 +56,80 @@ pub(crate) async fn trusted_title_source(
         let Some(store) = guard.as_ref().filter(|store| store.dir == pinned_dir) else {
             return Ok(None);
         };
-        let project = &store.project;
-        let TitleMovie::Ours(path) = title_movie(&pinned_dir, &recorded_path) else {
-            return Ok(None);
-        };
-        let Some((id, _)) = project
-            .assets
-            .iter()
-            .find(|(_, asset)| asset.path == recorded_path && asset.hash == recorded_hash)
-        else {
-            return Ok(None);
-        };
-        if !matches!(cut_core::matte_cache::plain_file_exists(&path), Ok(true)) {
-            return Ok(None);
-        }
-        let (Ok(real_dir), Ok(real_titles), Ok(real_path)) = (
-            pinned_dir.canonicalize(),
-            pinned_dir.join("titles").canonicalize(),
-            path.canonicalize(),
-        ) else {
-            return Ok(None);
-        };
-        if real_titles.parent() != Some(real_dir.as_path())
-            || real_path.parent() != Some(real_titles.as_path())
-            || !matches!(crate::userdata::state_home_contains(&real_path), Ok(false))
-        {
-            return Ok(None);
-        }
-        let settings = &project.settings;
-        let geometry = (settings.width, settings.height, settings.fps);
         let Ok(ops) = store.log.read_all() else {
             return Ok(None);
         };
-        for track in project
-            .tracks
-            .iter()
-            .chain(project.nests.iter().flat_map(|nest| nest.tracks.iter()))
-        {
-            for clip in &track.clips {
-                let cut_core::Clip::Media(media) = clip else {
-                    continue;
-                };
-                if media.asset.as_str() != id.as_str() {
-                    continue;
-                }
-                if let Ok((_, spec, _)) = resolve_spec(&ops, geometry, &media.id) {
-                    if cut_media::cache_trust::trusted_bound(&real_path, &title_binding(id, &spec))
-                    {
-                        return Ok(Some(real_path));
-                    }
-                }
-            }
-        }
-        Ok(None)
+        Ok(trusted_title_source_snapshot(
+            &store.project,
+            &ops,
+            &pinned_dir,
+            &recorded_path,
+            &recorded_hash,
+        ))
     })
     .await
     .ok()
     .flatten()
+}
+
+/// The same engine-origin proof for a pinned project/package snapshot. A title
+/// name or a file inside the project is insufficient without the live spec and
+/// the cache binding for these exact bytes.
+pub(in crate::dispatch) fn trusted_title_source_snapshot(
+    project: &cut_core::Project,
+    ops: &[OpRecord],
+    pinned_dir: &Path,
+    recorded_path: &str,
+    recorded_hash: &str,
+) -> Option<PathBuf> {
+    let TitleMovie::Ours(path) = title_movie(pinned_dir, recorded_path) else {
+        return None;
+    };
+    let (id, _) = project
+        .assets
+        .iter()
+        .find(|(_, asset)| asset.path == recorded_path && asset.hash == recorded_hash)?;
+    if !matches!(cut_core::matte_cache::plain_file_exists(&path), Ok(true)) {
+        return None;
+    }
+    let (Ok(real_dir), Ok(real_titles), Ok(real_path)) = (
+        pinned_dir.canonicalize(),
+        pinned_dir.join("titles").canonicalize(),
+        path.canonicalize(),
+    ) else {
+        return None;
+    };
+    if real_titles.parent() != Some(real_dir.as_path())
+        || real_path.parent() != Some(real_titles.as_path())
+    {
+        return None;
+    }
+    // An isolated or portable Cut home keeps its default Projects inside
+    // that home. Only this exact engine-drawn, spec-bound title may pass
+    // the private-state boundary; ordinary media still uses the shared
+    // source verifier and is refused there.
+    let settings = &project.settings;
+    let geometry = (settings.width, settings.height, settings.fps);
+    for track in project
+        .tracks
+        .iter()
+        .chain(project.nests.iter().flat_map(|nest| nest.tracks.iter()))
+    {
+        for clip in &track.clips {
+            let cut_core::Clip::Media(media) = clip else {
+                continue;
+            };
+            if media.asset.as_str() != id.as_str() {
+                continue;
+            }
+            if let Ok((_, spec, _)) = resolve_spec(ops, geometry, &media.id) {
+                if cut_media::cache_trust::trusted_bound(&real_path, &title_binding(id, &spec)) {
+                    return Some(real_path);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The person's name for the clip's title or shape, the spec it is drawn

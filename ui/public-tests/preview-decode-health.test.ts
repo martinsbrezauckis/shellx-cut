@@ -171,6 +171,40 @@ for (const scene of [
   assert.equal(macSource(layer), layer.src, 'other formats and uncertain sources keep normal error reporting')
 }
 
+// A real imported overlay has a full stream probe but no generated-title marker.
+// Landscape editing proxies lose transparency, even when the aspect fits.
+for (const [width, height] of [[720, 1280], [1280, 720]]) {
+  const probe = { ...reopened, width, height, duration_ms: 4000, raw: { streams: [{ ...qtrle, width, height }] } }
+  const asset = { path: '/media/overlay.mov', proxy: 'proxies/t.mp4' }
+  const scene = withOverlay(probe, {}, asset)
+  const before = resolveOverlays(scene, 0, 'v1', new Set()).overlays
+  const next = resolveUpcomingOverlays(scene, 0, 'v1', new Set(), before)[0]
+  const layers = resolveOverlays(scene, 2000, 'v1', new Set()).overlays
+  for (const layer of [next, layers[1]]) {
+    assert.equal(layer.src, '/api/source/t')
+    assert.equal(layer.isDrawnTitle, false)
+    assert.equal(macSource(layer), null, 'WKWebView cannot decode the imported alpha overlay')
+    assert.equal(liveOverlayVideoSource(layer, 'Win32', null), null)
+    assert.equal(liveOverlayVideoSource(layer, 'Linux x86_64', null), layer.src)
+    assert.equal(liveOverlayVideoSource(layer, null, null), layer.src)
+  }
+  assert.deepEqual(hiddenInLivePreview(scene, 0, undefined, undefined, before), [])
+  const hidden = hiddenInLivePreview(scene, 2000, undefined, undefined, layers)
+  assert.deepEqual(hidden, ['overlays'])
+  assert.equal(livePreviewNotice(hidden, true), 'Playback preview: transparent overlays appear when paused')
+  assert.match(livePreviewNotice(hidden, false)!, /Turn COMPOSED on/)
+  assert.deepEqual(hiddenInLivePreview(scene, 2000, undefined, new Set(['c4']), layers), [])
+  for (const other of [
+    { ...probe, raw: undefined }, { ...probe, has_audio: true }, { ...probe, width: 0 },
+    { ...probe, raw: { streams: [{ ...qtrle, width, height, pix_fmt: 'rgb24' }] } },
+    { ...probe, raw: { streams: [{ ...qtrle, width, height, codec_name: 'prores' }] } },
+  ]) {
+    const normal = withOverlay(other, {}, asset)
+    const layer = resolveOverlays(normal, 2000, 'v1', new Set()).overlays[1]
+    assert.equal(macSource(layer), layer.src, 'unverified overlays retain live playback and errors')
+  }
+}
+
 // --- the words
 const linux = cannotDecodeProblem('linux', ['a2', 'a1'])
 assert.equal(linux.kind, 'cannot_decode')

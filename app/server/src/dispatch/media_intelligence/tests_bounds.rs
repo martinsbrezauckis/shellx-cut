@@ -66,3 +66,51 @@ fn oversized_sparse_receipt_is_not_hashed_or_parsed() {
     .unwrap();
     assert!(index.entries.is_empty());
 }
+
+#[tokio::test]
+async fn search_rejects_queries_without_searchable_words() {
+    let (_directory, snapshot) = fixture();
+    publish_index(&snapshot, &build_fixture_index(&snapshot)).unwrap();
+    for query in ["   \t\n ", "!!!", "  … / —  "] {
+        let error = search_value(
+            snapshot.clone(),
+            SearchArgs {
+                query: query.into(),
+                asset_ids: None,
+                kinds: Some(vec!["transcript".into(), "marker".into()]),
+                scope: None,
+                limit: None,
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_ARGS, "query: {query:?}");
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Describe a moment or type spoken words in query.")
+        );
+    }
+}
+
+#[tokio::test]
+async fn search_keeps_accented_words_searchable() {
+    let (_directory, mut snapshot) = fixture();
+    snapshot.project.markers[0].label = "Café launch".into();
+    publish_index(&snapshot, &build_fixture_index(&snapshot)).unwrap();
+    let result = search_value(
+        snapshot,
+        SearchArgs {
+            query: "  !!Café!!  ".into(),
+            asset_ids: None,
+            kinds: Some(vec!["marker".into()]),
+            scope: None,
+            limit: None,
+            cursor: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["count"], 1);
+    assert_eq!(result["hits"][0]["kind"], "marker");
+}

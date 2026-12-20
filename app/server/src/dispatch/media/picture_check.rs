@@ -111,6 +111,11 @@ where
                         status.kind = VerdictKind::Changed;
                         status.cause = Some(error.cause);
                         status.suggested_action = error.suggested_action;
+                    } else if error.message == "Cut's private data cannot be used as project media"
+                    {
+                        status.kind = VerdictKind::UnverifiedRecord;
+                        status.cause = Some(error.cause);
+                        status.suggested_action = error.suggested_action;
                     }
                 }
             }

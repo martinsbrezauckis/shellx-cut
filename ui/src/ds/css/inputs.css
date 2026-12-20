@@ -272,3 +272,27 @@
 .ds-transform__corner[data-ds-dragging] { background: var(--on-fill); border-color: var(--cut); }
 .ds-transform__corner[aria-disabled="true"] { background: var(--disabled-ink); cursor: not-allowed; }
 .ds-transform__corner:focus-visible { box-shadow: 0 0 0 var(--space-1) var(--media-scrim); }
+
+/* Shared title placement handle. Its parent supplies frame-relative geometry and color. */
+.ds-title-ghost {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: var(--space-0_5) var(--space-2);
+  max-width: 84%;
+  font-weight: var(--fw-bold);
+  color: var(--on-fill);
+  text-shadow: 0 1px 3px var(--guide-shadow);
+  background: var(--media-scrim);
+  border: 1px dashed var(--cut-ink);
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: grab;
+  user-select: none;
+  z-index: calc(var(--z-playhead) + 1);
+}
+.ds-title-ghost[data-align='left'] { transform: translate(0, -50%); }
+.ds-title-ghost[data-align='right'] { transform: translate(-100%, -50%); }
+.ds-title-ghost[data-background='off'] { background: none; }
+.ds-title-ghost:active { cursor: grabbing; }

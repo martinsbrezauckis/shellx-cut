@@ -239,83 +239,9 @@ fn chosen_session_output_dir() -> Option<PathBuf> {
     SESSION_OUTPUT_DIR.with(|store| store.borrow().lock().ok()?.clone())
 }
 
-/// Set (Some) or clear (None) the session output dir.
-#[cfg(not(test))]
-fn apply_session_output_dir(dir: Option<PathBuf>) -> Result<(), CutError> {
-    // Load the saved choice first, so this write replaces it rather than racing it.
-    let _ = chosen_session_output_dir();
-    let mut g = SESSION_OUTPUT_DIR.write().map_err(|_| {
-        CutError::new(
-            error_codes::CONFLICT,
-            "could not update the export folder setting",
-            "the export-folder state lock could not be acquired",
-        )
-        .with_suggested_action("Restart ShellX Cut, then try choosing the export folder again.")
-    })?;
-    persist_session_output_dir(dir.as_deref())?;
-    *g = dir;
-    Ok(())
-}
-
-#[cfg(not(test))]
-fn persist_session_output_dir(dir: Option<&Path>) -> Result<(), CutError> {
-    persist_saved_folder(saved_folder_file().as_deref(), dir)
-}
-
-#[cfg(not(test))]
-fn apply_session_output_dir_if_empty(dir: PathBuf) -> Result<bool, CutError> {
-    let _ = chosen_session_output_dir();
-    let mut current = SESSION_OUTPUT_DIR.write().map_err(|_| {
-        CutError::new(
-            error_codes::CONFLICT,
-            "could not update the export folder setting",
-            "the export-folder state lock could not be acquired",
-        )
-        .with_suggested_action("Restart ShellX Cut, then try choosing the export folder again.")
-    })?;
-    if current.is_some() {
-        return Ok(false);
-    }
-    persist_session_output_dir(Some(&dir))?;
-    *current = Some(dir);
-    Ok(true)
-}
-
+mod preference;
 #[cfg(test)]
-pub(crate) fn set_session_output_dir(dir: Option<PathBuf>) {
-    let _ = apply_session_output_dir(dir);
-}
-
-#[cfg(test)]
-fn apply_session_output_dir(dir: Option<PathBuf>) -> Result<(), CutError> {
-    // A test's temp folder must meet the render's permission rule whatever the
-    // machine's umask is (many Linux accounts create 0775 folders by default).
-    if let Some(dir) = &dir {
-        test_fixture::make_private(dir);
-    }
-    SESSION_OUTPUT_DIR.with(|store| {
-        if let Ok(mut slot) = store.borrow().lock() {
-            *slot = dir;
-        }
-    });
-    Ok(())
-}
-
-#[cfg(test)]
-fn apply_session_output_dir_if_empty(dir: PathBuf) -> Result<bool, CutError> {
-    test_fixture::make_private(&dir);
-    SESSION_OUTPUT_DIR.with(|store| {
-        let shared = store.borrow().clone();
-        let Ok(mut current) = shared.lock() else {
-            return Ok(false);
-        };
-        if current.is_some() {
-            return Ok(false);
-        }
-        *current = Some(dir);
-        Ok(true)
-    })
-}
+pub(crate) use preference::set_session_output_dir;
 
 fn push_canonical_root(roots: &mut Vec<PathBuf>, dir: PathBuf) {
     // Canonicalize so membership tests compare resolved paths (a symlinked
@@ -521,7 +447,11 @@ pub(crate) fn spawn_folder_watch(events: crate::events::EventBus) -> tokio::task
 /// `destination` is `chosen` or `project_exports`, and an unusable chosen
 /// folder reads `usable:false` with its plain `problem` and `suggested_action`.
 pub(crate) fn output_folder_status() -> Value {
-    let Some(dir) = chosen_session_output_dir() else {
+    folder_status_for(chosen_session_output_dir())
+}
+
+fn folder_status_for(dir: Option<PathBuf>) -> Value {
+    let Some(dir) = dir else {
         return json!({
             "dir": Value::Null,
             "destination": "project_exports",
@@ -1376,8 +1306,19 @@ pub(crate) async fn project_set_output_dir(
         dir: Option<String>,
         #[serde(default)]
         only_if_empty: bool,
+        expected_dir: Option<String>,
     }
     let a: Args = crate::dispatch::parse_args(args)?;
+    if a.only_if_empty && a.expected_dir.is_some() {
+        return Err(CutError::new(
+            error_codes::INVALID_ARGS,
+            "choose one folder condition",
+            "expected_dir and only_if_empty cannot be combined",
+        )
+        .with_suggested_action(
+            "Use only_if_empty for migration or expected_dir for conditional changes.",
+        ));
+    }
     if a.only_if_empty && chosen_session_output_dir().is_some() {
         return Ok(VerbResult::ok(output_folder_status()));
     }
@@ -1389,11 +1330,8 @@ pub(crate) async fn project_set_output_dir(
         )
         .with_suggested_action("Pass a nonempty folder path in dir, or omit only_if_empty."));
     }
-    let cleared = match a.dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        None => {
-            apply_session_output_dir(None)?;
-            true
-        }
+    let selected = match a.dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
         Some(d) => {
             let path = std::fs::canonicalize(d).map_err(|error| {
                 selected_folder_refusal(
@@ -1425,17 +1363,16 @@ pub(crate) async fn project_set_output_dir(
             // The render refuses a folder other users can write to; say so now,
             // not at the end of the first export.
             check_export_folder(&path).map_err(|error| selected_folder_refusal(d, error))?;
-            if a.only_if_empty {
-                if !apply_session_output_dir_if_empty(path)? {
-                    return Ok(VerbResult::ok(output_folder_status()));
-                }
-            } else {
-                apply_session_output_dir(Some(path))?;
-            }
-            false
+            Some(path)
         }
     };
-    let mut status = output_folder_status();
+    if !preference::replace(&selected, a.only_if_empty, a.expected_dir.as_deref())? {
+        return Ok(VerbResult::ok(output_folder_status()));
+    }
+    // Report the canonical choice made by this request, even if another
+    // request changes the folder before the caller receives its response.
+    let cleared = selected.is_none();
+    let mut status = folder_status_for(selected);
     state
         .events
         .publish(crate::events::Event::OutputFolderChanged {

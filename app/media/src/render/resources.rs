@@ -68,12 +68,19 @@ pub fn encoder_thread_args(video_args: &[String], w: u32, h: u32) -> Vec<String>
         threads::memory_limit_mb(),
     );
     let px = u64::from(w) * u64::from(h);
-    let choice = threads::choose(x264_auto_threads(cores), budget, |n| {
-        mb(BASE_BYTES
-            + px * encoder_bytes_per_pixel("libx264", u64::from(n))
-            + px * decoder_bytes_per_pixel(decoder_threads(w, h), cores))
-    });
+    let choice = threads::choose(
+        threads::capped_threads(x264_auto_threads(cores)),
+        budget,
+        |n| {
+            mb(BASE_BYTES
+                + px * encoder_bytes_per_pixel("libx264", u64::from(n))
+                + px * decoder_bytes_per_pixel(decoder_threads(w, h), cores))
+        },
+    );
     if !choice.reduced() {
+        if choice.chosen < x264_auto_threads(cores) {
+            return vec!["-threads".into(), choice.chosen.to_string()];
+        }
         return Vec::new();
     }
     tracing::info!(

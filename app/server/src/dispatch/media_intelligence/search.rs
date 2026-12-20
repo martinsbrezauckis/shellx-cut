@@ -137,11 +137,11 @@ pub(super) async fn search_value(
     args: SearchArgs,
 ) -> Result<Value, CutError> {
     let query = args.query.trim().to_string();
-    if query.is_empty() {
+    if normalize(&query).is_empty() {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "query is empty",
-            "the search text contains no words after spaces are removed",
+            "query has no searchable words",
+            "the search text contains no letters or numbers after punctuation and spaces are removed",
         )
         .with_suggested_action("Describe a moment or type spoken words in query."));
     }

@@ -29,6 +29,108 @@ fn overlay_clip<'a>(state: &'a Value, id: &Value) -> &'a Value {
 }
 
 #[tokio::test]
+async fn engine_drawn_title_in_default_projects_can_be_copied_in_both_formats() {
+    let home = crate::userdata::shellx_cut_home().unwrap();
+    let projects = home.join("Projects");
+    fs::create_dir_all(&projects).unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("package-title-")
+        .tempdir_in(&projects)
+        .unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let project_dir = root.path().join("source.cutproj");
+    let state = AppState::new();
+    payload(
+        &state,
+        "project.create",
+        json!({
+            "name":"source", "dir":project_dir,
+            "settings":{"width":640,"height":360,"fps":25}
+        }),
+    )
+    .await;
+    let title = payload(
+        &state,
+        "title.add",
+        json!({"text":"Keep this title", "range_ms":[0,400], "preset":"title_card"}),
+    )
+    .await;
+    let saved = payload(&state, "project.state", json!({})).await;
+    let asset = title["asset_id"].as_str().unwrap();
+    let movie = PathBuf::from(saved["assets"][asset]["path"].as_str().unwrap());
+    // ProjectStore canonicalizes the project directory on create. Compare the
+    // actual parent directories so macOS /var aliases and Windows verbatim
+    // paths cannot make a title inside this project's titles/ look external.
+    assert_eq!(
+        movie.parent().unwrap().canonicalize().unwrap(),
+        project_dir.join("titles").canonicalize().unwrap(),
+        "generated title must live directly in this project's titles directory"
+    );
+    assert_eq!(crate::userdata::state_home_contains(&movie), Ok(true));
+
+    for (format, name) in [("folder", "folder-copy"), ("file", "file-copy")] {
+        let copied = save_overlay_copy(&state, destination.path(), name, format).await;
+        assert!(copied.exists(), "{format} copy was not saved");
+        let received = AppState::new();
+        let project_copy = if format == "file" {
+            let unpack = payload(
+                &received,
+                "project.package_unpack",
+                json!({
+                    "path":copied, "destination":destination.path(), "name":"unpacked-file"
+                }),
+            )
+            .await;
+            let job = terminal(&received, &unpack["job_id"]).await;
+            assert_eq!(job.state, crate::jobs::JobState::Done, "{:?}", job.error);
+            destination.path().join("unpacked-file.cutproj")
+        } else {
+            copied
+        };
+        payload(&received, "project.open", json!({"path":project_copy})).await;
+        let reopened = payload(&received, "project.state", json!({})).await;
+        assert_eq!(
+            overlay_clip(&reopened, &title["clip_id"])["title_text"],
+            "Keep this title",
+            "{format} copy lost the editable title"
+        );
+        let frame = crate::dispatch::dispatch(
+            &received,
+            "render.frame",
+            json!({"at_ms":200, "h":90, "compose":true}),
+            Actor::system(),
+        )
+        .await;
+        assert!(
+            frame.ok,
+            "{format} title could not render: {:?}",
+            frame.error
+        );
+        let frame = frame.result.unwrap();
+        assert!(
+            fs::metadata(frame["path"].as_str().unwrap()).is_ok_and(|metadata| metadata.len() > 0)
+        );
+    }
+
+    // A title-shaped path alone must never authorize copying changed or
+    // planted bytes from inside Cut's private home.
+    let mut file = fs::OpenOptions::new().append(true).open(&movie).unwrap();
+    file.write_all(b"changed after Cut drew the title").unwrap();
+    for format in ["folder", "file"] {
+        let refused = crate::dispatch::dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination":destination.path(), "name":"changed", "format":format}),
+            Actor::system(),
+        )
+        .await
+        .error
+        .expect("changed title inside Cut's private home must be refused");
+        assert!(refused.cause.contains("private data folder"), "{refused:?}");
+    }
+}
+
+#[tokio::test]
 async fn portable_overlay_roundtrip_keeps_live_settings_without_history() {
     let root = tempfile::tempdir().unwrap();
     let source = AppState::new();

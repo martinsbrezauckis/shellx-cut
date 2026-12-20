@@ -9,9 +9,10 @@
 //! and in the local index.
 
 use super::source_verdicts::{MemoryVerdict, SourceVerdicts, VerdictKey, VerdictKind};
+use super::verified_asset_errors::*;
 use super::{no_project, run_blocking};
 use crate::state::AppState;
-use cut_core::{error_codes, CutError, ErrorMarker};
+use cut_core::{error_codes, CutError};
 use cut_media::source_verdict::{
     is_stat_rememberable, FileStat, LocalSourceVerdict, LocalVerdictKind,
 };
@@ -270,7 +271,7 @@ pub(crate) fn verify_source_sync(
     }
 
     let source = resolve_source_path(project_dir, recorded_path);
-    let (canonical, blob_digest) = canonicalize_and_screen(
+    let (canonical, blob_digest, generated_take) = canonicalize_and_screen(
         verdicts,
         project_dir,
         asset_id,
@@ -291,17 +292,19 @@ pub(crate) fn verify_source_sync(
     )?;
 
     // Tier 1: one stat check against in-memory or local index (`0` bytes hashed).
-    if let Some(result) = tier1_lookup(
-        verdicts,
-        project_dir,
-        asset_id,
-        recorded_path,
-        recorded_hash,
-        file_name,
-        &canonical,
-        current_stat,
-    ) {
-        return result;
+    if !generated_take || cfg!(unix) {
+        if let Some(result) = tier1_lookup(
+            verdicts,
+            project_dir,
+            asset_id,
+            recorded_path,
+            recorded_hash,
+            file_name,
+            &canonical,
+            current_stat,
+        ) {
+            return result;
+        }
     }
 
     // Tier 2: serialize concurrent checks for the same `(canonical, recorded_hash)`.
@@ -315,19 +318,26 @@ pub(crate) fn verify_source_sync(
         file_name,
         &canonical,
     )?;
-    if let Some(result) = tier1_lookup(
-        verdicts,
-        project_dir,
-        asset_id,
-        recorded_path,
-        recorded_hash,
-        file_name,
-        &canonical,
-        before,
-    ) {
-        return result;
+    if !generated_take || cfg!(unix) {
+        if let Some(result) = tier1_lookup(
+            verdicts,
+            project_dir,
+            asset_id,
+            recorded_path,
+            recorded_hash,
+            file_name,
+            &canonical,
+            before,
+        ) {
+            return result;
+        }
     }
 
+    if generated_take
+        && !crate::screen_record::generated_source::producer_origin_matches(&canonical)
+    {
+        return Err(state_home_error(recorded_path));
+    }
     verdicts.record_hash_read();
     // Large imports carry a sampled key. A managed copy must also match
     // its complete Library digest, including bytes outside the sample.
@@ -435,7 +445,7 @@ pub(crate) fn tier1_check_only(
         return Some(Err(unverified_record_error(recorded_path)));
     }
     let source = resolve_source_path(project_dir, recorded_path);
-    let (canonical, _) = match canonicalize_and_screen(
+    let (canonical, _, generated_take) = match canonicalize_and_screen(
         verdicts,
         project_dir,
         asset_id,
@@ -459,6 +469,9 @@ pub(crate) fn tier1_check_only(
         Ok(stat) => stat,
         Err(error) => return Some(Err(error)),
     };
+    if generated_take && !cfg!(unix) {
+        return None;
+    }
     tier1_lookup(
         verdicts,
         project_dir,
@@ -493,7 +506,7 @@ fn inspect_source_cached_sync(
         };
     }
     let source = resolve_source_path(project_dir, recorded_path);
-    let (canonical, _) = match canonicalize_and_screen(
+    let (canonical, _, generated_take) = match canonicalize_and_screen(
         verdicts,
         project_dir,
         Some(asset_id),
@@ -545,6 +558,16 @@ fn inspect_source_cached_sync(
             };
         }
     };
+    if generated_take && !cfg!(unix) {
+        return SourceVerdictStatus {
+            kind: VerdictKind::NotChecked,
+            canonical_path: Some(canonical),
+            cause: Some(format!(
+                "{recorded_path} has not been checked on this computer yet"
+            )),
+            suggested_action: None,
+        };
+    }
     match tier1_lookup(
         verdicts,
         project_dir,
@@ -646,7 +669,7 @@ fn canonicalize_and_screen(
     recorded_hash: &str,
     file_name: &str,
     source: &Path,
-) -> Result<(PathBuf, Option<String>), CutError> {
+) -> Result<(PathBuf, Option<String>, bool), CutError> {
     let canonical = match source.canonicalize() {
         Ok(path) => path,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -668,11 +691,20 @@ fn canonicalize_and_screen(
         return Err(state_home_error(recorded_path));
     }
     match crate::userdata::state_home_contains(&canonical) {
-        Ok(false) => Ok((canonical, None)),
+        Ok(false) => Ok((canonical, None, false)),
+        Ok(true)
+            if crate::screen_record::generated_source::is_project_take(
+                project_dir,
+                source,
+                &canonical,
+            ) =>
+        {
+            Ok((canonical, None, true))
+        }
         Ok(true) if Path::new(recorded_path) == canonical => {
             let digest = crate::library::project_blob_digest(&canonical, recorded_hash)
                 .ok_or_else(|| state_home_error(recorded_path))?;
-            Ok((canonical, Some(digest)))
+            Ok((canonical, Some(digest), false))
         }
         Ok(true) => Err(state_home_error(recorded_path)),
         Err(_) => Err(unreadable_error(file_name, recorded_path)),
@@ -753,80 +785,6 @@ fn display_file_name(recorded_path: &str) -> &str {
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
         .unwrap_or(recorded_path)
-}
-
-fn unverified_record_error(recorded_path: &str) -> CutError {
-    CutError::new(
-        error_codes::CONFLICT,
-        "This media has no import record that can be checked",
-        format!(
-            "{recorded_path} has no import record that can be checked, so it cannot be used here"
-        ),
-    )
-    .with_marker(ErrorMarker::PathInText(recorded_path.into()))
-    .with_suggested_action(
-        "Relink this file with media.relink {asset, path} or add it to the project again, then try again.",
-    )
-}
-
-fn missing_error(file_name: &str, recorded_path: &str) -> CutError {
-    CutError::new(
-        error_codes::CONFLICT,
-        format!("{file_name} is missing and could not be checked"),
-        format!("{recorded_path} is missing on disk, so it cannot be checked or used"),
-    )
-    .with_marker(ErrorMarker::PathInText(recorded_path.into()))
-    .with_suggested_action(
-        "Restore access to this file or relink it with media.relink {asset, path}, then try again.",
-    )
-}
-
-fn changed_error(file_name: &str, recorded_path: &str) -> CutError {
-    CutError::new(
-        error_codes::CONFLICT,
-        "This media file changed since it was added to this project",
-        format!("{file_name} ({recorded_path}) changed on disk since it was added to this project"),
-    )
-    .with_marker(ErrorMarker::PathInText(recorded_path.into()))
-    .with_suggested_action(
-        "Relink this file with media.relink {asset, path} or choose Use the new file in Assets, then try again.",
-    )
-}
-
-fn changed_during_check_error(file_name: &str, recorded_path: &str) -> CutError {
-    CutError::new(
-        error_codes::CONFLICT,
-        format!("{file_name} changed while it was being checked"),
-        format!("{recorded_path} changed on disk while Cut was checking it"),
-    )
-    .with_marker(ErrorMarker::PathInText(recorded_path.into()))
-    .with_suggested_action(
-        "Wait for the file to finish changing, then try again or relink it with media.relink {asset, path}.",
-    )
-}
-
-fn state_home_error(recorded_path: &str) -> CutError {
-    CutError::new(
-        error_codes::CONFLICT,
-        "Cut's private data cannot be used as project media",
-        format!("{recorded_path} is in Cut's private data folder"),
-    )
-    .with_marker(ErrorMarker::PathInText(recorded_path.into()))
-    .with_suggested_action(
-        "Choose the original media outside Cut's data folder, then add it to the project again.",
-    )
-}
-
-fn unreadable_error(file_name: &str, recorded_path: &str) -> CutError {
-    CutError::new(
-        error_codes::CONFLICT,
-        format!("{file_name} could not be checked"),
-        format!("{recorded_path} is not a regular readable file and could not be checked"),
-    )
-    .with_marker(ErrorMarker::PathInText(recorded_path.into()))
-    .with_suggested_action(
-        "Restore access to a regular media file or relink it with media.relink {asset, path}, then try again.",
-    )
 }
 
 #[cfg(test)]

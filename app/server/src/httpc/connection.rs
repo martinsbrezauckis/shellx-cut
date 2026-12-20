@@ -212,6 +212,20 @@ impl Proved {
         self.post_before(request, Instant::now() + Duration::from_secs(120))
     }
 
+    pub(super) fn post_verb(self, name: &str, request: &str) -> Result<Vec<u8>, CutError> {
+        #[cfg(target_os = "linux")]
+        if name == "screen_record.resume" {
+            return self.post_portal_resume(request);
+        }
+        let _ = name;
+        self.post(request)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn post_portal_resume(self, request: &str) -> Result<Vec<u8>, CutError> {
+        self.post_before(request, Instant::now() + Duration::from_secs(175))
+    }
+
     fn post_before(mut self, request: &str, end: Instant) -> Result<Vec<u8>, CutError> {
         self.0.deadline = end.min(Instant::now() + Duration::from_secs(10));
         self.0.write_all(request.as_bytes()).map_err(|e| {

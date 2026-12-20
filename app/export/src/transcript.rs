@@ -7,7 +7,7 @@
 //!
 //! Two formats: `txt` (plain paragraphs) and `md` (a heading + paragraphs,
 //! optionally prefixed with `[mm:ss]` timestamps). No caption track / zero
-//! usable cues → actionable error (captions.generate first), same as SRT/VTT.
+//! usable cues → actionable error, same as SRT/VTT.
 
 use crate::error::ExportError;
 use crate::model::ExportTimeline;
@@ -53,7 +53,7 @@ fn mmss(ms: u64) -> String {
     format!("{}:{:02}", total_s / 60, total_s % 60)
 }
 
-/// Render the first caption track as a readable transcript. `timestamps` only
+/// Render visible caption tracks as a readable transcript. `timestamps` only
 /// applies to `Md` (prefixes each paragraph with its start time). Cues missing
 /// text or range are skipped; zero usable cues → `NoCaptions`.
 pub fn render(
@@ -61,16 +61,10 @@ pub fn render(
     format: TranscriptFormat,
     timestamps: bool,
 ) -> Result<String, ExportError> {
-    let track = tl
-        .tracks
-        .iter()
-        .find(|t| t.kind == "caption")
-        .ok_or(ExportError::NoCaptions)?;
-
-    // Collect usable (text, [start,end]) cues in track order.
-    let cues: Vec<(&str, [u64; 2])> = track
-        .clips
-        .iter()
+    // Collect usable (text, [start,end]) cues in time order.
+    let cues: Vec<(&str, [u64; 2])> = tl
+        .visible_caption_clips()
+        .into_iter()
         .filter_map(|c| match (c.text.as_deref(), c.range_ms) {
             (Some(t), Some(r)) if !t.trim().is_empty() && r[1] > r[0] => Some((t.trim(), r)),
             _ => None,

@@ -6,6 +6,7 @@ import { RecordingInputHookWarning } from './RecordingInputHookWarning'
 import { UNOBSERVED_INPUT_HOOK, type RecordingInputHook } from './recordingInputHook'
 import { cursorCorrelationLabel, type CursorCorrelation, type StudioRawStreams } from './studioTypes'
 import { RECORDING_EXPORT_FAILURE_NOTICE, recordingNotice } from './recordingUiModel'
+import { recordingResultTitle } from './recordingResultTitle'
 import type { RecordingQualityResolution } from './recordingQuality'
 import './recordingResultPanel.css'
 
@@ -17,6 +18,7 @@ interface RecordingResultPanelProps {
   shorterScreenDuration?: string | null
   rawSaved: boolean
   polishedClipSaved: boolean
+  standaloneSaved: boolean
   hasMic: boolean
   hasSystem: boolean
   streams: StudioRawStreams | null
@@ -48,7 +50,7 @@ interface RecordingResultPanelProps {
 
 /** Post-Stop facts and actions. Paths stay in the native owner, not ordinary DOM. */
 export function RecordingResultPanel({
-  outcome, raw, message, duration, shorterScreenDuration, rawSaved, polishedClipSaved, hasMic, hasSystem,
+  outcome, raw, message, duration, shorterScreenDuration, rawSaved, polishedClipSaved, standaloneSaved, hasMic, hasSystem,
   streams, inputHook = UNOBSERVED_INPUT_HOOK, cursorCorrelation, cadence, quality, hotkeyScope, exportFormat, exportRunning,
   rawCopyRunning, rawCopyCancelable, exportCancelable, exportBlocked, exportNote, rawCopyNote, recoveryAction, onFormat, onExport,
   onCancelExport, onSaveRawCopy, onCancelRawCopy, onAddRawToTimeline,
@@ -62,10 +64,7 @@ export function RecordingResultPanel({
   })
   const newTakeAnswer = useControl('record-new-take', { 'record.exit-finalizing': outcome === 'processing' })
   const saved = outcome === 'saved'
-  const title = saved
-    ? raw ? 'Unedited raw MP4 saved' : 'Editable clip added to current project'
-    : outcome === 'processing' ? 'Finishing your recording'
-      : outcome === 'recovery' ? 'Stop needs attention' : 'Recording needs attention'
+  const title = recordingResultTitle(outcome, raw, standaloneSaved)
   const streamNames = streams
     ? [streams.screen && 'Screen', streams.camera && 'Camera', streams.mic && 'Microphone',
       streams.system && 'Computer sound', streams.studio_events && 'Studio changes'].filter(Boolean).join(' · ')
@@ -87,7 +86,8 @@ export function RecordingResultPanel({
       >
         <FactList aria-label="Recording result" items={[
           { label: 'Raw MP4', value: rawSaved ? 'saved in the default export folder' : 'not confirmed saved' },
-          { label: 'Current project', value: polishedClipSaved ? 'polished editable clip added' : raw ? 'unchanged until Add to timeline' : 'clip not confirmed' },
+          { label: 'Current project', value: polishedClipSaved ? 'polished editable clip added' : standaloneSaved ? 'unchanged' : raw ? 'unchanged until Add to timeline' : 'clip not confirmed' },
+          ...(standaloneSaved ? [{ label: 'Polished MP4', value: 'saved in the default export folder' }] : []),
         ]} />
       </Card>
 
@@ -105,6 +105,8 @@ export function RecordingResultPanel({
               ? 'The recording is saved in the default export folder. Use its file there, or add it to the timeline to edit and export it.'
               : raw
               ? 'The unchanged MP4 is already saved. Add it to the timeline or save a copy elsewhere.'
+              : standaloneSaved
+                ? 'The original and polished MP4 files are saved in the default export folder.'
               : polishedClipSaved
                 ? 'The original MP4 is saved. Export the polished clip when it is ready, or save a copy of the original.'
                 : 'The original MP4 is saved. The polished clip is not confirmed; you can save a copy of the original.'}</p>
@@ -138,7 +140,7 @@ export function RecordingResultPanel({
               </Availability>
             </div>
             {rawCopyNote && <Notice tone="info" className="rec__export-note" data-cut-rec-copy-note>{recordingNotice(rawCopyNote, 'The recording copy could not be saved. Choose a destination and try again.')}</Notice>}
-            {!raw && <Notice tone="neutral" live="off" className="rec__export-note">Edits you make later in Edit are not in this file. Export from Edit to include them.</Notice>}
+            {!raw && !standaloneSaved && <Notice tone="neutral" live="off" className="rec__export-note">Edits you make later in Edit are not in this file. Export from Edit to include them.</Notice>}
             {exportNote && (
               <Notice tone="info" className="rec__export-note" data-cut-rec-export-note>
                 {recordingNotice(exportNote, exportRunning ? 'Exporting recording…' : RECORDING_EXPORT_FAILURE_NOTICE)}

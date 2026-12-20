@@ -94,3 +94,93 @@ async fn regenerated_title_with_new_bytes_keeps_its_engine_origin_proof() {
         "the shared source verifier must accept this exact engine-drawn title"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn isolated_home_accepts_only_its_engine_drawn_title() {
+    let home = crate::userdata::shellx_cut_home().unwrap();
+    crate::userdata::create_private_state_home_at(&home).unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("portable-title-")
+        .tempdir_in(&home)
+        .unwrap();
+    let dir = root.path().join("portable.cutproj");
+    let state = AppState::new();
+    let created = dispatch(
+        &state,
+        "project.create",
+        json!({"name":"portable", "dir":dir}),
+        Actor::system(),
+    )
+    .await;
+    assert!(created.ok, "{:?}", created.error);
+    let added = dispatch(
+        &state,
+        "title.add",
+        json!({"text":"Portable title", "range_ms":[0,1000], "preset":"title_card"}),
+        Actor::system(),
+    )
+    .await;
+    if added
+        .error
+        .as_ref()
+        .is_some_and(|error| error.code == error_codes::TOOL_MISSING)
+    {
+        eprintln!("skipped: ffmpeg not found");
+        return;
+    }
+    assert!(added.ok, "{:?}", added.error);
+    let id = added.result.unwrap()["asset_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (path, hash) = {
+        let guard = state.project.read().await;
+        let asset = &guard.as_ref().unwrap().project.assets[&id];
+        (asset.path.clone(), asset.hash.clone())
+    };
+    assert_eq!(
+        crate::userdata::state_home_contains(Path::new(&path)),
+        Ok(true)
+    );
+    let expected = Path::new(&path).canonicalize().unwrap();
+    let titles = dir.join("titles").canonicalize().unwrap();
+    assert_eq!(expected.parent(), Some(titles.as_path()));
+    let checked = crate::dispatch::verified_asset_info(&state, &id)
+        .await
+        .expect("the generated title in a portable default project must stay online");
+    assert_eq!(checked.0, expected);
+    let rendered = crate::dispatch::verified_asset_record(&state, &dir, &path, &hash)
+        .await
+        .expect("rendering must admit the same exact generated title");
+    assert_eq!(rendered.0, expected);
+
+    let private_media = root.path().join("secret.mp4");
+    std::fs::write(&private_media, b"private media").unwrap();
+    let forged_title = dir.join("titles").join("title_forged.mov");
+    std::fs::write(&forged_title, b"not an engine drawing").unwrap();
+    for candidate in [&private_media, &forged_title] {
+        let digest = cut_core::hash_file(candidate).unwrap();
+        let refused = crate::dispatch::verified_asset_record(
+            &state,
+            &dir,
+            &candidate.to_string_lossy(),
+            &digest,
+        )
+        .await
+        .expect_err("unproven files inside private state must remain refused");
+        assert_eq!(refused.code, error_codes::CONFLICT);
+        assert!(refused.cause.contains("private data folder"));
+    }
+
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&private_media, &path).unwrap();
+        assert!(
+            crate::dispatch::verified_asset_record(&state, &dir, &path, &hash)
+                .await
+                .is_err(),
+            "a linked title movie must not inherit the original engine proof"
+        );
+    }
+}

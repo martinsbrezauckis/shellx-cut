@@ -14,6 +14,10 @@
             "type": "string",
             "description": "Absolute path to an EXISTING folder for default-named exports. Empty/omitted = clear (revert to <project>/exports)."
           },
+          "expected_dir": {
+            "type": "string",
+            "description": "Change or clear only if the current choice equals the canonical dir from project.get_output_dir. Use an empty string for no choice. A mismatch returns conflict. Omit only_if_empty when using this condition."
+          },
           "only_if_empty": {
             "type": "boolean",
             "description": "One-time legacy UI carry-over only. If the engine already has a choice, return its current status without validating dir or changing the choice. Otherwise requires a nonempty dir."

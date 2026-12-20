@@ -15,20 +15,14 @@ fn srt_time(ms: u64) -> String {
     format!("{h:02}:{m:02}:{s:02},{milli:03}")
 }
 
-/// Render the first caption track as an SRT document. Cues are emitted in
-/// track order with 1-based indices; clips missing text or range are skipped
+/// Render visible caption tracks as an SRT document. Cues are emitted in
+/// time order with 1-based indices; clips missing text or range are skipped
 /// (a caption without timing is meaningless, not fatal). No caption track or
-/// zero usable cues -> actionable error (run captions.generate first).
+/// zero usable cues -> actionable error.
 pub fn render(tl: &ExportTimeline) -> Result<String, ExportError> {
-    let track = tl
-        .tracks
-        .iter()
-        .find(|t| t.kind == "caption")
-        .ok_or(ExportError::NoCaptions)?;
-
     let mut out = String::new();
     let mut index = 0u32;
-    for clip in &track.clips {
+    for clip in tl.visible_caption_clips() {
         let (text, [start, end]) = match (clip.text.as_deref(), clip.range_ms) {
             (Some(t), Some(r)) if !t.is_empty() && r[1] > r[0] => (t, r),
             _ => continue,

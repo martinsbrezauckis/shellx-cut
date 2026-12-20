@@ -28,7 +28,7 @@ pub(super) fn export_error(e: cut_export::ExportError) -> CutError {
     let action = match &e {
         E::MissingAsset { .. } => "Relink the missing media in the project, then export again.",
         E::EmptyTimeline => "Add a clip to the timeline, then export again.",
-        E::NoCaptions => "Add captions to the timeline, then export again.",
+        E::NoCaptions => "Add captions or show a hidden caption track, then export again.",
         E::EmptyClip { .. } | E::BadClip { .. } | E::ResolveStream { .. } => {
             "Check the named clip and its source media, then export again."
         }
@@ -446,7 +446,7 @@ pub(super) async fn export_vtt(state: &AppState, args: Value) -> Result<VerbResu
     ))
 }
 
-/// export.ass{path?, karaoke?} — write the caption track to an ASS/SSA file (the
+/// export.ass{path?, karaoke?} — write visible caption tracks to an ASS/SSA file (the
 /// portable STYLED-caption standard; SRT/VTT carry no styling). `karaoke:false`
 /// (default) = one styled Dialogue per caption line. `karaoke:true` = WORD-LEVEL
 /// `\k` fill (the TikTok/Hormozi look) — each line's words highlight in turn,
@@ -478,13 +478,16 @@ pub(super) async fn export_ass(state: &AppState, args: Value) -> Result<VerbResu
     .await?;
     // One Dialogue line per caption cue (the serializers skip empty cues).
     let caption_count = ass.lines().filter(|l| l.starts_with("Dialogue:")).count();
+    if caption_count == 0 {
+        return Err(export_error(cut_export::ExportError::NoCaptions));
+    }
     write_output_atomic(&out, ass)?;
     Ok(VerbResult::ok(
         json!({"path": out, "caption_count": caption_count, "karaoke": karaoke}),
     ))
 }
 
-/// export.transcript{format?, timestamps?, path?} — write the caption track as
+/// export.transcript{format?, timestamps?, path?} — write visible caption tracks as
 /// a readable transcript (the script of the final cut) for show notes /
 /// repurposing. format txt (default, plain paragraphs) | md (heading +
 /// paragraphs, with `[m:ss]` prefixes when timestamps:true). Default path

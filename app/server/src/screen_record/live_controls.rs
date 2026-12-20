@@ -4,6 +4,12 @@ use super::{pause_control, recording_scenes};
 use crate::state::AppState;
 use cut_core::{CutError, VerbResult};
 use serde_json::Value;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "live_controls/tests.rs"]
+mod tests;
 
 pub(crate) async fn scene_activate(state: &AppState, args: Value) -> Result<VerbResult, CutError> {
     recording_scenes::screen_record_scene_activate(state, args).await
@@ -88,7 +94,7 @@ async fn choose_paused_portal(
         let stop = control.stop_signal();
         let grant = record_capture::choose_linux_resume_portal_source(selected, &stop)
             .await
-            .map_err(super::record_err)?;
+            .map_err(|error| paused_portal_error(error, &stop))?;
         let _project_transition = state.project_transition.lock().await;
         let current = current_project_control(state, capture_id).await?;
         if !current.same_reservation(&control) {
@@ -105,4 +111,33 @@ async fn choose_paused_portal(
             "Linux screen sharing portal choices are unavailable on this system.",
         ))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn paused_portal_error(error: record_core::RecordError, stop: &AtomicBool) -> CutError {
+    let ended_during_choice = error.code == "screen_share_cancelled"
+        || (error.code == record_core::error_codes::CAPTURE
+            && (error.message == "screen capture stopped before the first frame"
+                || (error.message == "choose paused portal source"
+                    && error.cause
+                        == "This recording is ending. The new shared source was released.")));
+    if stop.load(Ordering::Acquire) && ended_during_choice {
+        return CutError::new(
+            cut_core::error_codes::CONFLICT,
+            "The recording ended while choosing a screen.",
+            "The recording ended before a new source was chosen.",
+        )
+        .with_suggested_action("Start a new recording to share a screen.");
+    }
+    if error.code == "screen_share_cancelled" {
+        return CutError::new(
+            "screen_share_cancelled",
+            "No new screen was chosen.",
+            "The sharing dialog closed. This recording is still paused.",
+        )
+        .with_suggested_action(
+            "Choose a screen or window again, or Stop and save the recorded part.",
+        );
+    }
+    super::record_err(error)
 }

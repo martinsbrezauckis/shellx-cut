@@ -28,11 +28,17 @@ export function positionAt(clientX: number, clientY: number, rect: { left: numbe
   }
 }
 
-/** The position after an arrow key (1 %, Shift 10 %), or null for another key. */
-export function positionAfterKey(key: string, x: number, y: number, shift = false): { x: number; y: number } | null {
+/** An arrow's movement (1 %, Shift 10 %), independent of the last rendered position. */
+export function positionDeltaForKey(key: string, shift = false): { x: number; y: number } | null {
   const step = shift ? 0.1 : 0.01
   const moves: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }
   const move = moves[key]
-  if (!move) return null
-  return { x: Math.round(clamp01(x + move[0]) * 1000) / 1000, y: Math.round(clamp01(y + move[1]) * 1000) / 1000 }
+  return move ? { x: move[0], y: move[1] } : null
+}
+
+/** The position after an arrow key, or null for another key. */
+export function positionAfterKey(key: string, x: number, y: number, shift = false): { x: number; y: number } | null {
+  const delta = positionDeltaForKey(key, shift)
+  if (!delta) return null
+  return { x: Math.round(clamp01(x + delta.x) * 1000) / 1000, y: Math.round(clamp01(y + delta.y) * 1000) / 1000 }
 }

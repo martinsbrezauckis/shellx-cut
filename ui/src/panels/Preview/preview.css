@@ -82,6 +82,12 @@
   max-width: 100%; max-height: 100%; width: 100%; height: 100%;
   object-fit: contain; display: block;
 }
+/* An overlay's width is relative to the project, even when it extends
+   outside the frame. Let the stage crop it at the same edges as export. */
+.pv-monitor .pv-overlay {
+  max-width: none;
+  max-height: none;
+}
 /* Stale poster while seeking: dim, spinner only past 150ms */
 .pv-monitor img.pv-stale { opacity: .6; } /* ds-allow: opacity the stale footage frame while a seek is pending, a picture not text */
 .pv-spinner {
@@ -130,9 +136,16 @@
   text-align: center;
   text-wrap: balance;
 }
-/* Decode-cap note: some overlay layers hidden past MAX_OVERLAYS. Top-LEFT so it
-   never collides with the SOURCE / COMPOSED chips at top-right. */
-.pv-chip--warn { left: 8px; right: auto; color: var(--amber); }
+/* Share the available width. A long playback note wraps below the
+   source and layer count instead of covering either of them. */
+.pv-live-badges {
+  position: absolute; inset: var(--space-2) var(--space-2) auto;
+  z-index: var(--z-marker);
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end;
+  gap: var(--space-1); pointer-events: none;
+}
+.pv-live-badges .pv-chip { position: static; max-width: 100%; }
+.pv-chip--warn { order: -1; margin-right: auto; color: var(--amber); }
 .pv-chip--warn .pv-chip-dot { background: var(--amber); animation: none; }
 
 /* --- Live composite stage -------------------------------------------------
@@ -367,28 +380,6 @@
   flex: 0 0 auto;
   align-self: center;
 }
-
-/* #193b: draggable title ghost — position a title directly on the frame while the Title
-   drawer's "Place anywhere" mode is active. Normalized over the pv-stage (= the frame box). */
-.pv-title-ghost {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  padding: var(--space-0_5) var(--space-2);
-  max-width: 84%;
-  font-weight: var(--fw-bold);
-  color: var(--on-fill);
-  text-shadow: 0 1px 3px var(--guide-shadow);
-  background: var(--cut-dim);
-  border: 1px dashed var(--cut-ink);
-  border-radius: var(--radius-xs);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: grab;
-  user-select: none;
-  z-index: calc(var(--z-playhead) + 1);
-}
-.pv-title-ghost:active { cursor: grabbing; }
 
 /* Privacy draw-region (Inspector "Draw region") — a full-stage capture layer,
    active only while draw mode is armed. Crosshair cursor signals "drag a box";

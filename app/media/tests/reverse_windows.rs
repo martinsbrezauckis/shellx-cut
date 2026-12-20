@@ -294,9 +294,10 @@ fn reversed_clips_across_window_seams_keep_every_frame() {
 }
 
 /// The 0.6.115 recipe at test scale: a reversed clip in a window whose ffmpeg
-/// may use 600 MB (cgroup MemoryHigh, no swap). 30 s of reversed 960x540 is
-/// 700 MB of frames: before the fix that window never finished. Now it is
-/// split to the window budget (256 MiB here) and every frame is right.
+/// may use 600 MB (cgroup MemoryHigh, no swap). The 60 s clip is planned as
+/// two 30 s windows, each with about 700 MB of reversed 960x540 frames:
+/// before the fix a window never finished. Now each is split to the window
+/// budget (256 MiB here) and every frame is right.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_reversed_clip_bigger_than_the_window_memory_limit_finishes() {
@@ -334,6 +335,9 @@ fn a_reversed_clip_bigger_than_the_window_memory_limit_finishes() {
     let mut env = vec![
         ("SHELLX_CUT_RENDER_WINDOW_SEC", "30"),
         ("SHELLX_CUT_RENDER_WINDOW_BUDGET_MB", "256"),
+        // Keep decoder, filter and encoder buffers inside this test's 600 MB
+        // MemoryHigh. The reverse-frame budget alone does not count them.
+        ("SHELLX_CUT_RENDER_THREADS", "4"),
     ];
     if let Some(w) = wrapper.as_deref() {
         env.push(("SHELLX_CUT_FFMPEG", w));

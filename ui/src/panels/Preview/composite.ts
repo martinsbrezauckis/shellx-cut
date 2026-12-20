@@ -47,6 +47,8 @@ export interface OverlayLayer {
   /** Cut's transparent title/shape movie, which some live decoders cannot play. */
   isDrawnTitle?: boolean
   isQtrleTitle?: boolean
+  /** An imported transparent movie confirmed by a full video probe. */
+  isQtrleOverlay?: boolean
   sourceAspect?: number
   assetId: string
   /** Timeline placement of the overlay clip (for master-clock sync). */
@@ -139,31 +141,34 @@ function overlayTracks(project: Project | null, primaryTrackId: string | null) {
 // render_title_asset and title_remake encode QTRLE/ARGB and initially report
 // only geometry and track presence. After reopen, honor the actual ffprobe
 // streams instead. Never infer the codec from a MOV extension or track name.
-function hasTitleEncoding(asset: Asset): boolean {
+function hasAlphaEncoding(asset: Asset, generated: boolean): boolean {
   // Package creation clears cached probes. Only the digest-bound marker
   // identifies an unchanged portable title while its probe is being rebuilt.
-  if (asset.probe == null) return asset.portable_overlay === true
+  if (asset.probe == null) return generated && asset.portable_overlay === true
   const p = asset.probe as {
     kind?: string; has_video?: boolean; has_audio?: boolean; format?: string; raw?: { streams?: unknown }
     width?: number; height?: number; duration_ms?: number
   }
   if (p.kind !== 'video' || p.has_audio !== false || p.has_video === false) return false
   if (p.raw === undefined) {
-    return p.has_video === true && p.format === undefined
+    return generated && p.has_video === true && p.format === undefined
       && (p.width ?? 0) > 0 && (p.height ?? 0) > 0 && (p.duration_ms ?? 0) > 0
   }
   const streams = p.raw?.streams
   if (!Array.isArray(streams) || streams.length !== 1) return false
   const stream = streams[0]
+  // Imported overlays need a complete probe, never the title shortcut.
+  if (!generated && !((p.width ?? 0) > 0 && (p.height ?? 0) > 0 && (p.duration_ms ?? 0) > 0
+    && stream?.width === p.width && stream?.height === p.height)) return false
   return stream?.codec_type === 'video' && stream.codec_name === 'qtrle' && stream.pix_fmt === 'argb'
 }
 
-/** WKWebView and WebView2 reject Cut's generated QTRLE title movies.
+/** WKWebView and WebView2 reject QTRLE/ARGB movies.
  * Keep them in Composed and avoid opening an unsupported live stream.
  * WebKitGTK can draw them live. Other formats still use decoder feedback. */
 export function liveOverlayVideoSource(layer: OverlayLayer, nativePlatform: string | null, unsupportedSrc: string | null): string | null {
   if (layer.isImage || unsupportedSrc === layer.src) return null
-  if (layer.kind === 'source' && layer.isQtrleTitle && (nativePlatform?.startsWith('Mac') || nativePlatform === 'Win32')) return null
+  if (layer.kind === 'source' && (layer.isQtrleTitle || layer.isQtrleOverlay) && (nativePlatform?.startsWith('Mac') || nativePlatform === 'Win32')) return null
   return layer.src
 }
 
@@ -176,8 +181,9 @@ function overlayLayer(project: Project, trackId: string, it: LaidItem, imageAsse
   // A rebuilt H.264 proxy loses the transparency of titles and shapes.
   // Keep the original and its decoder fallback, even on a 16:9 canvas.
   const isDrawnTitle = assetMediaKind(asset) === 'title'
+  const isQtrleOverlay = !isDrawnTitle && hasAlphaEncoding(asset, false)
   // Other aspect ratios have bars baked into the editing proxy.
-  const proxySafe = !isDrawnTitle && (sourceAspect === undefined || Math.abs(sourceAspect - 16 / 9) < 0.01)
+  const proxySafe = !isDrawnTitle && !isQtrleOverlay && (sourceAspect === undefined || Math.abs(sourceAspect - 16 / 9) < 0.01)
   const proxied = asset.proxy && proxySafe ? scopeMediaUrl(asset.proxy) : ''
   const src = proxied || sourceUrl(it.asset)
   const kind: 'proxy' | 'source' = proxied ? 'proxy' : 'source'
@@ -195,7 +201,8 @@ function overlayLayer(project: Project, trackId: string, it: LaidItem, imageAsse
     kind,
     sourceAspect,
     isDrawnTitle,
-    isQtrleTitle: isDrawnTitle && generated && hasTitleEncoding(asset),
+    isQtrleOverlay,
+    isQtrleTitle: isDrawnTitle && generated && hasAlphaEncoding(asset, true),
     assetId: it.asset,
     startMs: it.startMs,
     srcInMs: it.srcInMs ?? 0,

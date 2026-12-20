@@ -42,7 +42,7 @@ pub(crate) enum CameraOnlyEdge {
 #[derive(Debug, Clone, Default)]
 pub(super) struct ActivationState {
     required: BTreeSet<RecordingStream>,
-    current: Option<ResumeActivationStatus>,
+    pub(super) current: Option<ResumeActivationStatus>,
     first_picture_at: Option<Instant>,
     camera_only_pending: bool,
     screen_retired: bool,
@@ -235,7 +235,6 @@ impl PauseGate {
         }
         Ok(())
     }
-
     pub(crate) fn arm_resume_activation(
         &self,
         generation: u64,
@@ -250,6 +249,7 @@ impl PauseGate {
         if snapshot.terminal {
             return;
         }
+        snapshot.clear_portal_consent();
         snapshot.activation.first_picture_at = None;
         snapshot.activation.append_failed = false;
         let mut awaiting = snapshot.activation.required.clone();

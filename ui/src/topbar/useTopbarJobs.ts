@@ -214,7 +214,10 @@ function startJobsStore(): () => void {
     }
   })
   const offEvents = events.subscribe((ev) => {
-    if (ev.type === 'job_progress') {
+    if (ev.type === 'event_gap') {
+      void seed()
+      void seedInterrupted()
+    } else if (ev.type === 'job_progress') {
       // The job ENDED (done, failed or cancelled): learn it from the engine's
       // job state. Progress alone says nothing about an ending, an ended job
       // keeps the progress it reached.

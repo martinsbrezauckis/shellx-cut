@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState, type ButtonHTMLAttributes } from 'react'
+import { useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from 'react'
 import { Availability, useAvailability, useControl } from '../lib/availability'
 import { Button } from '../ds/controls'
 import { TextField } from '../ds/inputs'
 import { Drawer } from '../ds/overlays'
 import { List, Row } from '../ds/containers'
+import { Notice } from '../ds/feedback'
+import { writeClipboardText } from '../lib/clipboard'
+import { manualArticleText } from './articleCopy'
 import { MANUAL_FEATURES, resolveManualFeatureId, type ManualFeatureContent } from './content'
 import { CUT_MANUAL_PROTOCOL } from './protocol'
 import { manualFeatureTarget } from './targets'
@@ -55,6 +58,10 @@ function revealFeature(featureId: string): void {
 export default function LocalManualPanel({ open, requestedFeatureId, requestId, onClose }: LocalManualPanelProps) {
   const [query, setQuery] = useState('')
   const [selectedId, setSelectedId] = useState('cut.left.assets')
+  const [copyState, setCopyState] = useState<{ id: string; state: 'copied' | 'error' } | null>(null)
+  const [copyingId, setCopyingId] = useState<string | null>(null)
+  const selectedRef = useRef(selectedId)
+  selectedRef.current = selectedId
   const visible = useMemo(() => MANUAL_FEATURES.filter((feature) => matches(feature, query)), [query])
   const selected = MANUAL_FEATURES.find((feature) => feature.id === selectedId) ?? MANUAL_FEATURES[0]
   const selectedTarget = selected ? manualFeatureTarget(selected.id) : null
@@ -69,9 +76,21 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
   }, [visible])
 
   useEffect(() => {
+    if (!open) {
+      setCopyState(null)
+      setCopyingId(null)
+    }
+  }, [open])
+
+  useEffect(() => {
     if (!open || !requestedFeatureId) return
     const featureId = resolveManualFeatureId(requestedFeatureId)
-    if (featureId) setSelectedId(featureId)
+    if (featureId) {
+      selectedRef.current = featureId
+      setSelectedId(featureId)
+      setCopyState(null)
+      setCopyingId(null)
+    }
   }, [open, requestedFeatureId, requestId])
 
   // A warning that only appears after an export check has nothing to show yet: the button says why, in place.
@@ -83,7 +102,25 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
   if (!open || !selected) return null
 
   const select = (feature: ManualFeatureContent) => {
+    selectedRef.current = feature.id
     setSelectedId(feature.id)
+    setCopyState(null)
+    setCopyingId(null)
+  }
+  const copyArticle = async () => {
+    if (copyingId === selected.id) return
+    const article = selected
+    const unavailable = selectedTarget?.unavailable && !conditionalWarning ? selectedTarget.unavailable : undefined
+    setCopyState(null)
+    setCopyingId(article.id)
+    try {
+      await writeClipboardText(manualArticleText(article, unavailable))
+      if (selectedRef.current === article.id) setCopyState({ id: article.id, state: 'copied' })
+    } catch {
+      if (selectedRef.current === article.id) setCopyState({ id: article.id, state: 'error' })
+    } finally {
+      setCopyingId((id) => id === article.id ? null : id)
+    }
   }
   const showInEditor = () => {
     onClose()
@@ -122,8 +159,12 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
       </div>
 
       <article className="local-manual__detail" aria-live="polite">
-        <span className="local-manual__where">{selected.where}</span>
-        <h2>{selected.title}</h2>
+        <div className="local-manual__heading">
+          <div><span className="local-manual__where">{selected.where}</span><h2>{selected.title}</h2></div>
+          <Button variant="secondary" size="sm" busy={copyingId === selected.id} onClick={copyArticle} data-cut-action="manual-copy-page" data-cut-local-manual-copy>
+            Copy page
+          </Button>
+        </div>
         <p>{selected.description}</p>
         <dl>
           <div><dt>Requirement</dt><dd>{selected.requirement}</dd></div>
@@ -131,6 +172,13 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
         </dl>
         {selectedTarget?.unavailable && !conditionalWarning && (
           <p className="local-manual__availability" role="status">{selectedTarget.unavailable}</p>
+        )}
+        {copyState?.id === selected.id && (
+          <Notice tone={copyState.state === 'copied' ? 'success' : 'error'} form="compact"
+            title={copyState.state === 'copied' ? 'Page copied' : 'Could not copy page'}
+            data-cut-local-manual-copy-status>
+            {copyState.state === 'copied' ? 'This article is ready to paste.' : 'Check clipboard access and try again.'}
+          </Notice>
         )}
         <Availability rule="manual.editor-target" subject={subject}>
         <Button

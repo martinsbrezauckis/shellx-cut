@@ -3,7 +3,10 @@
 
 import { strict as assert } from 'node:assert'
 
-import { EventsClient } from '../src/lib/events'
+import { EventsClient, cutEventFrom } from '../src/lib/events'
+
+assert.deepEqual(cutEventFrom({ type: 'event_gap', missed_events: 3 }), { type: 'event_gap', missed_events: 3 })
+assert.equal(cutEventFrom({ type: 'event_gap', missed_events: 0 }), null)
 
 class FakeWebSocket {
   static readonly OPEN = 1

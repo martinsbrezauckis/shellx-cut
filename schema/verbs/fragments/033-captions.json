@@ -479,7 +479,7 @@
     {
       "name": "captions.apply_style",
       "domain": "captions",
-      "description": "Apply a caption style preset (user gallery first, then the BUILT-IN catalog) — the caption analog of grade.apply. LOWERS to one plain captions.set_style op per updated style key (concrete style recorded per op → each undoable via project.undo and replay-safe, independent of whether the preset still exists). `ref` targets ONE project style key (created if new); OMITTED = restyle EVERY style key referenced by current caption clips — the 'apply this look to my captions' one-liner. Refuses NOT_FOUND when omitted and no caption clip carries a style_ref (nothing to restyle — pass ref).",
+      "description": "Apply a saved or built-in caption style preset. `ref` targets one project style key, creating it if needed even when no caption clips exist. When both `ref` and `track` are omitted, restyle all keys referenced by current caption clips and attach unstyled clips to a new captions_default key or numbered unused variant in one atomic, undoable operation; this mode returns NOT_FOUND if no caption clips exist. An unknown preset returns NOT_FOUND in every mode. `track` targets only one caption track and leaves other tracks and text cards unchanged.",
       "args": {
         "type": "object",
         "required": [
@@ -493,14 +493,18 @@
           },
           "ref": {
             "type": "string",
-            "description": "Target ONE caption_styles key; omit to restyle every key referenced by current caption clips."
+            "description": "Target one caption_styles key; omit to style all current caption clips, including unstyled clips."
           },
           "rationale": {
             "type": "string"
+          },
+          "track": {
+            "type": "string",
+            "description": "Target one caption track and apply one style to its cues, reusing an exclusive key or creating one, leaving other tracks and text cards unchanged. Mutually exclusive with ref."
           }
         }
       },
-      "result": "{applied: <name>, refs_updated: [<style keys>], style} — one captions.set_style op per ref (op_ids lists them); NOT_FOUND on unknown preset or nothing-to-restyle",
+      "result": "{applied: <name>, refs_updated: [<style keys>], style} — one atomic op when ref is omitted; NOT_FOUND on unknown preset or no caption clips",
       "behavior": {
         "mutation_class": "timeline",
         "side_effects": {

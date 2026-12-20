@@ -26,6 +26,7 @@ import { usePreviewMonitorMix } from './usePreviewMonitorMix'
 import { usePreviewViewOptions } from './usePreviewViewOptions'
 import { previewPlaybackCleanupPosition, previewPlaybackClockPosition, useVoiceoverPlayback } from './useVoiceoverPlayback'
 import { GuideOverlay } from './GuideOverlay'
+import { TitleGhost } from './TitleGhost'
 import { useContainBox } from './useContainBox'
 import { dragTransform } from './effectiveTransform'
 import { events } from '../../lib/events'
@@ -89,7 +90,6 @@ export interface PreviewProps {
   exportRange?: [number, number] | null
 }
 const isObject = (v: unknown): v is object => v !== null && typeof v === 'object'
-const isTitleAlign = (v: unknown): v is 'left' | 'center' | 'right' => v === 'left' || v === 'center' || v === 'right'
 const isRedactMode = (v: unknown): v is 'blur' | 'pixelate' | 'box' => v === 'blur' || v === 'pixelate' || v === 'box'
 const isMaskShape = (v: unknown): v is MaskShape => v === 'rect' || v === 'ellipse' || v === 'polygon'
 export default function Preview({ project, doctor = null, playheadMs, onSeek, onPlaybackSeek, seekRevision, headOpId, selectedClipIds, exportRange }: PreviewProps) {
@@ -99,12 +99,6 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   // paused the engine's exact composed frame (/api/frame?compose=1: titles,
   // effects, fades, grades) covers the live proxy preview. The transport toggle,
   // ui.preview (agents) and a visual edit (cut:show-composed) set it.
-  // #193b: a DRAGGABLE ghost of the title the Title drawer is placing (free mode). The
-  // drawer broadcasts {x,y,text,align}; we render it on the frame and send back x/y as the
-  // user drags — so a title is positioned directly on the picture, not an abstract pad.
-  const [titleGhost, setTitleGhost] = useState<
-    { x: number; y: number; text: string; align: 'left' | 'center' | 'right' } | null
-  >(null)
   // Privacy draw-region (Inspector "Draw region"): when ARMED the Inspector
   // sends {clip, mode}; the user then drags a box on the stage. We capture the
   // drag in NORMALIZED stage fractions (0..1 of the letterboxed frame) and, on
@@ -160,36 +154,6 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
     }
     document.addEventListener('cut:focus-preview', onFocus)
     return () => document.removeEventListener('cut:focus-preview', onFocus)
-  }, [])
-  // #193b: receive the Title drawer's live placement → show/hide the draggable ghost.
-  useEffect(() => {
-    const onPlace = (e: Event) => {
-      if (!(e instanceof CustomEvent) || !isObject(e.detail)) {
-        setTitleGhost(null)
-        return
-      }
-      const d = e.detail
-      const active = 'active' in d && d.active === true
-      const x = 'x' in d && typeof d.x === 'number' ? d.x : 0.5
-      const y = 'y' in d && typeof d.y === 'number' ? d.y : 0.85
-      const text = 'text' in d && typeof d.text === 'string' ? d.text : 'Title'
-      const align = 'align' in d && isTitleAlign(d.align) ? d.align : 'center'
-      setTitleGhost(
-        active
-          ? { x, y, text, align }
-          : null,
-      )
-    }
-    document.addEventListener('cut:title-place', onPlace)
-    return () => document.removeEventListener('cut:title-place', onPlace)
-  }, [])
-  // Drag the ghost over the stage → normalized x/y back to the Title drawer.
-  const onTitleGhostDrag = useCallback((e: React.PointerEvent) => {
-    const r = stageRef.current?.getBoundingClientRect()
-    if (!r || r.width === 0 || r.height === 0) return
-    const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width))
-    const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))
-    document.dispatchEvent(new CustomEvent('cut:title-place-move', { detail: { x, y } }))
   }, [])
   // Arm/disarm draw-region mode from the Inspector's "Draw region" toggle.
   // detail = {active:true, clip, mode} to arm, {active:false} to disarm. Clears
@@ -397,7 +361,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   // Overlay clips whose element has really shown a picture in this webview.
   const { drawn: liveDrawn, onDrawn: onLiveDrawn } = useLiveOverlayDrawn(stageScope)
   const { copies: titleCopies, eligible: playCoverEligible, onCopyShown: onTitleCopyShown } = useTitleStartupCover(rate)
-  const hiddenLive = useMemo(() => hiddenInLivePreview(project, playheadMs, imageAssets, liveDrawn), [project, playheadMs, imageAssets, liveDrawn])
+  const hiddenLive = useMemo(() => hiddenInLivePreview(project, playheadMs, imageAssets, liveDrawn, overlays), [project, playheadMs, imageAssets, liveDrawn, overlays])
   const liveBaseVideo = showVideo && !!video && !imageAssets.has(video.assetId) ? video : null
   const { still, playingStill, eligible, pending } = usePlaybackStill(liveBaseVideo, project, playheadMs, exactOnScreen)
   const proxyPriority = useProxyPriority(preparing, playingStill)
@@ -891,19 +855,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                   dragTransform(o.storedTransform ?? o.transform, o.transform, t, !!o.keyedCamera, resize))}
               />
             ))}
-            {/* #193b: draggable TITLE GHOST — drag the title to any spot on the actual
-                frame while the Title drawer's "Place anywhere" mode is active. */}
-            {titleGhost && (
-              <div
-                className="pv-title-ghost"
-                data-cut-title-ghost
-                style={{ left: `${titleGhost.x * 100}%`, top: `${titleGhost.y * 100}%`, textAlign: titleGhost.align }}
-                onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); onTitleGhostDrag(e) }}
-                onPointerMove={(e) => { if (e.buttons === 1) onTitleGhostDrag(e) }}
-              >
-                {titleGhost.text}
-              </div>
-            )}
+            <TitleGhost stageRef={stageRef} stageHeight={stageBox.h} projectHeight={project?.settings.height ?? 1080} />
             {/* Privacy DRAW-REGION capture layer — present only when the Inspector
                 has armed draw mode. It overlays the whole frame, grabs pointer
                 input (crosshair cursor), and renders the live drag box. On

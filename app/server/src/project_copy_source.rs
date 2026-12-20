@@ -117,6 +117,19 @@ pub(crate) fn admit_for_library(
     )
 }
 
+pub(crate) fn whole_file_claim<'a>(
+    recorded_hash: &'a str,
+    large_file_digest: Option<&'a str>,
+) -> Option<&'a str> {
+    if cut_core::store::is_exact_sha256(recorded_hash) {
+        Some(recorded_hash)
+    } else if cut_core::store::is_usable_asset_hash(recorded_hash) {
+        large_file_digest.filter(|value| cut_core::store::is_exact_sha256(value))
+    } else {
+        None
+    }
+}
+
 fn admit_source(
     project_dir: &Path,
     recorded_path: &str,
@@ -127,13 +140,7 @@ fn admit_source(
     choices: Option<&ProjectSourceChoices>,
 ) -> Result<Admission, CutError> {
     let name = file_name(recorded_path);
-    let claim = if cut_core::store::is_exact_sha256(recorded_hash) {
-        Some(recorded_hash)
-    } else if cut_core::store::is_usable_asset_hash(recorded_hash) {
-        large_file_digest.filter(|value| cut_core::store::is_exact_sha256(value))
-    } else {
-        None
-    };
+    let claim = whole_file_claim(recorded_hash, large_file_digest);
     let expected_digest = claim.ok_or_else(|| {
         if checking_now {
             refused(

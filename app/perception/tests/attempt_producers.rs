@@ -288,19 +288,22 @@ fn python_sound_and_stream_probe_regressions_pass_without_optional_models() {
 
 #[test]
 fn every_packager_carries_the_required_analysis_helpers() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Cargo sets the test working directory to the current package. A binary
+    // reused from a shared target can embed a different checkout's build path.
+    let package = std::env::current_dir().unwrap();
+    assert!(package.ends_with("app/perception"), "{}", package.display());
+    let root = package.join("../..");
     let conf: serde_json::Value = serde_json::from_slice(
         &std::fs::read(root.join("app/desktop/src-tauri/tauri.conf.json")).unwrap(),
     )
     .unwrap();
-    // The published source tree carries only the Linux packager; the macOS and Windows packagers are not
-    // published yet. The full source tree (it has docs/private) must carry all three, so a lost packager
-    // there still fails here; the published tree checks the Linux one and says which ones it could not see.
-    let full_source_tree = root.join("docs/private").is_dir();
+    // Only the published export omits the Windows and macOS packagers.
+    // Require all three everywhere else so an incomplete checkout fails.
+    let published_export = root.join("PUBLIC_EXPORT_MANIFEST.json").is_file();
     for name in ["attempt_evidence.py", "silence_enhancement.py"] {
         for platform in ["linux", "macos", "windows"] {
             let path = root.join(format!("scripts/build-{platform}.sh"));
-            if platform != "linux" && !full_source_tree && !path.exists() {
+            if platform != "linux" && published_export && !path.exists() {
                 eprintln!("not in this source tree, not checked: scripts/build-{platform}.sh");
                 continue;
             }

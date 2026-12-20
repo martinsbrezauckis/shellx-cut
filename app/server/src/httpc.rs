@@ -413,7 +413,7 @@ pub fn post_verb_with_bearer(
         "POST /api/verb/{name} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{authorization}{actor_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    parse_body(&peer.post(&request)?)
+    parse_body(&peer.post_verb(name, &request)?)
 }
 
 /// Split headers/body and parse the body as JSON (handles the chunked case

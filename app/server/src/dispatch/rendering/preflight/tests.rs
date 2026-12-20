@@ -348,3 +348,29 @@ fn disk_space_refuses_or_warns() {
     assert!(pf.refusal.is_none());
     assert_eq!(pf.warnings[0].code, "disk_short");
 }
+
+#[test]
+fn configured_render_cap_respects_memory_and_reports_the_automatic_count() {
+    let (p, e) = project_and_edl(12_000);
+    let args = ["-c:v".into(), "libx264".into()];
+    for (cap, free, pin, reduced) in [
+        (4, 200_000, 4, false),
+        (64, 200_000, 0, false),
+        (24, 10_000, 8, true),
+    ] {
+        let pf = decide_with_thread_cap(
+            &plan_for(&p, &e, &args),
+            &big_machine(free, None),
+            Path::new("/x"),
+            x264_8k,
+            Some(cap),
+        );
+        assert_eq!(pf.adapt_threads, Some(pin));
+        assert_eq!(pf.note.is_some(), reduced);
+        assert_eq!(pf.json["memory"]["automatic_encoder_threads"], json!(54));
+        assert_eq!(
+            pf.json["memory"]["encoder_threads"],
+            json!(if pin == 0 { 54 } else { pin })
+        );
+    }
+}

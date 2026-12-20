@@ -35,6 +35,36 @@ test('rectangle source shape matches export; circle and rounded stay square and 
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] })
     const page = await browser.newPage({ viewport: { width: 1000, height: 800 } })
     page.setDefaultNavigationTimeout(120000)
+    // A tall overlay can extend far below the monitor. The stage must crop it
+    // without shrinking the layer to fit, just as the renderer does.
+    for (const theme of ['dark', 'light']) {
+      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__overlay_shape__?shape=rect&sw=180&sh=320&pw=640&ph=360&full`)
+      await page.evaluate(value => document.documentElement.dataset.theme = value, theme)
+      const image = page.locator('img[data-cut-overlay-clip="camera"]')
+      await image.evaluate(async el => { await el.decode() })
+      const stage = page.locator('[data-rect-stage]')
+      // Use the same decoded portrait for the video poster. This exercises
+      // both monitor selectors independently of the browser's video codecs.
+      const bounds = await image.evaluate(el => {
+        const video = document.createElement('video')
+        video.className = el.className
+        video.style.cssText = el.style.cssText
+        video.poster = el.src
+        el.after(video)
+        const box = node => { const { width, height, x, y } = node.getBoundingClientRect(); return { width, height, x, y } }
+        return [box(el), box(video)]
+      })
+      const canvas = await stage.boundingBox()
+      const evidence = process.env.CUT_SHAPE_EVIDENCE
+      if (evidence) {
+        await mkdir(evidence, { recursive: true })
+        await page.screenshot({ path: `${evidence}/full-portrait-${theme}.png` })
+      }
+      for (const box of bounds) {
+        assert.ok(Math.abs(box.width - 640) < 1 && Math.abs(box.height - 640 * 320 / 180) < 1, JSON.stringify(bounds))
+        assert.ok(Math.abs(box.x - canvas.x) < 1 && Math.abs(box.y - canvas.y) < 1)
+      }
+    }
     for (const [pw, ph] of [[640, 360], [360, 640]]) {
       for (const [sw, sh] of [[320, 240], [320, 180], [180, 320]]) {
         await page.setViewportSize({ width: pw * 2 + 40, height: ph + 100 })

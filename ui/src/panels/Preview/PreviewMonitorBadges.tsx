@@ -27,19 +27,21 @@ export default function PreviewMonitorBadges({
 }: PreviewMonitorBadgesProps) {
   return (
     <>
-      {showVideo && video?.kind === 'source' && (
-        <div className="pv-chip pv-chip--source" data-cut-source-chip>
-          <span className={proxyBuilding ? 'pv-chip-dot pv-chip-dot--live' : 'pv-chip-dot'} />{proxyBuilding ? 'SOURCE · building proxy…' : 'SOURCE'}
-        </div>
-      )}
-      {showVideo && overlaysDropped > 0 && (
-        <div className="pv-chip pv-chip--warn" data-cut-overlay-cap>
-          +{overlaysDropped} layer{overlaysDropped > 1 ? 's' : ''} hidden
-        </div>
-      )}
-      {livePreviewNotice && (
-        <div className="pv-chip pv-chip--note pv-live-notice" role="status" data-cut-live-preview-notice>{livePreviewNotice}</div>
-      )}
+      <div className="pv-live-badges">
+        {showVideo && video?.kind === 'source' && (
+          <div className="pv-chip pv-chip--source" data-cut-source-chip>
+            <span className={proxyBuilding ? 'pv-chip-dot pv-chip-dot--live' : 'pv-chip-dot'} />{proxyBuilding ? 'SOURCE · building proxy…' : 'SOURCE'}
+          </div>
+        )}
+        {showVideo && overlaysDropped > 0 && (
+          <div className="pv-chip pv-chip--warn" data-cut-overlay-cap>
+            +{overlaysDropped} layer{overlaysDropped > 1 ? 's' : ''} hidden
+          </div>
+        )}
+        {livePreviewNotice && (
+          <div className="pv-chip pv-chip--note pv-live-notice" role="status" data-cut-live-preview-notice>{livePreviewNotice}</div>
+        )}
+      </div>
       {!showVideo && posterActive && showSpinner && <div className="pv-spinner" data-cut-spinner />}
       {!showVideo && posterActive && posterChip && (
         <Hint as="div"

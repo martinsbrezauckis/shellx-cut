@@ -39,6 +39,50 @@ async fn wait_for_job(state: &AppState, job_id: &str) -> crate::jobs::JobRecord 
 
 struct PackageTransitionGateReset;
 
+#[tokio::test]
+async fn project_destinations_must_allow_reading_the_copied_media() {
+    let home = crate::userdata::shellx_cut_home().unwrap();
+    let projects = home.join("Projects");
+    fs::create_dir_all(&projects).unwrap();
+    let private = tempfile::tempdir_in(&projects).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    let created = dispatch(
+        &state,
+        "project.create",
+        json!({"name":"source", "dir":outside.path().join("source.cutproj")}),
+        actor(),
+    )
+    .await;
+    assert!(created.ok, "{:?}", created.error);
+    for (verb, args) in [
+        (
+            "project.package_plan",
+            json!({"destination":private.path(), "name":"copy"}),
+        ),
+        (
+            "project.package_unpack",
+            json!({"destination":private.path(), "name":"restored", "path":outside.path().join("portable.cutpackage")}),
+        ),
+    ] {
+        let error = dispatch(&state, verb, args, actor()).await.error.unwrap();
+        assert_eq!(error.code, error_codes::INVALID_ARGS);
+        assert!(error.cause.contains("private data folder"), "{error:?}");
+        assert!(error.suggested_action.unwrap().contains("outside"));
+    }
+    assert!(fs::read_dir(private.path()).unwrap().next().is_none());
+    for (format, destination) in [("folder", outside.path()), ("file", private.path())] {
+        let plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination":destination, "name":"copy", "format":format}),
+            actor(),
+        )
+        .await;
+        assert!(plan.ok, "{:?}", plan.error);
+    }
+}
+
 impl Drop for PackageTransitionGateReset {
     fn drop(&mut self) {
         install_package_project_transition_gate(None);

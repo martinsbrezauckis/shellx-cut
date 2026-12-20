@@ -32,6 +32,7 @@ pub(in crate::dispatch) async fn project_package_unpack(
     }
     let destination =
         validate_destination(PathBuf::from(args.destination)).map_err(|_| unpack_save_error())?;
+    check_project_destination(&destination)?;
     let target = destination.join(format!("{}.cutproj", args.name));
     if package_target_status(&target).map_err(|_| unpack_save_error())? == "occupied" {
         return Err(target_occupied());

@@ -15,19 +15,13 @@ fn vtt_time(ms: u64) -> String {
     format!("{h:02}:{m:02}:{s:02}.{milli:03}")
 }
 
-/// Render the first caption track as a WebVTT document. Cues emitted in track
+/// Render visible caption tracks as a WebVTT document. Cues emitted in time
 /// order with 1-based indices; clips missing text or range are skipped. No
-/// caption track or zero usable cues -> actionable error (captions.generate first).
+/// visible caption track or zero usable cues -> actionable error.
 pub fn render(tl: &ExportTimeline) -> Result<String, ExportError> {
-    let track = tl
-        .tracks
-        .iter()
-        .find(|t| t.kind == "caption")
-        .ok_or(ExportError::NoCaptions)?;
-
     let mut out = String::from("WEBVTT\n\n");
     let mut index = 0u32;
-    for clip in &track.clips {
+    for clip in tl.visible_caption_clips() {
         let (text, [start, end]) = match (clip.text.as_deref(), clip.range_ms) {
             (Some(t), Some(r)) if !t.is_empty() && r[1] > r[0] => (t, r),
             _ => continue,

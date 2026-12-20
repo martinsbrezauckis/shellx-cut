@@ -114,7 +114,9 @@ export function VoiceoverTrackControl({
   const [microphoneBlocked, setMicrophoneBlocked] = useState<string | null>(null)
   const capabilityRequest = useRef(0)
   const [status, setStatus] = useState<VoiceoverStatus | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [actionError, setError] = useState<string | null>(null)
+  const [pollError, setPollError] = useState<string | null>(null)
+  const error = actionError ?? pollError
   const retryIdentity = useRef<VoiceoverReattachIdentity | null>(readVoiceoverReattach())
   const reattachAttempted = useRef(false)
   // Only outcomes that the server has explicitly discarded are idle again.
@@ -139,6 +141,7 @@ export function VoiceoverTrackControl({
   const cancelAnswer = useControl('voiceover-cancel', { 'timeline.voiceover-finishing': finishing })
 
   const acceptStatus = useCallback((next: VoiceoverStatus) => {
+    setPollError(null)
     setStatus(next)
     if (next.owner_claim) {
       const origin = retryIdentity.current?.expected_project_origin_sha256 ?? currentEditorProjectOrigin()
@@ -228,7 +231,7 @@ export function VoiceoverTrackControl({
       // that truth with a retry error or an old active status.
       if (cancelled || stillOwner?.owner.capability !== owner.owner.capability) return
       if (!response.ok || !response.result) {
-        setError(response.error?.suggested_action ?? response.error?.message ?? 'Voiceover could not continue.')
+        setPollError(response.error?.suggested_action ?? response.error?.message ?? 'Voiceover could not continue.')
         // Keep the active owner visible and retry polling: a transient bridge
         // failure must not make an already-reserved native take look idle.
         timer = window.setTimeout(() => { void poll() }, pollMs)

@@ -39,6 +39,11 @@ and `expected_origin_path_sha256` from the shown project identity; a
 shorter new file warns about used clips and can proceed. Never silently accept
 a changed source or call `media.relink` from an Agent Chat turn.
 
+For Save As, capture `project_identity.origin_path_sha256` before choosing
+a file. Pass it as `expected_project_origin_sha256` to `render.final` and
+the `export.*` commands in the Export menu. If Cut reports a project change,
+return to the original project and confirm the destination again.
+
 | What a person calls it | What the verb is called |
 |---|---|
 | Show me where a control is | `ui.open {panel}` returns a selector; `ui.highlight {selector,label}` points at it in the Cut window; `ui.state.highlight_targets.items` lists individual controls. `ui.select {clip_ids}` selects timeline clips only. |
@@ -76,7 +81,10 @@ a changed source or call `media.relink` from an Agent Chat turn.
 | Quick prompt / Director brief / Existing media | `generate.storyboard` mode values `quick_prompt` / `director_brief` / `existing_media` |
 | Slide up / Slide down / Slide left / Slide right | `shape.update` animation values `slide_up` / `slide_down` / `slide_left` / `slide_right` |
 
-**Downloading or installing a tool.** If a download has separate license terms,
+**Downloading or installing a tool.** An administrator may have already authorized
+trusted tools on designated test machines. Use that permission within its
+scope. Check the publisher and follow the normal installer prompts. If a
+download has separate license terms,
 tell the person the license name and link to it (no license acceptance step is
 required by the app). Four entries of `system.doctor`'s `requirements.tools`
 name a license (`license`): FFmpeg and ffprobe (GNU GPL version 3,
@@ -89,8 +97,8 @@ no license acceptance flag is needed). Example: "FFmpeg is missing. It has a
 separate license: GNU GPL version 3 (https://www.gnu.org/licenses/gpl-3.0.html).";
 call `system.fetch_tool {"tool":"ffmpeg"}`.
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.207; published=0.6.206 -->
-> **Engine v0.6.207 candidate.** Prepublication source guide (release status is recorded in the marker above).
+<!-- shellx-cut-release-truth: candidate; version=0.6.208; published=0.6.207 -->
+> **Engine v0.6.208 candidate.** Prepublication source guide (release status is recorded in the marker above).
 > Synced to the contract (`schema/verbs.json` — the single
 > machine-readable source of truth; if this guide and that file disagree, trust
 > the file): **341 verbs across 34 domains** under the public verb contract.
@@ -371,6 +379,10 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   Paused time is excluded. During Pause or Resume transitions, or while paused,
 >   they refuse with "Resume to change the scene." or "Resume to change the timer.";
 >   call `screen_record.resume` and wait for recording state before retrying.
+>   On Linux Wayland, Resume may need the person to approve display sharing
+>   again. Let them choose the display in the system picker. If the reply is
+>   delayed, check `screen_record.status` for the same capture before retrying.
+>   If the take stays paused, offer to retry or stop and save the recorded part.
 >   Once the recording clock starts, a live marker sent through
 >   `screen_record.studio_event` uses the server's
 >   recorded-time stamp and excludes paused time. While paused or changing pause
@@ -519,9 +531,10 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   If Stop reports `presenter_camera_missing:true`, explain that Presenter
 >   needs a camera recording. Offer the saved screen MP4 at `raw_path` if
 >   present. Do not polish or automatically add a substitute clip.
->   The Record outcome choice has only Raw MP4 and Polished clip in Edit. Both
->   call Stop with `mux_raw:true`; Polished also requests `autoedit:true` and
->   inserts an editable polished clip with framing and, when source geometry is
+>   The Record outcome choice offers Raw MP4, Polished MP4 file, and Polished clip in Edit. All
+>   call Stop with `mux_raw:true`; both polished choices request `autoedit:true`.
+>   Polished MP4 file calls `screen_record.export` and keeps the edit unchanged.
+>   Polished clip in Edit inserts an editable clip with framing and, when source geometry is
 >   valid, zoom-to-cursor and cursor smoothing. New Windows/macOS window captures
 >   retain the native cursor in Raw and Polished pixels; unavailable window input
 >   geometry does not support synthetic cursor styling or click-driven zoom.
@@ -939,7 +952,7 @@ read `GET /api/verbs` and correct the JSON value/type rather than retrying with
 string coercions. Handler semantic checks still run after structural validation.
 
 Live events: WebSocket `GET /api/events` →
-`{type: op_applied | job_progress | render_done | receipt_ready | project_changed | ui_state | doctor_updated | output_folder_changed | chat_updated, ...}`. `job_progress` carries `{job_id, kind, progress, message?, terminal?}`: `terminal:true` marks the event that ENDS the job (done, failed or canceled), and an ended job keeps the progress it really reached, because progress 1.0 means finished work. Decide that a job ended from `terminal` or the job's `state`, never from the progress value. `op_applied` additionally carries `{revision, from_revision, delta:{kind:"op",count:1}}`; treat events as best effort and pull `project.state{since_revision:last_applied}`. The server returns a bounded applicable delta or an explicit snapshot fallback, so reconnects and missed frames do not require replaying an unbounded log.
+`{type: op_applied | job_progress | render_done | receipt_ready | project_changed | ui_state | doctor_updated | output_folder_changed | chat_updated, ...}`. `event_gap {missed_events}` means this WebSocket subscriber lost that many frames. Refresh `project.state` from the last applied revision and re-read `jobs.list` or `jobs.status` for tracked jobs. The count does not identify which events were lost. `job_progress` carries `{job_id, kind, progress, message?, terminal?}`: `terminal:true` marks the event that ENDS the job (done, failed or canceled), and an ended job keeps the progress it really reached, because progress 1.0 means finished work. Decide that a job ended from `terminal` or the job's `state`, never from the progress value. `op_applied` additionally carries `{revision, from_revision, delta:{kind:"op",count:1}}`; treat events as best effort and pull `project.state{since_revision:last_applied}`. The server returns a bounded applicable delta or an explicit snapshot fallback, so reconnects and missed frames do not require replaying an unbounded log.
 `project_changed` means a REST, CLI, MCP, or UI client created, opened, or
 closed the active project; visible clients refresh their workspace from it.
 After a reconnect, `project.state` returning `no_project` is authoritative
@@ -976,7 +989,7 @@ do not infer it from `found` or version.
 | `SHELLX_CUT_RENDER_MEM_HIGH_PCT` | `75` (clamp 10–95) | Render memory **soft ceiling** as a % of total RAM (Linux). At the ceiling the kernel throttles + spills to swap and the render keeps going; the hard stop is RAM minus 1 GB. A segment window gets the same budget (N parallel windows share it). A render the system stops for memory fails with code `out_of_memory`, a full output drive with `not_enough_space`; both say what to do. Lower it on a shared/small box. |
 | `SHELLX_CUT_RENDER_NICE` | `10` | CPU niceness applied to every render's ffmpeg (keeps the box responsive during a long encode). |
 | `SHELLX_CUT_RENDER_MEMORY_MB` | unset (memory free now) | Plan renders with at most this many MB: the preflight lowers libx264 threads (and warns) as if only this much were free, and says so with the variable's name. A limit of your own for a shared box, and the way to try the small-machine path on a big one. |
-| `SHELLX_CUT_RENDER_THREADS` | unset (libx264 auto, about 1.5 per core; fewer only when the render would not fit the free memory) | Cap render `-threads` + `-filter_complex_threads` at N. Each thread carries its own frame buffers, so a lower cap shrinks the footprint on a constrained box (trades speed). Render path only — never caps probe/scrub. Default-off keeps per-machine reproducibility. |
+| `SHELLX_CUT_RENDER_THREADS` | unset | Set a positive integer to limit the first input decoder, complex filter graph and automatic libx264 output for renders. Segmented renders respect a smaller per-window thread share. An explicit encoder setting takes precedence over automatic sizing. For memory pressure, try `4` and check the export plan. Probe and scrub are unaffected. |
 | `SHELLX_CUT_RENDER_SEGMENT_SEC` | unset (adaptive) | Override the segmentation gate: a `render.final` longer than this many seconds renders SEGMENTED. Unset = the adaptive gate (segment when overlays exist AND the timeline exceeds one adaptive window, or past a 10-min base-only ceiling). `0` forces segmentation; a large value disables it. |
 | `SHELLX_CUT_RENDER_WINDOW_SEC` | unset (adaptive) | Override the segment window size (clamp 2–300 s). Unset = ADAPTIVE: window shrinks with resolution × overlay count so each window's peak RSS stays near the budget (4K with 2 overlays → ~2 s windows ≈ 1.2 GB, instead of 30 s ≈ 17 GB). Also bounds `render.frame{compose}` (composes only the window holding `at_ms`). |
 | `SHELLX_CUT_RENDER_WINDOW_BUDGET_MB` | `1500` (clamp 256–8192) | Per-window peak-RSS budget the adaptive window targets. Lower it on a small box; raise it on a big one for fewer, faster passes. |
@@ -1169,6 +1182,8 @@ External media named by a project received from someone else needs a local impor
 
 Call `project.package_create` with the same arguments plus `plan_hash`. Poll `jobs.status` for the `portable_package` job and use its final `destination`. Omit `format` to use the existing editable folder-copy workflow. A copy keeps only verified referenced media and publishes without overwriting.
 
+For a folder copy or an unpacked project, choose a destination outside Cut's private data folder. Cut needs to read the copied media there. This also applies to the Projects folder inside a custom `SHELLX_CUT_HOME`.
+
 Use Projects → **Open project package…** to restore a received file, or call `project.package_unpack {path,destination,name}`. Poll its `portable_package_unpack` job and pass the result's `destination` to `project.open`. This creates an ordinary working project with Cut's usual editing and Undo behavior. The received `.cutpackage` remains available for another handoff.
 
 ### Project cache lifecycle
@@ -1231,7 +1246,7 @@ Use either of these ways to track each job.
 
 - polling `jobs.status {job_id}` (every 2–5 s, not a hot loop) until
   `state` is `done` or `failed`, or
-- watching WS `job_progress` events for that job_id (`terminal:true` = ended).
+- watching WS `job_progress` events for that job_id (`terminal:true` = ended), while checking `jobs.status` every 2–5 s if events go quiet, after reconnect, or on `event_gap`. Always read terminal `outcome` and `result`, including `partial` or failed work.
 
 An `ok` import answer confirms asset registration; read its job before editing.
 If the job says "Media analysis did not start" because it could not be saved,
@@ -1538,13 +1553,16 @@ doctor card `vc-runtime` (Windows only; `details`: `installed`, `version`,
 `removed_by_uninstall:false`), shown in Settings > AI & transcription. While it
 is missing, `system.setup_perception` and the premium `system.setup_matte` are
 refused at once (code `tool_missing`, no job) with the entry and the verb in
-`suggested_action`. Ask the person before downloading it and accepting
-Microsoft's license (`details.license_name`, `details.license_url`), then call
+`suggested_action`. Disclose Microsoft's terms (`details.license_name`,
+`details.license_url`) and that the runtime stays installed system-wide
+after removing Cut. If prior authorization covers this tool on this machine,
+proceed without asking again. Otherwise, ask before downloading and installing
+it. Once authorized, call
 `system.fetch_tool {tool:"vc-runtime"}` (no `accept_license`). The job downloads
 Microsoft's installer from aka.ms/vc14 (listed on
 learn.microsoft.com/cpp/windows/latest-supported-vc-redist), runs it only after
-Windows' signature check accepts it as Microsoft Corporation's, and Windows then
-asks the PERSON for administrator permission: tell them to approve it; you cannot.
+Windows' signature check accepts it as Microsoft Corporation's. Use the normal
+Windows prompt for administrator permission. Respect any decline.
 The job fails with the reason when the prompt was declined, the account cannot
 approve it (ask an administrator), the download or the signature check failed;
 the result says `restart_needed` (an already installed runtime answers `already_installed:true` at once). Then `system.setup_perception` works without
@@ -1768,6 +1786,12 @@ an offset from a selected clip or range; honor an exact time in the request.
 - **Lift vs ripple:** `edit.ripple_delete {ripple:false}` LEAVES a gap (lift);
   the default closes it (extract). Caption clips reposition via
   `captions.set_range` (not `edit.move`/`edit.trim`).
+- **Caption looks:** after `captions.generate` or `captions.import`, call
+  `captions.apply_style {name:"clean"}` to style current captions, including
+  clips that have no style reference yet. Omit `ref` to apply the look to all
+  current caption style keys in one undoable edit. For a single track, pass
+  `track` with its ID to leave other tracks and titles unchanged. To target
+  a shared style key instead, pass `ref`. Choose one of these two options.
 - **Keep imported A/V aligned:** live `edit.move` and `edit.trim` calls infer one
   exact opposite-kind counterpart and mutate the linked pair atomically by
   default. Pass `linked:false` only for a deliberate independent move/trim;
@@ -2047,6 +2071,9 @@ follow its suggested action rather than retrying unchanged.
   For one-time carry-over of an older UI choice, `only_if_empty:true` with a
   nonempty `dir` sets it only if the engine has no folder; an existing choice
   is returned unchanged. Ordinary folder changes omit this option.
+  For a conditional change or restore, pass the exact canonical `dir` read
+  from the engine in `expected_dir` (empty string for no folder). Omit
+  `only_if_empty`. On conflict, leave the newer choice intact.
   `project.get_output_dir {}` reads it (`{dir, destination: chosen |
   project_exports, usable, problem, suggested_action}`), the status bar shows the
   same value, and the `output_folder_changed` event announces each change. If
@@ -2171,7 +2198,7 @@ Retry clears the error and starts another attempt. Not now keeps the error visib
   the live preview only. `ui.state.preview` says what the monitor shows:
   `mode`, `showing` (`composed_frame` | `live_preview` | `source_frame` |
   `none`), `hidden_elements` (what the shown picture leaves out at the
-  playhead, e.g. `titles`, `fades`), `media` (`proxy` | `original` | null:
+  playhead, e.g. `titles`, `overlays` for transparent movies, `fades`), `media` (`proxy` | `original` | null:
   the file the live preview plays for the clip at the playhead) and
   `composed_frame` (`state` off | waiting | pending | shown | failed, `at_ms`,
   `reason`, `latency_ms`, `requests`).

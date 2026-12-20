@@ -13,10 +13,12 @@ mod project_health;
 mod project_identity;
 mod project_paths;
 mod project_sync;
+mod rename;
 pub(super) use close::project_close;
 use project_health::{format_reduced_warnings, project_health as project_health_read};
 pub(crate) use project_identity::project_identity as path_free_project_identity;
 pub(crate) use project_paths::default_projects_dir;
+pub(super) use rename::project_rename;
 
 /// Cache lifecycle is intentionally separate from `project.health`: the health
 /// read remains a read-only report, while explicit verbs own deterministic
@@ -1021,39 +1023,6 @@ pub(super) async fn project_checkpoint(
     // Checkpoint object was a result-shape drift.
     Ok(VerbResult::ok_with_ops(
         json!({"checkpoint": cp}),
-        vec![op_id],
-    ))
-}
-
-/// project.rename{name} — change the project's display name (label). Logged as a
-/// non-timeline op (store.rename commits it) so it survives reopen/revert. The
-/// .cutproj directory is not renamed. Returns {name}.
-pub(super) async fn project_rename(
-    state: &AppState,
-    args: Value,
-    actor: Actor,
-) -> Result<VerbResult, CutError> {
-    #[derive(serde::Deserialize)]
-    struct Args {
-        name: String,
-    }
-    let a: Args = parse_args(args.clone())?;
-    let rationale = args
-        .get("rationale")
-        .and_then(|r| r.as_str())
-        .map(String::from);
-    let mut guard = state.project.write().await;
-    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
-    let store = guard.as_mut().ok_or_else(no_project)?;
-    let op = guard_call("project.rename", || store.rename(&a.name, actor, rationale))?;
-    let op_id = op.op_id.clone();
-    let name = store.project.name.clone();
-    // Keep the global index's display name in sync (the .cutproj dir is unchanged).
-    crate::projects_index::note_renamed(&store.dir.to_string_lossy(), &name)
-        .map_err(crate::projects_index::refusal)?;
-    state.events.publish(Event::OpApplied { op });
-    Ok(VerbResult::ok_with_ops(
-        json!({ "name": name }),
         vec![op_id],
     ))
 }

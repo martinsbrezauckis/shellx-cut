@@ -145,3 +145,50 @@ fn export_chapters_keeps_control_bearing_labels_on_one_line() {
         );
     });
 }
+
+#[tokio::test]
+async fn empty_ass_export_preserves_an_existing_file_for_plain_and_karaoke() {
+    let _output_fixture = crate::output_paths::test_fixture::SessionOutputDirFixture::new();
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    let created = dispatch(
+        &state,
+        "project.create",
+        json!({"name":"empty-ass", "dir": root.path().join("empty-ass.cutproj")}),
+        test_actor(),
+    )
+    .await;
+    assert!(created.ok, "project creation failed: {:?}", created.error);
+    let origin = created.result.as_ref().unwrap()["project"]["project_identity"]
+        ["origin_path_sha256"]
+        .as_str()
+        .expect("authorized project origin")
+        .to_string();
+    let project_dir = state.project.read().await.as_ref().unwrap().dir.clone();
+    let output = project_dir.join("exports").join("captions.ass");
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    let original = b"existing-ass-output-must-survive";
+
+    for karaoke in [false, true] {
+        std::fs::write(&output, original).unwrap();
+        let response = dispatch(
+            &state,
+            "export.ass",
+            json!({"path": output, "karaoke": karaoke, "expected_project_origin_sha256": origin.clone()}),
+            test_actor(),
+        )
+        .await;
+        assert!(
+            !response.ok,
+            "empty export unexpectedly succeeded: {response:?}"
+        );
+        let error = response.error.unwrap();
+        assert_eq!(error.code, error_codes::NOT_FOUND);
+        assert!(error.cause.to_lowercase().contains("caption"), "{error:?}");
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            original,
+            "karaoke={karaoke}"
+        );
+    }
+}

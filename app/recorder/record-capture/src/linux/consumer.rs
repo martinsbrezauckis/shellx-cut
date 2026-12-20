@@ -5,7 +5,7 @@ use super::wayland::Request;
 use crate::linux_portal_capture::CapturePortal;
 use crate::linux_runtime::cap_err;
 use crate::wayland_pw::PipewireCaptureOutput;
-use crate::{CaptureRegion, ResumeScreenSelection, StreamBoundaryKind};
+use crate::{CaptureRegion, PauseGate, ResumeScreenSelection, SessionPhase, StreamBoundaryKind};
 use record_core::Result;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -94,6 +94,36 @@ pub(super) struct PreparedResume {
     pub source_epoch: Option<u64>,
 }
 
+struct PortalConsent<'a>(&'a PauseGate, u64, bool);
+
+impl<'a> PortalConsent<'a> {
+    fn begin(gate: &'a PauseGate, generation: u64) -> Option<Self> {
+        gate.begin_portal_consent(generation)
+            .then(|| Self(gate, generation, false))
+    }
+
+    fn approve(&mut self) {
+        self.2 = true;
+    }
+}
+
+impl Drop for PortalConsent<'_> {
+    fn drop(&mut self) {
+        self.0.end_portal_consent(self.1, self.2);
+    }
+}
+
+fn resume_is_current(control: &WaylandPause, generation: u64) -> bool {
+    control.command().is_some_and(|command| {
+        command.kind == StreamBoundaryKind::Resume && command.generation == generation
+    }) && control.gate.phase() == SessionPhase::Resuming
+        && !control.gate.is_terminal()
+        && control
+            .gate
+            .resume_activation_status()
+            .is_some_and(|status| status.generation == generation && status.failure.is_none())
+}
+
 /// Keep the paused checkpoint open if the exact source cannot be reopened.
 pub(super) async fn prepare_resume(
     request: &Request<'_>,
@@ -113,6 +143,9 @@ pub(super) async fn prepare_resume(
             continue;
         };
         *attempted_generation = command.generation;
+        if !resume_is_current(control, command.generation) {
+            continue;
+        }
         let selection = request
             .cfg
             .clock
@@ -212,12 +245,61 @@ pub(super) async fn prepare_resume(
             }
             None => match reopen(request, current_portal).await {
                 Ok(fd) => (fd, None, current_region, None),
+                Err(_) if current_region.is_none() && !current_portal.window_source => {
+                    // Some ScreenCast backends close a restored session when
+                    // its first PipeWire consumer ends at Pause. A replacement
+                    // must be reviewed in the picker; a cached token cannot
+                    // silently select another monitor for the continued take.
+                    let Some(mut consent) = PortalConsent::begin(&control.gate, command.generation)
+                    else {
+                        continue;
+                    };
+                    let chosen = crate::linux_portal_capture::choose_linux_resume_portal_source(
+                        crate::linux_portal_capture::LinuxResumePortalKind::Display,
+                        &request.stop,
+                    )
+                    .await;
+                    if chosen.is_ok() {
+                        consent.approve();
+                    }
+                    drop(consent);
+                    let Ok(mut grant) = chosen else {
+                        control.refuse_resume_with_reason(command.generation, "The selected display could not be reopened and a replacement was not shared. Choose another source or stop to save the recording.");
+                        continue;
+                    };
+                    let Some(mut portal) = grant.take_portal() else {
+                        control.refuse_resume_with_reason(command.generation, "The sharing picker did not grant a replacement display. Choose another source or stop to save the recording.");
+                        continue;
+                    };
+                    let source_epoch = match request.cfg.source_lifecycle.as_ref() {
+                        Some(lifecycle) => match lifecycle.prepare_replacement() {
+                            Some(epoch) => Some(epoch),
+                            None => {
+                                portal.close().await;
+                                control.refuse_resume_with_reason(command.generation, "The recording is ending. The shared display cannot become active.");
+                                continue;
+                            }
+                        },
+                        None => None,
+                    };
+                    let fd = portal.take_remote().expect("admitted portal has a remote");
+                    (fd, Some(portal), None, source_epoch)
+                }
                 Err(_) => {
                     control.refuse_resume_with_reason(command.generation, "The selected display could not be reopened. Check the screen source and try again.");
                     continue;
                 }
             },
         };
+        // A portal chooser can outlive its original Resume or terminal Stop.
+        // Never start a consumer for its stale grant or let it block the next
+        // person's explicitly selected source.
+        if request.stop.load(Ordering::Acquire) || !resume_is_current(control, command.generation) {
+            if let Some(mut portal) = portal {
+                portal.close().await;
+            }
+            continue;
+        }
         return Some(PreparedResume {
             fd,
             command,

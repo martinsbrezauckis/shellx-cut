@@ -18,6 +18,8 @@ pub(crate) use encode::run_ffmpeg_frames_atomic_output;
 use encode::run_normalized_ffmpeg;
 pub mod escape;
 mod graph_file;
+mod render_threads;
+pub use render_threads::render_cap;
 #[cfg(test)]
 mod input_policy_tests;
 mod process;
@@ -567,38 +569,6 @@ fn render_nice() -> i32 {
         .unwrap_or(10)
 }
 
-/// Opt-in render thread cap (`SHELLX_CUT_RENDER_THREADS`). Returns the global
-/// `-threads N -filter_complex_threads N` flag pair, or an empty vec when unset.
-///
-/// WHY OPT-IN (default = ffmpeg auto = one thread per core): each encode/filter
-/// thread carries its OWN frame buffers, so on a constrained box fewer threads =
-/// a smaller resident footprint (it fits under the cgroup `MemoryHigh` ceiling
-/// and spills less) at the cost of speed — the "work within fewer resources"
-/// lever that complements the memory governance. We do NOT cap by default
-/// because (a) it would slow every render on a healthy box and (b) changing the
-/// thread count changes the libx264 frame-threading bitstream, so leaving it at
-/// the per-machine auto value keeps same-machine render reproducibility intact.
-/// Only the RENDER path uses this (it routes through `render_command`); probe /
-/// fast-scrub go through the plain `run_ffmpeg` and are never capped.
-/// `-filter_complex_threads` is the lever that matters most for the overlay /
-/// composite graph; `-threads` caps the encoder. Both are global options, so
-/// they sit before `-i` (ahead of `-filter_complex` and the output).
-fn render_thread_flags() -> Vec<String> {
-    match std::env::var("SHELLX_CUT_RENDER_THREADS")
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|n| *n >= 1)
-    {
-        Some(n) => vec![
-            "-threads".into(),
-            n.to_string(),
-            "-filter_complex_threads".into(),
-            n.to_string(),
-        ],
-        None => Vec::new(),
-    }
-}
-
 /// `(MemoryHigh, MemoryMax)` bytes for a render cgroup, or `None` if total RAM is
 /// unknown. High = soft throttle+spill ceiling (~75%); Max = total − 1GB backstop.
 pub(crate) fn render_mem_budget() -> Option<(u64, u64)> {
@@ -630,7 +600,7 @@ fn render_command(
 /// `render_command` with explicit governance overrides for the PARALLEL segmented
 /// path: `mem_override = Some((high, max))` pins this window's cgroup memory cap
 /// (so N concurrent windows collectively fit under the budget — each gets
-/// budget/N), and `threads_override = Some(n)` pins its thread count (so N windows
+/// budget/N), and `threads_override = Some(n)` limits its thread count (so N windows
 /// × n threads ≈ cores). `None` for either falls back to the single-render
 /// defaults (75%-of-total ceiling / the env thread cap).
 fn render_command_governed(
@@ -646,17 +616,7 @@ fn render_command_governed(
     // owned by the caller until ffmpeg has exited.
     let (normalized_args, graphs) = graph_file::long_graphs_from_files(&bin, &normalized_args)?;
     let nice = render_nice();
-    // Thread cap, injected after the global flags (precedes `-i`/`-filter_complex`/
-    // output). An explicit override (parallel path) wins; else the env knob.
-    let threads = match threads_override {
-        Some(n) => vec![
-            "-threads".into(),
-            n.to_string(),
-            "-filter_complex_threads".into(),
-            n.to_string(),
-        ],
-        None => render_thread_flags(),
-    };
+    let threads = render_threads::render_thread_flags(threads_override, render_cap());
     if soft_limit_available()? {
         if let Some((high, max)) = mem_override.or_else(render_mem_budget) {
             // Nice= is not a valid SCOPE property (no exec context) — apply nice
@@ -1519,35 +1479,5 @@ mod tests {
         assert!(!externally_owned_cgroup_path(
             "/user.slice/user-1000.slice/user@1000.service/app.slice"
         ));
-    }
-
-    /// Render thread cap is OFF by default (empty → ffmpeg auto = output
-    /// unchanged) and, when set, emits BOTH the encoder (`-threads`) and the
-    /// filter-graph (`-filter_complex_threads`) caps at the requested count.
-    /// Env is process-global, so serialize the set/clear within one test.
-    #[test]
-    fn render_thread_flags_off_by_default_and_caps_both_when_set() {
-        // Default (unset): no flags — every render keeps ffmpeg's per-core auto.
-        std::env::remove_var("SHELLX_CUT_RENDER_THREADS");
-        assert!(render_thread_flags().is_empty());
-
-        // Set: caps the encoder AND the filter graph at N.
-        std::env::set_var("SHELLX_CUT_RENDER_THREADS", "4");
-        assert_eq!(
-            render_thread_flags(),
-            vec![
-                "-threads".to_string(),
-                "4".into(),
-                "-filter_complex_threads".into(),
-                "4".into(),
-            ]
-        );
-
-        // Garbage / zero is ignored (treated as unset — never emits `-threads 0`).
-        std::env::set_var("SHELLX_CUT_RENDER_THREADS", "0");
-        assert!(render_thread_flags().is_empty());
-        std::env::set_var("SHELLX_CUT_RENDER_THREADS", "notanumber");
-        assert!(render_thread_flags().is_empty());
-        std::env::remove_var("SHELLX_CUT_RENDER_THREADS");
     }
 }

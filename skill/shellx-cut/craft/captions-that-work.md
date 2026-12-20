@@ -33,8 +33,18 @@ BRAND:          verify.brand (font / color / position / aspect vs the kit) befor
 
 ## Styling
 
-Define once as a named style (`captions.set_style{ref, style}`), reference it
-everywhere — brand consistency is a style-ref, not 40 per-cue tweaks.
+After generation or import, inspect caption track IDs in `project.state`.
+For a speech track named `cap1`, use
+`captions.apply_style{"name":"clean","track":"cap1"}` to include unstyled cues
+while keeping separate text cards unchanged. Substitute the actual track ID.
+Omit both `track` and `ref` only when every caption track should change together.
+Use `ref` for a shared style key. A successful key update can also create a
+style that no cue uses. Check the rendered picture after changing a look.
+
+For sidecar files, check visibility before exporting. SRT, WebVTT, ASS and
+transcript exports combine usable cues from all visible caption tracks.
+Hide separate text-card tracks first if the file should contain speech alone.
+Restore their original visibility after exporting and before rendering video.
 
 - **Font**: bold sans-serif (Inter/Roboto-class). Decorative fonts are for title
   cards, never for captions in motion.

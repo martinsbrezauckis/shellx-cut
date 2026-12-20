@@ -355,7 +355,7 @@ jobs:
               "$sys_tar" -xf "$file" -C unpack
             elif command -v pwsh >/dev/null 2>&1; then
               FFMPEG_ARCHIVE="$file" pwsh -NoProfile -NonInteractive -Command \
-                'Expand-Archive -LiteralPath $env:FFMPEG_ARCHIVE -DestinationPath unpack -Force'
+                "Expand-Archive -LiteralPath \$env:FFMPEG_ARCHIVE -DestinationPath unpack -Force"
             else
               echo "::error::No archive tool (7z, tar.exe, or pwsh) available to unpack $file" >&2
               exit 1

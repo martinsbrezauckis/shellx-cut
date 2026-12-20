@@ -62,6 +62,7 @@ mod title_proof;
 #[cfg(test)]
 pub(crate) use title_proof::hold_open_checks;
 pub(crate) use title_proof::trusted_title_source;
+pub(in crate::dispatch) use title_proof::trusted_title_source_snapshot;
 mod title_remake;
 pub(crate) use title_remake::{
     begin_open_title_check, ensure_overlay_movies, is_drawn_overlay, remake_overlays_at_open,

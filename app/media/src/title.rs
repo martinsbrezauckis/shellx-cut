@@ -660,11 +660,7 @@ pub fn title_card(
 /// for a dropped point; Left/Right let it hug an edge). Fades in/out (no slide)
 /// so a freely-placed label simply appears where the user put it. With `bg` a
 /// translucent pill is drawn behind the text for legibility over busy footage.
-///
-/// Geometry: the text layer's anchor is `bx + bw/2` for Center (see `build_svg`),
-/// and the baseline sits at the box vertical centre — so we position the box so
-/// its centre lands on `(cx, cy)`. SVG text is NOT clipped to the box, so the
-/// nominal width only places the anchor; long text still renders in full.
+/// SVG text is not clipped to its nominal box; the requested anchor stays exact.
 #[allow(clippy::too_many_arguments)]
 pub fn free_title(
     text: &str,
@@ -694,18 +690,22 @@ pub fn free_title(
     let y = cy - h / 2.0;
     let mut layers = Vec::new();
     if bg {
-        // A translucent pill sized to the actual fontdb text bounds, centred on
-        // (cx, cy) and clamped on-canvas. Cosmetic — legibility, not layout.
+        // Match the text's actual extent, then keep the visible backing on-canvas.
         let measured = measure_text_width(text, "DejaVu Sans", font_px, 700);
         let bw = ((measured / width as f64) + 0.05).clamp(0.06, 0.96);
         let bh = ((font_px * 1.7) / height as f64).clamp(0.04, 0.5);
+        let bx = match align {
+            TextAlign::Left => cx - 0.025,
+            TextAlign::Center => cx - bw / 2.0,
+            TextAlign::Right => cx - bw + 0.025,
+        };
         layers.push(TitleLayer {
             content: LayerContent::Rect {
                 color: "#000000".into(),
                 opacity: 0.5,
                 radius_px: 8.0,
             },
-            x: (cx - bw / 2.0).clamp(0.0, 1.0 - bw),
+            x: bx.clamp(0.0, 1.0 - bw),
             y: (cy - bh / 2.0).clamp(0.0, 1.0 - bh),
             w: bw,
             h: bh,

@@ -1,5 +1,10 @@
 $ErrorActionPreference = 'Stop'
 
+# Use the built-in security module even when a launcher supplied PSModulePath.
+$builtInModules = [IO.Path]::Combine($PSHOME, 'Modules')
+$env:PSModulePath = $builtInModules + [IO.Path]::PathSeparator + $env:PSModulePath
+Import-Module -Name ([IO.Path]::Combine($builtInModules, 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1')) -ErrorAction Stop
+
 # Exact retired installer resources. Current resource maps contain none of
 # these paths; modified or unrelated files must remain untouched.
 $obsolete = @(

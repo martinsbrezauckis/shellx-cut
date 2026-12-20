@@ -328,6 +328,7 @@ assert.match(record, /<StudioPreview[\s\S]*onSourcePreviewStart=\{sourcePreview\
   'the Studio action delegates to the existing native preview owner')
 assert.match(record, /1 · Screen and sound/, 'the source rail uses the approved heading')
 assert.match(record, /Polished clip in Edit/, 'the polished mode names the Edit destination')
+assert.match(record, /Polished MP4 file/, 'the standalone polished mode names its saved file')
 assert.match(record, /Raw MP4 file/, 'the raw mode names the saved file')
 
 const schema = readFileSync(

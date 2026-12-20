@@ -172,6 +172,19 @@ export function useAppSurfaceEvents({
     setWizardOpen,
   ])
 
+  // Chat may mount and claim a Comment handoff during the same commit that
+  // opens its rail. Keep this listener mounted across unrelated App renders;
+  // the broader surface subscription is refreshed when its callbacks change.
+  useEffect(() => {
+    const onClaimAgentChatPrefill = (e: Event) => {
+      const detail = (e as CustomEvent<{ nonce?: unknown; claimed?: boolean }>).detail
+      if (!detail || !Number.isSafeInteger(detail.nonce) || (detail.nonce as number) < 1) return
+      detail.claimed = claimAgentChatPrefill(detail.nonce as number)
+    }
+    document.addEventListener('cut:claim-agent-chat-prefill', onClaimAgentChatPrefill)
+    return () => document.removeEventListener('cut:claim-agent-chat-prefill', onClaimAgentChatPrefill)
+  }, [claimAgentChatPrefill])
+
   useEffect(() => {
     const onOpenUiSurface = (event: Event) => {
       const detail = (event as CustomEvent<{ id?: unknown } | string>).detail
@@ -220,11 +233,6 @@ export function useAppSurfaceEvents({
         })
       }
     }
-    const onClaimAgentChatPrefill = (e: Event) => {
-      const detail = (e as CustomEvent<{ nonce?: unknown; claimed?: boolean }>).detail
-      if (!detail || !Number.isSafeInteger(detail.nonce) || (detail.nonce as number) < 1) return
-      detail.claimed = claimAgentChatPrefill(detail.nonce as number)
-    }
     const onOpenDrawer = (e: Event) => {
       const name = (e as CustomEvent).detail as AppDrawer | 'grade' | 'mixer' | 'stock' | 'search' | 'generate'
       const mapped = name === 'grade'
@@ -251,7 +259,6 @@ export function useAppSurfaceEvents({
     document.addEventListener('cut:open-shape', onShape)
     document.addEventListener('cut:open-generate', onGenerate)
     document.addEventListener('cut:open-chat', onOpenChat)
-    document.addEventListener('cut:claim-agent-chat-prefill', onClaimAgentChatPrefill)
     document.addEventListener('cut:open-drawer', onOpenDrawer)
     return () => {
       document.removeEventListener('cut:open-ui-surface', onOpenUiSurface)
@@ -266,12 +273,10 @@ export function useAppSurfaceEvents({
       document.removeEventListener('cut:open-shape', onShape)
       document.removeEventListener('cut:open-generate', onGenerate)
       document.removeEventListener('cut:open-chat', onOpenChat)
-      document.removeEventListener('cut:claim-agent-chat-prefill', onClaimAgentChatPrefill)
       document.removeEventListener('cut:open-drawer', onOpenDrawer)
     }
   }, [
     agentChatPromptSeq,
-    claimAgentChatPrefill,
     setAgentChatPrefill,
     setFocusComment,
     openSurface,

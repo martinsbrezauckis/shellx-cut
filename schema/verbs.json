@@ -3,9 +3,9 @@
   "schema": "shellx-cut/verbs/1",
   "release_truth": {
     "schema": "shellx-cut/release-truth@1",
-    "version": "0.6.207",
+    "version": "0.6.208",
     "status": "candidate",
-    "published_version": "0.6.206"
+    "published_version": "0.6.207"
   },
   "mutation_controls": {
     "request_id": {
@@ -1540,6 +1540,10 @@
           "dir": {
             "type": "string",
             "description": "Absolute path to an EXISTING folder for default-named exports. Empty/omitted = clear (revert to <project>/exports)."
+          },
+          "expected_dir": {
+            "type": "string",
+            "description": "Change or clear only if the current choice equals the canonical dir from project.get_output_dir. Use an empty string for no choice. A mismatch returns conflict. Omit only_if_empty when using this condition."
           },
           "only_if_empty": {
             "type": "boolean",
@@ -11993,7 +11997,7 @@
     {
       "name": "captions.apply_style",
       "domain": "captions",
-      "description": "Apply a caption style preset (user gallery first, then the BUILT-IN catalog) — the caption analog of grade.apply. LOWERS to one plain captions.set_style op per updated style key (concrete style recorded per op → each undoable via project.undo and replay-safe, independent of whether the preset still exists). `ref` targets ONE project style key (created if new); OMITTED = restyle EVERY style key referenced by current caption clips — the 'apply this look to my captions' one-liner. Refuses NOT_FOUND when omitted and no caption clip carries a style_ref (nothing to restyle — pass ref).",
+      "description": "Apply a saved or built-in caption style preset. `ref` targets one project style key, creating it if needed even when no caption clips exist. When both `ref` and `track` are omitted, restyle all keys referenced by current caption clips and attach unstyled clips to a new captions_default key or numbered unused variant in one atomic, undoable operation; this mode returns NOT_FOUND if no caption clips exist. An unknown preset returns NOT_FOUND in every mode. `track` targets only one caption track and leaves other tracks and text cards unchanged.",
       "args": {
         "type": "object",
         "required": [
@@ -12007,14 +12011,18 @@
           },
           "ref": {
             "type": "string",
-            "description": "Target ONE caption_styles key; omit to restyle every key referenced by current caption clips."
+            "description": "Target one caption_styles key; omit to style all current caption clips, including unstyled clips."
           },
           "rationale": {
             "type": "string"
+          },
+          "track": {
+            "type": "string",
+            "description": "Target one caption track and apply one style to its cues, reusing an exclusive key or creating one, leaving other tracks and text cards unchanged. Mutually exclusive with ref."
           }
         }
       },
-      "result": "{applied: <name>, refs_updated: [<style keys>], style} — one captions.set_style op per ref (op_ids lists them); NOT_FOUND on unknown preset or nothing-to-restyle",
+      "result": "{applied: <name>, refs_updated: [<style keys>], style} — one atomic op when ref is omitted; NOT_FOUND on unknown preset or no caption clips",
       "behavior": {
         "mutation_class": "timeline",
         "side_effects": {
@@ -13901,7 +13909,7 @@
     {
       "name": "export.srt",
       "domain": "export",
-      "description": "Export captions as .srt — the ONLY SRT exporter (captions.export_srt dropped). Default path <project>/exports/captions.srt; an explicit FENCED path must end in .srt.",
+      "description": "Export usable cues from every visible caption track as .srt — the ONLY SRT exporter (captions.export_srt dropped). Default path <project>/exports/captions.srt; an explicit FENCED path must end in .srt.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -13934,7 +13942,7 @@
     {
       "name": "export.vtt",
       "domain": "export",
-      "description": "Export the caption track to WebVTT (HTML5 <track> standard for web-published video). Default <project>/exports/captions.vtt; an explicit FENCED path must end in .vtt.",
+      "description": "Export usable cues from every visible caption track to WebVTT (HTML5 <track> standard for web-published video). Default <project>/exports/captions.vtt; an explicit FENCED path must end in .vtt.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -13968,7 +13976,7 @@
     {
       "name": "export.ass",
       "domain": "export",
-      "description": "Export the caption track to ASS/SSA — the PORTABLE styled-caption standard (SRT/VTT carry no styling; ASS keeps font/size/color/position and is what ffmpeg burns via libass). karaoke:false (default) writes one styled Dialogue per caption line. karaoke:true writes WORD-LEVEL `\\k` fill (the TikTok/Hormozi look): each line's words highlight in turn, timed across the clip, with a dim SecondaryColour so the fill is visible (word timing is estimated from the line duration, proportional to word length). Default <project>/exports/captions.ass; an explicit FENCED path must end in .ass. Round-trips with captions.import (which parses .ass back to plain caption lines).",
+      "description": "Export usable cues from every visible caption track to ASS/SSA — the PORTABLE styled-caption standard (SRT/VTT carry no styling; ASS keeps font/size/color/position and is what ffmpeg burns via libass). karaoke:false (default) writes one styled Dialogue per caption line. karaoke:true writes WORD-LEVEL `\\k` fill (the TikTok/Hormozi look): each line's words highlight in turn, timed across the clip, with a dim SecondaryColour so the fill is visible (word timing is estimated from the line duration, proportional to word length). Default <project>/exports/captions.ass; an explicit FENCED path must end in .ass. Round-trips with captions.import (which parses .ass back to plain caption lines).",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -14006,7 +14014,7 @@
     {
       "name": "export.transcript",
       "domain": "export",
-      "description": "Write the caption track as a readable transcript — the script of the FINAL cut (timeline-accurate; reflects what survived the cut, not the raw recording) — for show notes, blog repurposing, or an accessibility transcript page. Cues join into paragraphs, a new paragraph after a natural >2s pause. format txt (plain paragraphs) | md (heading + paragraphs, [m:ss]-prefixed when timestamps:true). Requires a caption track with usable cues.",
+      "description": "Write usable cues from every visible caption track as a readable transcript — the script of the FINAL cut (timeline-accurate; reflects what survived the cut, not the raw recording) — for show notes, blog repurposing, or an accessibility transcript page. Cues join into paragraphs, a new paragraph after a natural >2s pause. format txt (plain paragraphs) | md (heading + paragraphs, [m:ss]-prefixed when timestamps:true). Requires a caption track with usable cues.",
       "args": {
         "type": "object",
         "required": [],
@@ -17744,7 +17752,7 @@
     {
       "name": "system.fetch_tool",
       "domain": "system",
-      "description": "Download + install of a MISSING runtime tool, as a background job (returns {job_id}; progress via the jobs domain + job_progress events). Built-in registry ids only, no caller URL; https only (redirects too) with deadlines. tool \"ffmpeg\" (separate license: GNU GPL version 3, https://www.gnu.org/licenses/gpl-3.0.html — tell the person; no accept_license flag needed): Windows and Linux x86_64 get FFmpeg 9.1 (n9.1-7-gb19b76de55) from FFmpeg-Builds (release autobuild-2026-11-30-12-45, github.com/FFmpeg-Builds/FFmpeg-Builds), pinned by URL, size and SHA-256 of the archive and of ffmpeg/ffprobe; the zip must hold no link, absolute or .. path, only those two programs are unpacked and each must be a PE x64 / ELF x86-64 program; Windows on ARM gets the x64 build. macOS on Apple silicon: Martin Riedl's FFmpeg 9.1 (ffmpeg.martin-riedl.de; ffmpeg.zip + ffprobe.zip) pinned by version, size and SHA-256, one regular file per zip, a thin arm64 program whose signature verifies against the publisher's Developer ID (Team KU3N25YGLU); it has no vid.stab (Stabilize then needs Homebrew's ffmpeg-full; the job result's limitation says so). Checks run in a private temporary folder; only a verified payload moves into the app-data tools dir; a failed check installs nothing and names the check and the platform's options (retry; Homebrew on a Mac; the publisher's page on Windows; the distribution's package on Linux; or system.set_ffmpeg). Other platforms: ok:false, code unsupported_platform, no job. tool \"vc-runtime\" (Windows only; doctor card vc-runtime): Microsoft's Visual C++ Redistributable, which captions and the other Python features need. No accept_license: tell the person Microsoft's license applies (card details.license_name, details.license_url) and ask before running Microsoft's installer (Windows asks for administrator permission). Downloaded from Microsoft's permalink (aka.ms/vc14/vc_redist.x64.exe or vc_redist.arm64.exe, listed at learn.microsoft.com/cpp/windows/latest-supported-vc-redist) and run only after Windows' signature check accepts it as signed by Microsoft Corporation with a chain to a Microsoft root; started with /install /passive /norestart (visible progress), Windows then asks the PERSON for administrator permission (an agent cannot approve it). A failed job says why: the prompt was declined, this account cannot approve it (ask an administrator), the download failed or the signature check failed, each with Microsoft's page. On success the doctor re-scans (no restart) and doctor_updated fires. rationale is recorded on the job.",
+      "description": "Download + install of a MISSING runtime tool, as a background job (returns {job_id}; progress via the jobs domain + job_progress events). Built-in registry ids only, no caller URL; https only (redirects too) with deadlines. tool \"ffmpeg\" (separate license: GNU GPL version 3, https://www.gnu.org/licenses/gpl-3.0.html — tell the person; no accept_license flag needed): Windows and Linux x86_64 get FFmpeg 9.1 (n9.1-7-gb19b76de55) from FFmpeg-Builds (release autobuild-2026-11-30-12-45, github.com/FFmpeg-Builds/FFmpeg-Builds), pinned by URL, size and SHA-256 of the archive and of ffmpeg/ffprobe; the zip must hold no link, absolute or .. path, only those two programs are unpacked and each must be a PE x64 / ELF x86-64 program; Windows on ARM gets the x64 build. macOS on Apple silicon: Martin Riedl's FFmpeg 9.1 (ffmpeg.martin-riedl.de; ffmpeg.zip + ffprobe.zip) pinned by version, size and SHA-256, one regular file per zip, a thin arm64 program whose signature verifies against the publisher's Developer ID (Team KU3N25YGLU); it has no vid.stab (Stabilize then needs Homebrew's ffmpeg-full; the job result's limitation says so). Checks run in a private temporary folder; only a verified payload moves into the app-data tools dir; a failed check installs nothing and names the check and the platform's options (retry; Homebrew on a Mac; the publisher's page on Windows; the distribution's package on Linux; or system.set_ffmpeg). Other platforms: ok:false, code unsupported_platform, no job. tool \"vc-runtime\" (Windows only; doctor card vc-runtime): Microsoft's Visual C++ Redistributable, which captions and the other Python features need. No accept_license flag is required. Disclose Microsoft's terms (card details.license_name, details.license_url) and the system-wide installation. If prior authorization covers this tool on this machine, proceed without asking again. Otherwise, ask before downloading and installing it. Downloaded from Microsoft's permalink (aka.ms/vc14/vc_redist.x64.exe or vc_redist.arm64.exe, listed at learn.microsoft.com/cpp/windows/latest-supported-vc-redist) and run only after Windows' signature check accepts it as signed by Microsoft Corporation with a chain to a Microsoft root; started with /install /passive /norestart (visible progress). Windows requests administrator permission through its normal prompt. Respect any decline. A failed job says why: the prompt was declined, this account cannot approve it (ask an administrator), the download failed or the signature check failed, each with Microsoft's page. On success the doctor re-scans (no restart) and doctor_updated fires. rationale is recorded on the job.",
       "args": {
         "type": "object",
         "required": [

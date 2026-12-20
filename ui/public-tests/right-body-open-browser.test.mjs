@@ -13,6 +13,7 @@ const entry = `
 import React, { useCallback, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import AppRightRail from '/src/app/AppRightRail.tsx'
+import '/src/app/shell.css'
 import { LAYOUT_DEFAULTS } from '/src/layout/useLayout.ts'
 import { useUiStatePublisher } from '/src/app/useUiStatePublisher.ts'
 import { useUiCommandController } from '/src/app/useUiCommandController.ts'
@@ -102,6 +103,14 @@ test('mounted right rail reports a painted body and refuses blocked ui.open unti
     await page.goto(`${server.resolvedUrls.local[0]}__right_body_regression__`)
     await page.locator('[data-cut-right-body-loaded="properties"]').waitFor({ state: 'attached' })
     assert.equal(await page.evaluate(() => window.currentState.current.right.body_status), 'loaded')
+    await page.locator('[data-cut-rail-overlay="true"] [data-cut-panel="review"]').waitFor()
+    assert.equal(await page.locator('[data-cut-review-tab="ops"]').count(), 1, 'Edit history is discoverable in overlay Tools')
+    assert.equal(await page.locator('[data-cut-undo-bar]').count(), 0, 'without a project there is no history action')
+    await page.locator('[data-cut-rail-pin]').click()
+    await page.locator('[data-cut-rail-pinned="true"] [data-cut-panel="review"]').waitFor()
+    assert.equal(await page.locator('[data-cut-review-tab="ops"]').count(), 1, 'Edit history remains in pinned Tools')
+    await page.locator('[data-cut-rail-pin]').click()
+    await page.locator('[data-cut-rail-overlay="true"] [data-cut-panel="review"]').waitFor()
 
     const blockedId = await page.evaluate(() => window.command('color'))
     await page.waitForFunction(id => window.answers.some(answer => answer.request_id === id), blockedId)

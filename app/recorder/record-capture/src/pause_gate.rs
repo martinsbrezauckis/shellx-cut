@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+mod portal_consent;
 mod resume_activation;
 use resume_activation::ActivationState;
 pub(crate) use resume_activation::CameraOnlyEdge;
@@ -47,6 +48,8 @@ struct Snapshot {
     audio_resumed: bool,
     closed_at: Option<Instant>,
     resume_probe_at: Option<Instant>,
+    portal_consent_generation: Option<u64>,
+    portal_consent_approved_at: Option<(u64, Instant)>,
     terminal: bool,
     activation: ActivationState,
 }
@@ -89,6 +92,8 @@ impl PauseGate {
                 audio_resumed: false,
                 closed_at: None,
                 resume_probe_at: None,
+                portal_consent_generation: None,
+                portal_consent_approved_at: None,
                 terminal: false,
                 activation: ActivationState::default(),
             }),

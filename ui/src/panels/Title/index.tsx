@@ -9,8 +9,8 @@
 // picker: a topbar "Title" button opens it, the preset lives inside. Medium-
 // frequency casual action → fast topbar reach, the choices one level in.
 //
-// TRUST STORY: the drawer does NOT preview. It fires the
-// verb; the generated title .mov composites through the EXISTING overlay
+// Free placement previews the text and anchor. After title.add, the
+// generated title .mov composites through the existing overlay
 // pipeline, so a title TRACK appears on the timeline and the Preview poster
 // shows the title at that time the moment op_applied lands. The drawer then
 // shows a short receipt read straight from the verb result (the same facts).
@@ -25,7 +25,7 @@
 // Callers: App.tsx (mounted when open). Deps: lib/client (verbs), ds/ (shared components).
 
 import { useEffect, useState } from 'react'
-import { Button, Segmented } from '../../ds/controls'
+import { Button, Checkbox, Segmented } from '../../ds/controls'
 import { Drawer } from '../../ds/overlays'
 import { ColorField, NumberField, PositionPad, Select, TextField, type PadAnchor } from '../../ds/inputs'
 import { Notice } from '../../ds/feedback'
@@ -35,6 +35,7 @@ import { userVerbFailureMessage } from '../../lib/userActionFeedback'
 import { closeThenOpenSurface } from '../toolpanel/openSurface'
 import { emptyFor } from '../toolpanel/emptyFor'
 import { failureSentence, NO_ANSWER } from '../toolpanel/toolText'
+import { defaultFreeTitleSize, freeTitleStyle } from './freeStyle'
 import '../toolpanel/toolpanel.css'
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
@@ -135,6 +136,10 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
   const [posX, setPosX] = useState(0.5)
   const [posY, setPosY] = useState(0.85) // a lower-third-ish default
   const [align, setAlign] = useState<TitleAlign>('center')
+  const [fontPx, setFontPx] = useState(() => defaultFreeTitleSize(project?.settings?.height ?? 1080))
+  const [color, setColor] = useState('#FFFFFF')
+  const [labelClipped, setLabelClipped] = useState(false)
+  const [background, setBackground] = useState(true)
   // Times in SECONDS for the human; converted to ms for the verb. Default span =
   // [playhead, playhead+3s].
   const [inS, setInS] = useState<number>(Math.max(0, defaultInMs / 1000))
@@ -154,10 +159,11 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
     }
     document.dispatchEvent(
       new CustomEvent('cut:title-place', {
-        detail: { active: true, x: posX, y: posY, text: text.trim() || 'Title', align },
+        detail: { active: true, x: posX, y: posY, text: text.trim() || 'Title', align,
+          ...freeTitleStyle(fontPx, color, background) },
       }),
     )
-  }, [mode, posX, posY, text, align])
+  }, [mode, posX, posY, text, align, fontPx, color, background])
   // Drop the ghost when the drawer closes.
   useEffect(() => {
     return () => {
@@ -171,8 +177,23 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
       if (typeof d?.x === 'number') setPosX(clamp01(d.x))
       if (typeof d?.y === 'number') setPosY(clamp01(d.y))
     }
+    const onNudge = (e: Event) => {
+      const d = (e as CustomEvent).detail as { x?: number; y?: number }
+      const dx = d?.x, dy = d?.y
+      if (typeof dx === 'number' && Number.isFinite(dx))
+        setPosX((x) => Math.round(clamp01(x + dx) * 1000) / 1000)
+      if (typeof dy === 'number' && Number.isFinite(dy))
+        setPosY((y) => Math.round(clamp01(y + dy) * 1000) / 1000)
+    }
+    const onClip = (e: Event) => setLabelClipped((e as CustomEvent).detail === true)
     document.addEventListener('cut:title-place-move', onMove)
-    return () => document.removeEventListener('cut:title-place-move', onMove)
+    document.addEventListener('cut:title-place-nudge', onNudge)
+    document.addEventListener('cut:title-place-clipped', onClip)
+    return () => {
+      document.removeEventListener('cut:title-place-move', onMove)
+      document.removeEventListener('cut:title-place-nudge', onNudge)
+      document.removeEventListener('cut:title-place-clipped', onClip)
+    }
   }, [])
 
   const inMs = Math.round(inS * 1000)
@@ -199,7 +220,7 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
       // preset → the fixed preset position (default).
       const modeArgs =
         mode === 'free'
-          ? { x: round3(posX), y: round3(posY), align }
+          ? { x: round3(posX), y: round3(posY), align, ...freeTitleStyle(fontPx, color, background) }
           : mode === 'animated'
             ? {
                 template,
@@ -341,6 +362,11 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
                   Across {Math.round(posX * 100)} %, down {Math.round(posY * 100)} %
                 </span>
               </div>
+              {labelClipped && (
+                <Notice tone="warning" live="polite" data-cut-title-edge-warning="">
+                  Part of the preview label is hidden. Move the title inward or reduce the text size to keep it in view.
+                </Notice>
+              )}
               <Segmented
                 label="Align"
                 size="sm"
@@ -348,6 +374,31 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
                 onChange={(v) => setAlign(alignFromInput(v, align))}
                 data-cut-title-align-group=""
                 options={ALIGNS.map((a) => ({ value: a.id, label: a.label, props: { 'data-cut-title-align': a.id } }))}
+              />
+              <NumberField
+                label="Text size"
+                help="Long titles may shrink to fit the picture."
+                data-cut-title-font-size
+                value={fontPx}
+                min={1}
+                max={512}
+                integer
+                unit="px"
+                onPreview={setFontPx}
+                onCommit={setFontPx}
+              />
+              <ColorField
+                label="Text color"
+                swatchLabel="Title text color"
+                data-cut-title-color
+                value={color}
+                onChange={setColor}
+              />
+              <Checkbox
+                label="Dark background behind text"
+                data-cut-title-background
+                checked={background}
+                onChange={(event) => setBackground(event.target.checked)}
               />
             </div>
           )}

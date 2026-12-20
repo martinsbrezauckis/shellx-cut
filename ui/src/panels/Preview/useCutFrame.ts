@@ -51,10 +51,10 @@ type EndFrameOptions = {
 
 const END_TOLERANCE_MS = 120
 
-// The native Mac and Windows previews skip this title. Keep its placement and
+// The native Mac and Windows previews skip these movies. Keep its placement and
 // asset in the validity checks, but don't wait for an impossible sample.
-function omittedTitle(layer: OverlayLayer) {
-  return layer.isQtrleTitle && !layer.isImage && isTauri() && !liveOverlayVideoSource(layer, navigator.platform, null)
+function omittedMovie(layer: OverlayLayer) {
+  return (layer.isQtrleTitle || layer.isQtrleOverlay) && !layer.isImage && isTauri() && !liveOverlayVideoSource(layer, navigator.platform, null)
 }
 
 /** Mirror the live layer order, geometry, alpha and grade without keeping the
@@ -73,7 +73,7 @@ function copyEndFrame(host: HTMLElement, base: HTMLVideoElement, clip: ActiveVid
     if (i && video.dataset.cutOverlayClip !== layer.clipId) return false
     if (layer.startMs + layer.durMs !== durationMs || layer.durMs < frameMs
       || layer.reverse || layer.freezeAtMs != null || layer.speed !== 1) return false
-    if (i && omittedTitle(overlays[i - 1])) {
+    if (i && omittedMovie(overlays[i - 1])) {
       if (video.src || video.currentSrc) return false
       continue
     }
@@ -122,9 +122,9 @@ export function useEndFrame({
     key: string; assets: string[]; clips: string[]; hidden: HiddenElement[]
   } | null>(null)
   const key = JSON.stringify([stageScope, seekRevision, durationMs, endSrc])
-  const hiddenTitle = hiddenLive.length === 1 && hiddenLive[0] === 'titles' && overlays.some(omittedTitle)
-  const eligible = supported && (!hiddenLive.length || hiddenTitle)
-  const liveTail = hiddenTitle || (overlays.length > 0 && usesPausedBaseCanvas())
+  const hiddenMovies = hiddenLive.length > 0 && hiddenLive.every(kind => kind === 'titles' || kind === 'overlays') && overlays.some(omittedMovie)
+  const eligible = supported && (!hiddenLive.length || hiddenMovies)
+  const liveTail = hiddenMovies || (overlays.length > 0 && usesPausedBaseCanvas())
   const tailWindowMs = liveTail ? MEDIA_START_IN_PLACE_MS : END_TOLERANCE_MS
   const remainingMs = durationMs - playheadMs
   const running = rate === 1 && eligible && !!clip && remainingMs <= tailWindowMs

@@ -68,6 +68,7 @@ pub(super) struct PackageWatchdogTestHook {
     pub(super) step_delay: Option<std::time::Duration>,
     stall: std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
     pub(super) stalled_started: std::sync::Arc<tokio::sync::Notify>,
+    pub(super) copy_progress_steps: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl PackageWatchdogTestHook {
@@ -83,6 +84,7 @@ impl PackageWatchdogTestHook {
             step_delay: None,
             stall: std::sync::Arc::new(std::sync::Mutex::new(None)),
             stalled_started: std::sync::Arc::new(tokio::sync::Notify::new()),
+            copy_progress_steps: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -160,6 +162,12 @@ pub(super) fn wait_if_package_stalled(package_name: &str) {
     }
 }
 
+pub(super) fn package_copy_progress_steps(
+    package_name: &str,
+) -> Option<std::sync::Arc<std::sync::atomic::AtomicUsize>> {
+    current_watchdog_hook(package_name).map(|hook| hook.copy_progress_steps)
+}
+
 pub(super) fn before_package_progress_step(package_name: &str) {
     if let Some(delay) = current_watchdog_hook(package_name).and_then(|hook| hook.step_delay) {
         std::thread::sleep(delay);
@@ -170,7 +178,9 @@ pub(super) fn before_package_progress_step(package_name: &str) {
 pub(super) struct PublishLockWaitHook {
     target: std::path::PathBuf,
     pub(super) entering_lock_wait: std::sync::Arc<tokio::sync::Notify>,
+    pub(super) resumed_lock_wait: std::sync::Arc<tokio::sync::Notify>,
     pub(super) finished: std::sync::Arc<tokio::sync::Notify>,
+    pause_before_lock: Option<std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>>,
 }
 
 impl PublishLockWaitHook {
@@ -178,8 +188,18 @@ impl PublishLockWaitHook {
         Self {
             target: target.into(),
             entering_lock_wait: std::sync::Arc::new(tokio::sync::Notify::new()),
+            resumed_lock_wait: std::sync::Arc::new(tokio::sync::Notify::new()),
             finished: std::sync::Arc::new(tokio::sync::Notify::new()),
+            pause_before_lock: None,
         }
+    }
+
+    /// Stops the blocking worker exactly before it requests the project read
+    /// lock, so the test can acquire the write lock without a scheduler race.
+    pub(super) fn with_pause_before_lock(mut self) -> (Self, std::sync::mpsc::Sender<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pause_before_lock = Some(std::sync::Arc::new(std::sync::Mutex::new(rx)));
+        (self, tx)
     }
 }
 
@@ -233,6 +253,14 @@ pub(super) fn on_publish_lock_wait(target: &std::path::Path) -> Option<PublishLo
         .get(target)
         .cloned()?;
     hook.entering_lock_wait.notify_one();
+    if let Some(pause) = hook.pause_before_lock {
+        pause
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .recv()
+            .expect("publish lock wait test released the worker");
+    }
+    hook.resumed_lock_wait.notify_one();
     Some(PublishLockWaitScopeGuard {
         finished: hook.finished,
     })

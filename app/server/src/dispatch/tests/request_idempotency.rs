@@ -312,3 +312,23 @@ async fn voiceover_out_domain_id_does_not_replay_or_conflict_with_a_durable_muta
         "Out must not replace another durable retry receipt"
     );
 }
+
+#[tokio::test]
+async fn save_as_rejects_a_different_project_before_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    let created = create_project(&state, root.path()).await;
+    assert!(created.ok, "{:?}", created.error);
+    let path = root.path().join("request-test.cutproj/exports/keep.ass");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "original").unwrap();
+    let result = dispatch(
+        &state,
+        "export.ass",
+        json!({"path": path, "expected_project_origin_sha256": format!("sha256:{}", "0".repeat(64))}),
+        test_actor(),
+    )
+    .await;
+    assert_eq!(result.error.unwrap().code, error_codes::CONFLICT);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
+}

@@ -35,10 +35,12 @@ fn xmeml_rate(tb: &Timebase) -> (i64, bool) {
 /// One emitted audio `<track>` (an "exploded" channel of a timeline layer).
 struct PlanTrack<'a> {
     clips: Vec<&'a XClip>,
+    /// Index in the original audio layer for each emitted clip. Mixed-channel
+    /// layers use separate mono and stereo tracks.
+    original_indices: Vec<usize>,
     exploded_index: u32,
     exploded_total: u32,
-    premiere_track_type: &'static str,   // "Stereo" | "Mono"
-    premiere_channel_type: &'static str, // "stereo" | "mono"
+    premiere_track_type: &'static str, // "Stereo" | "Mono"
     /// `<outputchannelindex>` value; only emitted when video exists.
     output_channel: u32,
     /// 1-based index into the source's flattened channel list.
@@ -66,15 +68,15 @@ pub fn render(tl: &ExportTimeline) -> Result<String, ExportError> {
     let all_video_clip_count: usize = video_layers.iter().map(Vec::len).sum();
     let has_video = all_video_clip_count > 0;
 
-    // Build the audio plan: stereo (≥2ch) layer -> 2 exploded tracks,
-    // mono -> 1 track. channelOffset accumulates source channels across
-    // layers so sourcetrack indexes stay unique.
+    // Keep each emitted track channel-homogeneous. A mixed layer uses one mono
+    // track and a pair of stereo tracks. channelOffset accumulates channels
+    // across original layers so sourcetrack indexes stay unique.
     let src_channels = |asset_id: &str| -> u32 {
         sources
             .iter()
             .find(|s| s.asset_id == asset_id)
             .map(|s| s.audio_channels)
-            .unwrap_or(2)
+            .unwrap_or(1)
     };
     let mut plan: Vec<PlanTrack> = Vec::new();
     let mut next_id = all_video_clip_count + 1; // video ids first; audio blocks follow
@@ -84,22 +86,42 @@ pub fn render(tl: &ExportTimeline) -> Result<String, ExportError> {
         if clips.is_empty() {
             continue;
         }
-        let ch = src_channels(&clips[0].asset);
-        let exploded: u32 = if ch >= 2 { 2 } else { 1 };
-        for e in 0..exploded {
-            plan.push(PlanTrack {
-                clips: clips.clone(),
-                exploded_index: e,
-                exploded_total: exploded,
-                premiere_track_type: if exploded == 2 { "Stereo" } else { "Mono" },
-                premiere_channel_type: if exploded == 2 { "stereo" } else { "mono" },
-                output_channel: e + 1,
-                sourcetrack_index: channel_offset + e + 1,
-                first_clip_id: next_id,
-            });
-            next_id += clips.len();
+        let first_is_stereo = src_channels(&clips[0].asset) >= 2;
+        let kinds = if clips
+            .iter()
+            .any(|c| (src_channels(&c.asset) >= 2) != first_is_stereo)
+        {
+            vec![first_is_stereo, !first_is_stereo]
+        } else {
+            vec![first_is_stereo]
+        };
+        for stereo in kinds {
+            let original_indices: Vec<usize> = clips
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| ((src_channels(&c.asset) >= 2) == stereo).then_some(i))
+                .collect();
+            let selected: Vec<&XClip> = original_indices.iter().map(|&i| clips[i]).collect();
+            let exploded = if stereo { 2 } else { 1 };
+            for e in 0..exploded {
+                plan.push(PlanTrack {
+                    clips: selected.clone(),
+                    original_indices: original_indices.clone(),
+                    exploded_index: e,
+                    exploded_total: exploded,
+                    premiere_track_type: if stereo { "Stereo" } else { "Mono" },
+                    output_channel: e + 1,
+                    sourcetrack_index: channel_offset + e + 1,
+                    first_clip_id: next_id,
+                });
+                next_id += selected.len();
+            }
         }
-        channel_offset += ch;
+        channel_offset += if first_is_stereo || clips.iter().any(|c| src_channels(&c.asset) >= 2) {
+            2
+        } else {
+            1
+        };
     }
 
     let file_id = |asset_id: &str| -> String {
@@ -159,13 +181,13 @@ pub fn render(tl: &ExportTimeline) -> Result<String, ExportError> {
                 link(&mut x, &id, "video", track_i + 1, j + 1);
                 if track_i == 0 {
                     for (k, p) in plan.iter().enumerate() {
-                        if j < p.clips.len() {
+                        if let Some(position) = p.original_indices.iter().position(|&i| i == j) {
                             link(
                                 &mut x,
-                                &format!("clipitem-{}", p.first_clip_id + j),
+                                &format!("clipitem-{}", p.first_clip_id + position),
                                 "audio",
                                 k + 1,
-                                j + 1,
+                                position + 1,
                             );
                         }
                     }
@@ -210,7 +232,14 @@ pub fn render(tl: &ExportTimeline) -> Result<String, ExportError> {
                 "clipitem",
                 &[
                     ("id", &id),
-                    ("premiereChannelType", p.premiere_channel_type),
+                    (
+                        "premiereChannelType",
+                        if source.audio_channels >= 2 {
+                            "stereo"
+                        } else {
+                            "mono"
+                        },
+                    ),
                 ],
             );
             clipitem_times(&mut x, &source.stem, c);

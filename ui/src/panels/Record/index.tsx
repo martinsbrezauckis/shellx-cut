@@ -1,3 +1,4 @@
+import { recordingMarkerAcknowledged } from './recordingMarkerAcknowledged'
 import { RecordingInputHookWarning } from './RecordingInputHookWarning'
 // panels/Record — full-surface capture: Doctor → start → stop → optional polish.
 // It defaults to an open-ended F9-stoppable recording; duration choices are caps.
@@ -136,20 +137,6 @@ async function runRecordingEvent(name: 'screen_record.studio_event', args: Contr
   }
 }
 
-/** A marker is only announced after the Studio journal echoes the accepted event. */
-function recordingMarkerAcknowledged(value: unknown, expectedLabel: string): boolean {
-  if (!value || typeof value !== 'object') return false
-  const result = value as { last_event?: unknown }
-  if (!result.last_event || typeof result.last_event !== 'object') return false
-  const event = result.last_event as Record<string, unknown>
-  return event.source === 'recording'
-    && event.kind === 'marker'
-    && event.label === expectedLabel
-    && typeof event.logical_ts === 'number'
-    && Number.isSafeInteger(event.logical_ts)
-    && event.logical_ts >= 0
-}
-
 export default function Record({ project, onClipAdded, onOpenOutputSettings, onOpenEdit, onWorkspaceAdmissionChange, hostOs = null }: RecordProps) {
   const projectKey = projectIdentityKey(project)
   const session = useAppRecordingSession()
@@ -211,6 +198,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   // We surface the file and OFFER to add it as-is; nothing is auto-edited or auto-placed.
   // Default AUTO-EDIT so existing behaviour is unchanged; raw is the explicit opt-in.
   const [rawCapture, setRawCapture] = useState(draftView?.raw ?? false)
+  const [standalonePolish, setStandalonePolish] = useState(draftView?.standalone ?? false)
   const savedPresetRef = useRef(session.draft !== undefined ? session.draft : session.preset)
   const savedMonitorAppliedRef = useRef(false)
   useEffect(() => {
@@ -225,6 +213,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     setSystemAudio(saved.systemAudio)
     setKeys(saved.keys)
     setRawCapture(saved.raw)
+    setStandalonePolish(saved.standalone === true)
     if (saved.cameraId) setCameraDeviceId(saved.cameraId)
   }, [])
   useEffect(() => {
@@ -468,7 +457,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     setSceneCaptureId(active.captureId)
     setPhase(active.resultProjectIdentity && !delivery.ownsResult ? 'idle'
       : active.phase === 'recovery' ? 'error' : active.phase === 'countdown' || active.phase === 'starting' ? 'idle' : active.phase)
-    if (active.phase === 'recording' || active.phase === 'finalizing' || active.phase === 'recovery' || active.phase === 'done') setRawCapture(active.raw)
+    if (active.phase === 'recording' || active.phase === 'finalizing' || active.phase === 'recovery' || active.phase === 'done') { setRawCapture(active.raw); setStandalonePolish(active.standalone) }
     setStopRetryRequired(active.recoveryAction === 'retry_stop')
     setNote(active.message)
     setErr(active.phase === 'error' || active.phase === 'recovery' ? active.message : null)
@@ -832,6 +821,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
       startCountdownSeconds: session.countdownSeconds,
       audio, systemAudio, keys: !rawCapture && keys,
       raw: rawCapture,
+      standalone: standalonePolish && !rawCapture,
       cameraSeparate,
       ...(qualityRequest ? { quality: qualityRequest } : {}),
       ...(studio.camera.enabled && cameraDeviceId && !rawCapture ? { cameraId: cameraDeviceId } : {}),
@@ -843,7 +833,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
           : {}),
       },
     })
-  }, [regionSource, sourceKind, windowCaptureSupported, monitorIdx, monitors, cards, startAllowed, monitorTargetId, selectedMonitorCurrent, windowTargetId, fps, capMs, audio, systemAudio, keys, rawCapture, qualityRequest, studio, cameraDeviceId, cameraSeparate, sceneStartConfig, session.countdownSeconds])
+  }, [regionSource, sourceKind, windowCaptureSupported, monitorIdx, monitors, cards, startAllowed, monitorTargetId, selectedMonitorCurrent, windowTargetId, fps, capMs, audio, systemAudio, keys, rawCapture, standalonePolish, qualityRequest, studio, cameraDeviceId, cameraSeparate, sceneStartConfig, session.countdownSeconds])
 
   // The facts that decide Start, read each render; the button, Rehearse and the F9 guard all use them.
   const sourceMissing = (sourceKind === 'window' && (!windowCaptureSupported || selectedWindowMissing || !windowTargetId))
@@ -888,7 +878,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   useLayoutEffect(() => {
     session.setDraft(preflightStartError() ? null : buildPreset(), {
       sourceKind, monitorIdx, monitorTargetId, windowTargetId, fps, customFps,
-      durationMs: capMs, audio, systemAudio, keys, raw: rawCapture,
+      durationMs: capMs, audio, systemAudio, keys, raw: rawCapture, standalone: standalonePolish && !rawCapture,
       cameraSeparate, cameraDeviceId, studio, cameraLayoutCustomized: cameraLayoutCustomizedRef.current,
       sceneId: selectedScene?.id ?? null, pauseEnabled: true,
       outputSize, qualityProfile: profile,
@@ -1126,6 +1116,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
                 shorterScreenDuration={screenDuration !== resultDuration ? screenDuration : null}
                 rawSaved={Boolean(session.state.rawPath)}
                 polishedClipSaved={Boolean(session.state.clipId)}
+                standaloneSaved={session.state.standalone && session.state.phase === 'done'}
                 hasMic={session.state.rawHasMic}
                 hasSystem={session.state.rawHasSystem}
                 streams={session.state.rawStreams}
@@ -1373,16 +1364,20 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
                   label="Recording mode"
                   variant="wrap"
                   mode="toggle"
-                  value={rawCapture ? 'raw' : 'auto'}
+                  value={rawCapture ? 'raw' : standalonePolish ? 'standalone' : 'auto'}
                   onChange={(mode) => {
-                    if (mode === 'auto') { setRawCapture(false); return }
+                    if (mode !== 'raw') { setRawCapture(false); setStandalonePolish(mode === 'standalone'); return }
                     setRawCapture(true)
+                    setStandalonePolish(false)
                     if (phase === 'idle' || phase === 'error' || phase === 'done') void selectScene('screen')
                   }}
                   options={[
                     { value: 'auto', label: 'Polished clip in Edit', availability: modeAutoAnswer,
                       tooltip: 'Record → an auto-edited, polished clip on the timeline (zoom-to-cursor, framing).',
                       props: { 'data-cut-action': 'record-mode-auto', 'data-cut-rec-mode': 'auto' } },
+                    { value: 'standalone', label: 'Polished MP4 file', availability: modeAutoAnswer,
+                      tooltip: 'Save the auto-edited recording as an MP4 without adding it to this project.',
+                      props: { 'data-cut-rec-mode': 'standalone' } },
                     { value: 'raw', label: 'Raw MP4 file', availability: modeRawAnswer,
                       tooltip: 'Raw capture — save the recording exactly as captured (your sound sources included), with no auto-edit or polish.',
                       props: { 'data-cut-action': 'record-mode-raw', 'data-cut-rec-mode': 'raw' } },
@@ -1391,6 +1386,8 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
                 <Notice tone="neutral" live="off" className="rec__source-note" data-cut-rec-mode-note>
                   {rawCapture
                     ? 'Save the unchanged MP4 immediately in the default export folder.'
+                    : standalonePolish
+                      ? 'Save the unchanged MP4 and a polished MP4 in the default export folder. Keep the current edit as it is.'
                     : 'Save the unchanged MP4, then add a polished editable clip to this project.'}
                 </Notice>
                 <div data-cut-rec-keys-toggle>

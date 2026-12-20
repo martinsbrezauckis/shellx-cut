@@ -12,7 +12,7 @@ const ROOT_FILES = [
   'THIRD-PARTY-NOTICES.txt',
   'testdata/test_lut_invert.cube',
 ]
-const ROOT_DIRS = ['.github', 'app', 'docs', 'schema', 'scripts', 'skill', 'ui']
+const ROOT_DIRS = ['.github', 'app', 'schema', 'scripts', 'skill', 'ui']
 const EXCLUDED_DIRS = new Set([
   '.git', '.playwright-cli', '.project', '.scratch', '.shellx-scratch', '.venv', '.worktrees',
   '__pycache__', 'dist', 'node_modules', 'target',
@@ -20,11 +20,9 @@ const EXCLUDED_DIRS = new Set([
 const EXCLUDED_PATHS = new Set([
   'app/desktop/src-tauri/binaries',
   'app/desktop/src-tauri/gen',
-  'docs/private',
   'ui/logs',
-  'ui/private-tests/__evidence__',
-  'ui/private-tests/__release__',
 ])
+const GENERATED_UI_TEST_DIRS = new Set(['__evidence__', '__release__'])
 const EXCLUDED_FILES = new Set([
   'ui/tsconfig.tsbuildinfo',
 ])
@@ -43,10 +41,29 @@ function entries(root, dir, out) {
     const path = join(dir, entry.name)
     const relativePath = relative(root, path).replaceAll('\\', '/')
     if ((entry.isDirectory() || entry.isSymbolicLink())
-      && (EXCLUDED_DIRS.has(entry.name) || EXCLUDED_PATHS.has(relativePath))) continue
+      && (EXCLUDED_DIRS.has(entry.name) || EXCLUDED_PATHS.has(relativePath)
+        || isGeneratedUiTestDir(relativePath))) continue
     if (!entry.isDirectory() && EXCLUDED_FILES.has(relativePath)) continue
     if (entry.isDirectory()) entries(root, path, out)
     else out.push({ path, relative: relativePath })
+  }
+}
+
+function isGeneratedUiTestDir(path) {
+  const parts = path.split('/')
+  return parts.length === 3 && parts[0] === 'ui'
+    && parts[1].endsWith('-tests') && GENERATED_UI_TEST_DIRS.has(parts[2])
+}
+
+function publicDocsEntries(root, out) {
+  const dir = join(root, 'docs')
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareSourcePath(a.name, b.name))) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === 'public') entries(root, path, out)
+    } else if (entry.isFile()) {
+      out.push({ path, relative: relative(root, path).replaceAll('\\', '/') })
+    }
   }
 }
 
@@ -70,6 +87,7 @@ export function sourceContentManifest(repoRoot) {
   const root = resolve(repoRoot)
   const files = ROOT_FILES.map((name) => ({ path: join(root, name), relative: name }))
   for (const name of ROOT_DIRS) entries(root, join(root, name), files)
+  publicDocsEntries(root, files)
   assertPortableSourcePaths(files.map((file) => file.relative))
   const rows = []
   let bytes = 0

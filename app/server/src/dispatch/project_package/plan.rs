@@ -18,7 +18,10 @@ async fn prepare_for_format(
     validate_package_name(&name)?;
     let destination = validate_destination(PathBuf::from(destination))?;
     let extension = match format {
-        PackageFormat::Folder => "cutproj",
+        PackageFormat::Folder => {
+            check_project_destination(&destination)?;
+            "cutproj"
+        }
         PackageFormat::File => "cutpackage",
     };
     let target = destination.join(format!("{name}.{extension}"));
@@ -130,6 +133,8 @@ fn build_prepared_with_recordings(
         let (canonical, stamp, bytes, sha256) = inspect_asset_source(
             &choices,
             &source.project_dir,
+            &source.project,
+            &source.ops,
             asset,
             source.checking_assets.contains(&asset_id),
         )?;
@@ -259,6 +264,22 @@ fn referenced_asset_ids(
     Ok(result)
 }
 
+// A .cutpackage is just a transport file. A published or unpacked project
+// needs readable media underneath it, which the private state tree forbids.
+fn check_project_destination(destination: &Path) -> Result<(), CutError> {
+    let reason = match crate::userdata::state_home_contains(destination) {
+        Ok(false) => return Ok(()),
+        Ok(true) => "Cut cannot open copied media inside its private data folder.",
+        Err(_) => "Cut could not check whether this folder is inside its private data folder.",
+    };
+    Err(CutError::new(
+        error_codes::INVALID_ARGS,
+        "Choose a different folder for this project",
+        reason,
+    )
+    .with_suggested_action("Choose a folder outside Cut's private data, such as Documents."))
+}
+
 fn validate_destination(destination: PathBuf) -> Result<PathBuf, CutError> {
     let metadata = fs::symlink_metadata(&destination).map_err(|_| {
         CutError::new(
@@ -334,7 +355,10 @@ fn source_path(project_dir: &Path, value: &str) -> PathBuf {
     }
 }
 
-fn inspect_source(path: &Path) -> Result<(PathBuf, FileStamp, u64, String), CutError> {
+fn inspect_source(
+    path: &Path,
+    generated: Option<&Path>,
+) -> Result<(PathBuf, FileStamp, u64, String), CutError> {
     let canonical = path.canonicalize().map_err(|error| {
         log_package_io_error(&error);
         let name = source_name(path);
@@ -347,7 +371,9 @@ fn inspect_source(path: &Path) -> Result<(PathBuf, FileStamp, u64, String), CutE
             "Restore access to {name}, then make the portable copy again."
         ))
     })?;
-    ensure_not_state_source(&canonical)?;
+    if generated != Some(canonical.as_path()) {
+        ensure_not_state_source(&canonical)?;
+    }
     let mut file = open_plain_regular(&canonical)?;
     let before = file_stamp(&file.metadata().map_err(package_read_error)?);
     let (bytes, sha256) = stream_sha256(&mut file, None)?;
@@ -358,12 +384,71 @@ fn inspect_source(path: &Path) -> Result<(PathBuf, FileStamp, u64, String), CutE
     Ok((canonical, after, bytes, sha256))
 }
 
+/// A take still needs a whole-file copy record, even when Cut produced it.
+/// Resolve only active-project captures, never arbitrary files from Cut home.
+fn private_capture_source(project_dir: &Path, asset: &cut_core::Asset) -> Option<PathBuf> {
+    use crate::screen_record::generated_source::{is_project_take, producer_origin_matches};
+    let path = source_path(project_dir, &asset.path);
+    let folder = path.parent()?.parent()?;
+    if folder.file_name()? != "screen_record" {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    if !matches!(crate::userdata::state_home_contains(&canonical), Ok(true))
+        || !is_project_take(project_dir, &path, &canonical)
+        || !producer_origin_matches(&canonical)
+    {
+        return None;
+    }
+    Some(canonical)
+}
+
 fn inspect_asset_source(
     choices: &crate::project_copy_source::ProjectSourceChoices,
     project_dir: &Path,
+    project: &cut_core::Project,
+    ops: &[OpRecord],
     asset: &cut_core::Asset,
     checking_now: bool,
 ) -> Result<(PathBuf, FileStamp, u64, String), CutError> {
+    let title = super::edit_tools::trusted_title_source_snapshot(
+        project,
+        ops,
+        project_dir,
+        &asset.path,
+        &asset.hash,
+    )
+    .filter(|path| matches!(crate::userdata::state_home_contains(path), Ok(true)));
+    let is_title = title.is_some();
+    if let Some(generated) = title.or_else(|| private_capture_source(project_dir, asset)) {
+        if checking_now {
+            return Err(CutError::new(
+                error_codes::CONFLICT,
+                "Cut is still checking this media file",
+                "Cut is still checking the media file, so it cannot be copied yet.",
+            )
+            .with_suggested_action(
+                "Make the copy again when the check in the status bar has finished.",
+            ));
+        }
+        let inspected = inspect_source(&generated, Some(&generated))?;
+        // Tie the streamed bytes to the producer's external record. A take
+        // must also match the full media digest saved on import.
+        if !cut_media::cache_trust::trusted_hash(&inspected.0, &inspected.3) {
+            return Err(source_changed(Path::new(&asset.path)));
+        }
+        if !is_title {
+            let expected = crate::project_copy_source::whole_file_claim(
+                &asset.hash,
+                asset.full_file_digest.as_deref(),
+            );
+            let digest = format!("sha256:{}", inspected.3);
+            if expected != Some(digest.as_str()) {
+                return Err(source_changed(Path::new(&asset.path)));
+            }
+        }
+        return Ok(inspected);
+    }
     let admitted = crate::project_copy_source::admit_for_package(
         choices,
         project_dir,
@@ -372,7 +457,7 @@ fn inspect_asset_source(
         asset.full_file_digest.as_deref(),
         checking_now,
     )?;
-    let inspected = inspect_source(&admitted.canonical)
+    let inspected = inspect_source(&admitted.canonical, None)
         .map_err(|error| name_source_error(error, &admitted.canonical, Path::new(&asset.path)))?;
     admitted.verify_with_full_digest(&inspected.3)?;
     Ok(inspected)

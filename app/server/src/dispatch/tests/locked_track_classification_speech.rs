@@ -92,6 +92,9 @@ async fn caption_routes_refuse_a_locked_timed_text_track() {
     caption_routes_refuse_a_locked_timed_text_track_case().await;
 }
 
+#[path = "caption_style_application.rs"]
+mod caption_style_application;
+
 pub(super) async fn caption_routes_refuse_a_locked_timed_text_track_case() {
     for (verb, args) in [
         (

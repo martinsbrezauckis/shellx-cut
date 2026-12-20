@@ -15,10 +15,14 @@ fn caption_clips(project: &Project) -> Vec<&CaptionClip> {
     let mut clips: Vec<&CaptionClip> = project
         .tracks
         .iter()
-        .filter(|t| t.kind == TrackKind::Caption)
+        .filter(|t| t.kind == TrackKind::Caption && t.visible)
         .flat_map(|t| t.clips.iter())
         .filter_map(|c| match c {
-            cut_core::Clip::Caption(cc) => Some(cc),
+            cut_core::Clip::Caption(cc)
+                if cc.range_ms[1] > cc.range_ms[0] && !cc.text.trim().is_empty() =>
+            {
+                Some(cc)
+            }
             _ => None,
         })
         .collect();
@@ -54,6 +58,16 @@ fn pos_to_alignment(pos: Option<&str>) -> u8 {
     }
 }
 
+/// ASS draws a BorderStyle=3 box with OutlineColour, not BackColour.
+/// Without a visible background, use the normal text outline and shadow.
+fn ass_background(bg: Option<&str>) -> (String, &'static str, u8, u8) {
+    let color = bg.map(css_to_ass_color);
+    match color {
+        Some(color) if !color.starts_with("&HFF") => (color, "3", 2, 0),
+        _ => ("&H00000000".into(), "1", 2, 1),
+    }
+}
+
 /// Format milliseconds as ASS time "H:MM:SS.cc" (centisecond resolution).
 fn ass_timestamp(ms: u64) -> String {
     format!(
@@ -80,10 +94,9 @@ fn ass_header(project: &Project) -> Result<String, CutError> {
          OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, \
          Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
     );
-    // Fallback style for clips without a style_ref. BorderStyle=3 = opaque
-    // box behind text (the talking-head caption look).
+    // Fallback style for clips without a style_ref: translucent black box.
     ass.push_str(
-        "Style: Default,Inter,42,&H00FFFFFF,&H00FFFFFF,&H00000000,&H66000000,\
+        "Style: Default,Inter,42,&H00FFFFFF,&H00FFFFFF,&H66000000,&H66000000,\
          0,0,0,0,100,100,0,0,3,2,0,2,40,40,40,1\n",
     );
     // One ASS style per project CaptionStyle (BTreeMap → deterministic order).
@@ -91,17 +104,13 @@ fn ass_header(project: &Project) -> Result<String, CutError> {
         // Name and font are comma-separated fields Cut does not escape.
         ass_field("style name", name)?;
         ass_field("font", &st.font)?;
+        let (box_color, border, outline, shadow) = ass_background(st.bg.as_deref());
         ass.push_str(&format!(
-            "Style: {name},{font},{size},{color},{color},&H00000000,{back},\
-             0,0,0,0,100,100,0,0,3,2,0,{align},40,40,40,1\n",
+            "Style: {name},{font},{size},{color},{color},{box_color},{box_color},\
+             0,0,0,0,100,100,0,0,{border},{outline},{shadow},{align},40,40,40,1\n",
             font = st.font,
             size = st.size,
             color = css_to_ass_color(&st.color),
-            back = st
-                .bg
-                .as_deref()
-                .map(css_to_ass_color)
-                .unwrap_or("&H66000000".into()),
             align = pos_to_alignment(st.pos.as_deref()),
         ));
     }
@@ -169,25 +178,21 @@ fn karaoke_header(project: &Project) -> Result<String, CutError> {
     );
     // Default style: bright white primary, dim secondary (the karaoke base).
     ass.push_str(&format!(
-        "Style: Default,Inter,42,&H00FFFFFF,{sec},&H00000000,&H66000000,\
+        "Style: Default,Inter,42,&H00FFFFFF,{sec},&H66000000,&H66000000,\
          0,0,0,0,100,100,0,0,3,2,0,2,40,40,40,1\n",
         sec = KARAOKE_SECONDARY
     ));
     for (name, st) in &project.caption_styles {
         ass_field("style name", name)?;
         ass_field("font", &st.font)?;
+        let (box_color, border, outline, shadow) = ass_background(st.bg.as_deref());
         ass.push_str(&format!(
-            "Style: {name},{font},{size},{color},{sec},&H00000000,{back},\
-             0,0,0,0,100,100,0,0,3,2,0,{align},40,40,40,1\n",
+            "Style: {name},{font},{size},{color},{sec},{box_color},{box_color},\
+             0,0,0,0,100,100,0,0,{border},{outline},{shadow},{align},40,40,40,1\n",
             font = st.font,
             size = st.size,
             color = css_to_ass_color(&st.color),
             sec = KARAOKE_SECONDARY,
-            back = st
-                .bg
-                .as_deref()
-                .map(css_to_ass_color)
-                .unwrap_or("&H66000000".into()),
             align = pos_to_alignment(st.pos.as_deref()),
         ));
     }
@@ -224,11 +229,8 @@ fn karaoke_line(text: &str, start_ms: u64, end_ms: u64) -> String {
             (total_cs * chars / total_chars as u64).max(1)
         };
         used_cs += cs;
-        // ASS line breaks are \N; words never contain one (split_whitespace), but a
-        // brace in text would corrupt the override block — escape it defensively.
-        // A backslash is neutralised as in burn-in text (it could pair with the
-        // next character into \N or a tag).
-        let safe = ass_text(&w.replace('{', "(").replace('}', ")"));
+        // Keep literal braces and backslashes as text after the trusted \k tag.
+        let safe = ass_text(w);
         out.push_str(&format!("{{\\k{cs}}}{safe} "));
     }
     out.trim_end().to_string()
@@ -296,7 +298,38 @@ pub fn captions_to_ass_for_edl(project: &Project, edl: &Edl) -> Result<String, C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cut_core::{Clip, ProjectSettings, Track};
+    use cut_core::{CaptionStyle, Clip, ProjectSettings, Track};
+
+    #[test]
+    fn ass_exports_only_visible_usable_cues() {
+        let mut project = proj_with_caption("hidden", 0, 1000);
+        let hidden = project
+            .tracks
+            .iter_mut()
+            .find(|t| t.kind == TrackKind::Caption)
+            .unwrap();
+        hidden.visible = false;
+        let mut visible = hidden.clone();
+        visible.id = "cap2".into();
+        visible.visible = true;
+        if let Clip::Caption(cue) = &mut visible.clips[0] {
+            cue.text = "shown".into();
+        }
+        project.tracks.push(visible);
+        for ass in [
+            captions_to_ass(&project).unwrap(),
+            captions_to_ass_karaoke(&project).unwrap(),
+        ] {
+            assert!(!ass.contains("hidden"));
+            assert!(ass.contains("shown"));
+            assert_eq!(ass.matches("Dialogue:").count(), 1);
+        }
+        project.tracks.last_mut().unwrap().visible = false;
+        assert!(!captions_to_ass(&project).unwrap().contains("Dialogue:"));
+        assert!(!captions_to_ass_karaoke(&project)
+            .unwrap()
+            .contains("Dialogue:"));
+    }
 
     /// A project with one caption clip "hello there world" over [0, 3000].
     fn proj_with_caption(text: &str, start: u64, end: u64) -> Project {
@@ -329,6 +362,65 @@ mod tests {
             pan: 0.0,
         });
         p
+    }
+
+    #[test]
+    fn caption_background_modes_match_css_alpha_in_both_ass_headers() {
+        let mut p = proj_with_caption("test", 0, 1000);
+        for (name, bg) in [
+            ("clean", None),
+            ("transparent", Some("#0000")),
+            ("subtle", Some("#0008")),
+            ("red", Some("#f008")),
+        ] {
+            p.caption_styles.insert(
+                name.into(),
+                CaptionStyle {
+                    font: "Inter".into(),
+                    size: 42,
+                    color: "#fff".into(),
+                    bg: bg.map(str::to_string),
+                    pos: Some("bottom".into()),
+                    extra: Default::default(),
+                },
+            );
+        }
+        for ass in [ass_header(&p).unwrap(), karaoke_header(&p).unwrap()] {
+            let style = |name: &str| {
+                ass.lines()
+                    .find(|line| line.starts_with(&format!("Style: {name},")))
+                    .unwrap()
+                    .split(',')
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            };
+            for name in ["clean", "transparent"] {
+                let fields = style(name);
+                assert_eq!(
+                    (
+                        &fields[5][..],
+                        &fields[15][..],
+                        &fields[16][..],
+                        &fields[17][..]
+                    ),
+                    ("&H00000000", "1", "2", "1")
+                );
+            }
+            for (name, color) in [("subtle", "&H77000000"), ("red", "&H770000FF")] {
+                let fields = style(name);
+                assert_eq!(
+                    (
+                        &fields[5][..],
+                        &fields[15][..],
+                        &fields[16][..],
+                        &fields[17][..]
+                    ),
+                    (color, "3", "2", "0")
+                );
+            }
+            let default = style("Default");
+            assert_eq!((&default[5][..], &default[15][..]), ("&H66000000", "3"));
+        }
     }
 
     /// karaoke_line emits one `{\k<cs>}word` per word, the \k values SUM to the
@@ -389,6 +481,10 @@ mod tests {
     #[test]
     fn karaoke_escapes_braces() {
         let line = karaoke_line("a{evil}b", 0, 1000);
+        assert!(
+            line.contains(r"a\{evil\}b"),
+            "literal braces must survive: {line}"
+        );
         assert!(
             !line.contains("{evil}"),
             "raw braces must be neutralized: {line}"

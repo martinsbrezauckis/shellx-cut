@@ -52,6 +52,13 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
     () => (project?.tracks ?? []).some((t) => t.kind === 'caption' && t.id !== 'txt1' && (t.clips?.length ?? 0) > 0),
     [project],
   )
+  const textCardTarget = `txt_${capPos}`
+  const textCardCount = (project?.tracks ?? []).filter((t) => t.id === 'txt1')
+    .flatMap((t) => t.clips ?? []).filter((clip) => 'style_ref' in clip && clip.style_ref === textCardTarget).length
+  const speechTracks = (project?.tracks ?? []).filter((t) => t.kind === 'caption' && t.id !== 'txt1' && (t.clips?.length ?? 0) > 0)
+  const [lookTarget, setLookTarget] = useState('')
+  const selectedLookTarget = lookTarget === 'all' || speechTracks.some((track) => track.id === lookTarget)
+    ? lookTarget : (speechTracks[0]?.id ?? 'all')
 
   const transcribedAssetIds = useMemo(
     () => Object.entries(project?.assets ?? {})
@@ -82,12 +89,16 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
   }
 
   const applyCaptionStyle = async () => {
+    if (!textCardCount) {
+      setCapNote(`No ${capPos} text cards use this style. Add a text card first, or use the gallery for speech captions.`)
+      return
+    }
     const r = await callVerb('captions.set_style', {
-      ref: `txt_${capPos}`,
+      ref: textCardTarget,
       style: { font: 'Inter', size: capSize, color: capColor, pos: capPos },
       rationale: 'inspector: set caption style',
     })
-    setCapNote(r.ok ? `Style set (${capSize} px, ${capColor}).` : failureText(r, 'The style could not be set. Try again.'))
+    setCapNote(r.ok ? `Updated ${textCardCount} ${capPos} text card${textCardCount === 1 ? '' : 's'}.` : failureText(r, 'The style could not be set. Try again.'))
     setTimeout(() => setCapNote(null), 4000)
   }
 
@@ -132,10 +143,11 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
 
   const applyLook = async () => {
     if (!lookPick) return
-    const r = await callVerb('captions.apply_style', { name: lookPick, rationale: 'inspector: apply caption look' })
+    const r = await callVerb('captions.apply_style', { name: lookPick,
+      ...(selectedLookTarget === 'all' ? {} : { track: selectedLookTarget }),
+      rationale: 'inspector: apply caption look' })
     if (r.ok) {
-      const refs = (r.result as { refs_updated?: string[] })?.refs_updated ?? []
-      setCapNote(`Applied the look "${lookPick}" to ${refs.length} style${refs.length === 1 ? '' : 's'}.`)
+      setCapNote(selectedLookTarget === 'all' ? `Applied "${lookPick}" to all captions and text cards.` : `Applied "${lookPick}" to speech captions on ${selectedLookTarget}.`)
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
       setCapNote(failureText(r, 'The look could not be applied. Try again.'))
@@ -290,9 +302,10 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
             onBlur={() => setCapSizeDraft(String(capSize))} />
         </label>
         <Button data-cut-caption-style
-          tooltip="Update this caption position with the color and size above"
-          onClick={() => void applyCaptionStyle()}>Set style</Button>
+          tooltip={`Update ${textCardCount} ${capPos} text card${textCardCount === 1 ? '' : 's'} with this color and size`}
+          onClick={() => void applyCaptionStyle()}>Set style for {textCardCount} text card{textCardCount === 1 ? '' : 's'}</Button>
       </div>
+      <div className="insp__hint">Set style changes text cards at the selected position. Use a look below for speech captions.</div>
       <div className="insp__group-title insp__group-title--sub">Style gallery</div>
       <div className="insp__row" data-cut-caption-gallery>
         <TextField
@@ -311,6 +324,11 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
         >Save look</Button>
       </div>
       <div className="insp__row">
+        <Select data-cut-caption-look-target aria-label="Captions to style"
+          value={selectedLookTarget}
+          options={[...speechTracks.map((track) => ({ value: track.id, label: `Speech captions (${track.id})` })),
+            { value: 'all', label: 'All captions and text cards' }]}
+          onChange={setLookTarget} />
         <Select
           data-cut-caption-preset
           aria-label="Saved and built-in caption looks"
@@ -321,7 +339,7 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
         />
         <Button
           data-cut-action="caption-style-apply"
-          tooltip="Apply this look to every caption in the project"
+          tooltip={selectedLookTarget === 'all' ? 'Apply this look to every caption and text card' : `Apply this look to speech captions on ${selectedLookTarget}`}
           availability={applyLookAnswer}
           onClick={() => void applyLook()}
         >Apply</Button>

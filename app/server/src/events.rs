@@ -122,6 +122,12 @@ pub fn wire_event(event: &Event) -> serde_json::Value {
     }
 }
 
+/// A connection-local notice after its broadcast receiver fell behind. The
+/// count is the number of skipped frames, not a count of affected jobs or ops.
+pub fn wire_event_gap(missed_events: u64) -> serde_json::Value {
+    serde_json::json!({"type": "event_gap", "missed_events": missed_events})
+}
+
 fn prior_revision(revision: &str) -> Option<String> {
     revision
         .strip_prefix("op_")?
@@ -141,6 +147,100 @@ impl Default for EventBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn overflow_notice_requires_clients_to_resync_durable_state() {
+        let bus = EventBus::new();
+        let mut slow = bus.subscribe();
+        for index in 0..257 {
+            bus.publish(Event::JobProgress {
+                job_id: format!("job_{index}"),
+                kind: "fixture".into(),
+                display_name: None,
+                progress: 1.0,
+                message: None,
+                terminal: true,
+            });
+        }
+        let missed = match slow.recv().await {
+            Err(broadcast::error::RecvError::Lagged(count)) => count,
+            other => panic!("expected a lagged receiver, got {other:?}"),
+        };
+        assert_eq!(
+            wire_event_gap(missed),
+            serde_json::json!({"type":"event_gap","missed_events":1})
+        );
+        assert!(matches!(
+            slow.recv().await,
+            Ok(Event::JobProgress { terminal: true, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn lagging_subscriber_recovers_all_terminal_job_outcomes_from_status_and_list() {
+        use crate::{dispatch::dispatch, state::AppState};
+        let state = AppState::new();
+        let mut slow = state.events.subscribe();
+        let success = state.jobs.create("fixture_success").job_id;
+        let partial = state.jobs.create("fixture_partial").job_id;
+        let failure = state.jobs.create("fixture_failure").job_id;
+        let cancelled = state.jobs.create("fixture_cancelled").job_id;
+        state
+            .jobs
+            .finish(&success, serde_json::json!({"path":"finished.mp4"}));
+        state
+            .jobs
+            .finish_with_problems(&partial, serde_json::json!({"checks_failed":1}));
+        state.jobs.fail(
+            &failure,
+            cut_core::CutError::new("fixture_failure", "failed", "fixture"),
+        );
+        state.jobs.cancel_by_user(&cancelled);
+        for _ in 0..257 {
+            state.events.publish(Event::UiState {
+                state: serde_json::json!({}),
+            });
+        }
+        let missed = match slow.recv().await {
+            Err(broadcast::error::RecvError::Lagged(count)) => count,
+            other => panic!("expected a missed terminal frame, got {other:?}"),
+        };
+        assert!(missed >= 4);
+        assert_eq!(wire_event_gap(missed)["type"], "event_gap");
+
+        let expected = [
+            (&success, "done", "succeeded", "completed"),
+            (&partial, "done", "partial", "checks_failed"),
+            (&failure, "failed", "failed", "true_failure"),
+            (&cancelled, "failed", "cancelled", "user_cancelled"),
+        ];
+        let listed = dispatch(
+            &state,
+            "jobs.list",
+            serde_json::json!({}),
+            cut_core::Actor::system(),
+        )
+        .await;
+        assert!(listed.ok, "{:?}", listed.error);
+        let jobs = listed.result.unwrap()["jobs"].as_array().unwrap().clone();
+        for (id, status, outcome, reason) in expected {
+            let reply = dispatch(
+                &state,
+                "jobs.status",
+                serde_json::json!({"job_id":id}),
+                cut_core::Actor::system(),
+            )
+            .await;
+            assert!(reply.ok, "{:?}", reply.error);
+            let current = reply.result.unwrap();
+            assert_eq!(current["state"], status, "{id}");
+            assert_eq!(current["outcome"], outcome, "{id}");
+            assert_eq!(current["outcome_reason"], reason, "{id}");
+            let row = jobs.iter().find(|row| row["job_id"] == *id).unwrap();
+            assert_eq!(row["state"], current["state"], "{id}");
+            assert_eq!(row["outcome"], current["outcome"], "{id}");
+        }
+    }
 
     #[test]
     fn op_frames_expose_a_revision_chain_for_gap_repair() {

@@ -15,7 +15,7 @@ import { displayMediaPath } from '../lib/mediaPath'
 // (transient mono note; no toasts — receipts stay first-class in the rail).
 // Callers: App.tsx. Deps: lib/client (verbs), lib/events (jobs), topbar.css.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { exportRefusalMessage, RECORDING_EXPORT_REFUSED } from './exportRefusal'
 import { callVerb, type PregateReport, type Project, type StoryboardResult } from '../lib/client'
 import { envHealthLevel, isFfmpegMissing, type DoctorReport } from '../lib/doctor'
@@ -31,7 +31,9 @@ import {
   openVideoToolsSettings,
   recheckVideoTools,
 } from '../lib/videoToolsSetup'
-import { isTauri, pickExportOutput, pickFolder, pickOtio } from '../lib/tauri'
+import { isTauri, pickFolder, pickOtio } from '../lib/tauri'
+import { exportSaveAs } from './exportSaveAs'
+import { publishRenameIndexWarning } from './projectRenameFeedback'
 import { Availability, availabilitySentence, useAvailability, useControl } from '../lib/availability'
 import { Button, IconButton, SplitButton } from '../ds/controls/index'
 import { TextField } from '../ds/inputs/index'
@@ -127,8 +129,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
   // New project + Import moved OUT of the topbar: create lives in the
   // Projects left-tab (panels/Projects), import lives in the Assets tray + Library.
 
-  // Click-to-rename the project name in the title (project.rename). The op
-  // refreshes the project snapshot, so the title updates from server truth.
+  // Rename refreshes the project snapshot; the title follows server truth.
   const [renaming, setRenaming] = useState(false)
   const [renameVal, setRenameVal] = useState('')
   const commitRename = async () => {
@@ -136,7 +137,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
     setRenaming(false)
     if (!name || name === project?.name) return
     const r = await callVerb('project.rename', { name, rationale: `rename project to "${name}"` })
-    if (r.ok) onProjectChanged?.()
+    if (r.ok) { onProjectChanged?.(); publishRenameIndexWarning(r.warnings) }
     else toast.show({ tone: 'error', title: 'The project could not be renamed.', text: r.error?.message ?? 'The program did not say why.', key: 'project-rename-failed' })
   }
 
@@ -244,7 +245,9 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
     return () => window.removeEventListener('cut:export-output-dir', onExportDir)
   }, [])
 
-  useEffect(() => {
+  // A session change can unmount this bar while the native Save As dialog remains open.
+  // Invalidate its callbacks at commit, even if a new bar opens the same project.
+  useLayoutEffect(() => {
     currentProjectKey.current = projectKey
     setExportWarnings(null)
     return () => {
@@ -456,29 +459,30 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
     }
   }
 
-  const onExport = async (opt: (typeof EXPORT_OPTIONS)[number], explicitPath?: string) => {
+  const onExport = async (opt: (typeof EXPORT_OPTIONS)[number], explicitPath?: string, startingKey = projectKey, startingOrigin = project?.project_identity?.origin_path_sha256) => {
     setMenuOpen(false)
+    if (startingKey !== currentProjectKey.current) { flash('The project changed. Choose Export again.'); return }
     const attempt = ++exportAttempt.current
     setExportWarnings(null)
+    const assertActive = () => {
+      if (startingKey !== currentProjectKey.current) throw new Error('The project changed. Choose Export again.')
+    }
     const startExport = async () => {
       try {
-        // A native Save As selection temporarily authorizes its parent in the
-        // engine's output fence. Default exports re-assert the stored folder.
-        // Render-backed entries (platform publishes + the plain Video render)
-        // carry the SHARED footage-profile choice (the same `profile` state the
-        // Render menu's Footage select drives) so a silent screen-demo export
-        // stops failing caption/loudness receipt checks. 'auto' maps to
-        // undefined = omit the arg (engine default), exactly like onRender.
-        const r = await withAuthorizedOutputPath(explicitPath, async () =>
-          opt.id === 'frame'
+        assertActive()
+        // The destination helper restores the temporary Save As folder.
+        const r = await withAuthorizedOutputPath(explicitPath, async () => {
+          assertActive()
+          return opt.id === 'frame'
             ? callVerb('export.frame', {
-                at_ms: Math.max(0, Math.round(playheadMs ?? 0)),
-                ...(explicitPath ? { path: explicitPath } : {}),
-                expected_project_origin_sha256: project?.project_identity?.origin_path_sha256,
-              })
+              at_ms: Math.max(0, Math.round(playheadMs ?? 0)),
+              ...(explicitPath ? { path: explicitPath } : {}),
+              expected_project_origin_sha256: startingOrigin,
+            })
             : opt.group === 'publish' || opt.id === 'video'
-              ? opt.run(explicitPath, profile === 'auto' ? undefined : profile)
-              : opt.run(explicitPath))
+              ? opt.run(explicitPath, profile === 'auto' ? undefined : profile, startingOrigin)
+              : opt.run(explicitPath, undefined, startingOrigin)
+        }, { assertActive, origin: startingOrigin })
         if (attempt !== exportAttempt.current || projectKey !== currentProjectKey.current) return
         if (r.ok) {
           // Async renders ('video' + platform publishes) return a job_id, not a
@@ -516,7 +520,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
       }
     }
     if (exportNeedsFfmpeg(opt.id)) {
-      await runVideoPreflight(`exporting ${opt.label}`, startExport)
+      await runVideoPreflight(`exporting ${opt.label}`, startExport, undefined, () => startingKey === currentProjectKey.current)
     } else {
       await startExport()
     }
@@ -525,13 +529,8 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
   const onExportSaveAs = async (opt: (typeof EXPORT_OPTIONS)[number]) => {
     if (ffmpegMissing && exportNeedsFfmpeg(opt.id) && blockMissingFfmpeg(`exporting ${opt.label}`)) return
     if (desktopAvailability.state === 'absent') { flash(availabilitySentence('shell.desktop')); return }
-    const path = await pickExportOutput({
-      title: `Save ${opt.label} — ShellX Cut`,
-      defaultPath: opt.defaultPath,
-      filters: opt.filters,
-    })
-    if (!path) return
-    await onExport(opt, path)
+    await exportSaveAs(opt, { key: projectKey, origin: project?.project_identity?.origin_path_sha256 },
+      () => currentProjectKey.current, (path, key, origin) => onExport(opt, path, key, origin), flash)
   }
 
   // Storyboard: open the overlay immediately (busy state) and ask the engine for

@@ -280,11 +280,23 @@ pub(super) async fn project_package_create(
         let publication_state = task_state.clone();
         let worker_job_id = task_id.clone();
         let package_source = prepared.source.clone();
+        #[cfg(test)]
+        let copy_progress_steps = transition_gate::package_copy_progress_steps(&prepared.name);
         let worker = run_blocking_cancellable("project.package_create", move |cancel| {
             let package_span = tracing::info_span!("project_package", job_id = %worker_job_id);
             let _package_span = package_span.enter();
             publish_package(prepared, &cancel, |progress, message| {
+                #[cfg(test)]
+                let before_mark = reporter.activity.tx.borrow().seq;
+                #[cfg(test)]
+                let copying = message.starts_with("copying ");
                 reporter.report(progress, message);
+                #[cfg(test)]
+                if let Some(steps) = copy_progress_steps.as_ref().filter(|_| {
+                    copying && reporter.activity.tx.borrow().seq != before_mark
+                }) {
+                    steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
             }, |stage, target| {
                 source_revision_then_publish(
                     &publication_state,

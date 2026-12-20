@@ -718,46 +718,13 @@ pub fn pacing(edl: &Edl) -> serde_json::Value {
 // The point is to refuse to "present" a render as finished while a HIGH risk
 // stands, and to do it for free before the render cost is paid.
 
+mod pregate_source;
+use pregate_source::covered_source_ms;
+pub use pregate_source::PregateOpts;
+
 /// Overlap length (ms) of the half-open ranges `[a0,a1)` and `[b0,b1)`.
 fn span_overlap_ms(a0: u64, a1: u64, b0: u64, b1: u64) -> u64 {
     a1.min(b1).saturating_sub(a0.max(b0))
-}
-
-/// Tunable thresholds for [`pregate`]. Every value is defaulted + documented and
-/// overridable per call (mirrors [`CaptionQcOpts`]) so a deliberately-unusual
-/// timeline can relax/tighten the gate instead of fighting a hard-coded rule.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct PregateOpts {
-    /// empty_tail: a black VIDEO tail LONGER than this many ms past the last
-    /// video clip is flagged. Sub-frame rounding below this is ignored (≈3
-    /// frames @30fps); a real "plays into black" tail is seconds, not frames.
-    pub empty_tail_tolerance_ms: u64,
-    /// black_or_frozen: total black+frozen SOURCE ms a single clip may show
-    /// before it is flagged. The sidecar only emits spans over its own
-    /// blackdetect/freezedetect minimums, so every reported span is already
-    /// real; this only suppresses an incidental sub-second dip.
-    pub black_frozen_min_ms: u64,
-    /// slideshow_risk: only evaluated for timelines at least this long — a 3 s
-    /// bumper that is one static shot is not a "slideshow".
-    pub slideshow_min_duration_ms: u64,
-    /// slideshow_risk: cuts-per-minute AT OR BELOW this on a long timeline reads
-    /// as a slideshow (the failure). 4 cpm = a cut every 15 s.
-    pub slideshow_min_cpm: f64,
-    /// silent_output: audio-bearing clips that are silent for AT LEAST this
-    /// fraction of their measured timeline coverage flag a likely-silent render.
-    pub silent_fraction: f64,
-}
-
-impl Default for PregateOpts {
-    fn default() -> Self {
-        Self {
-            empty_tail_tolerance_ms: 100,
-            black_frozen_min_ms: 500,
-            slideshow_min_duration_ms: 20_000,
-            slideshow_min_cpm: 4.0,
-            silent_fraction: 0.90,
-        }
-    }
 }
 
 /// One predicted render risk (verify.pregate). `range_ms` localizes it on the
@@ -916,7 +883,11 @@ fn pregate_inner(
             .iter()
             .map(|sp| span_overlap_ms(sp.start_ms, sp.end_ms, src_in, src_out))
             .sum();
-        let total_src = black_src + frozen_src;
+        let total_src = covered_source_ms(
+            rep.black_spans.iter().chain(&rep.frozen_spans),
+            src_in,
+            src_out,
+        );
         if total_src > opts.black_frozen_min_ms {
             let speed = if s.speed > 0.0 { s.speed } else { 1.0 };
             let tl_ms = (total_src as f64 / speed).round() as u64;
@@ -931,7 +902,7 @@ fn pregate_inner(
                 suggested_action: "Review the clip at range_ms in the timeline; trim or replace unwanted black or frozen footage (edit.trim or edit.replace). A still picture can be intentional in a screen recording; keep it if intended.".into(),
                 detail: format!(
                     "clip {} (asset {asset}) shows ~{tl_ms}ms of {kind_word} frames \
-                     ({black_src}ms black + {frozen_src}ms frozen of source) — dead \
+                     ({total_src}ms distinct affected source; {black_src}ms black, {frozen_src}ms frozen) — dead \
                      footage in the cut",
                     s.clip_id.as_deref().unwrap_or("?")
                 ),
@@ -944,27 +915,31 @@ fn pregate_inner(
     // Too few cuts over a long timeline. Same base-video shot extraction as
     // `pacing`; only meaningful past the min-duration floor.
     if duration_ms >= opts.slideshow_min_duration_ms {
-        let shots: Vec<u64> = edl
+        let shots: Vec<&cut_core::EdlSegment> = edl
             .base_video_track()
             .map(|t| {
                 edl.track_segments(t)
                     .filter(|s| s.asset.is_some())
-                    .map(|s| s.timeline_out_ms.saturating_sub(s.timeline_in_ms))
                     .collect()
             })
             .unwrap_or_default();
         let shot_count = shots.len();
         if shot_count > 0 {
-            let cuts = shot_count.saturating_sub(1);
+            let source_cuts = pregate_source::source_cut_count(&shots, reports);
+            let cuts = shot_count.saturating_sub(1) + source_cuts;
             let cpm = cuts as f64 * 60_000.0 / duration_ms as f64;
-            let mean = shots.iter().sum::<u64>() / shot_count as u64;
+            let mean = shots
+                .iter()
+                .map(|s| s.timeline_out_ms.saturating_sub(s.timeline_in_ms))
+                .sum::<u64>()
+                / (shot_count + source_cuts) as u64;
             if cpm <= opts.slideshow_min_cpm {
                 risks.push(PregateRisk {
                     kind: "slideshow_risk".into(),
                     severity: "med".into(),
                     suggested_action: "In the timeline, add cuts or movement, or shorten shots if the long holds are not intentional. Use edit.split and edit.replace to cut to different footage, or edit.trim to shorten a shot.".into(),
                     detail: format!(
-                        "{shot_count} shot(s) over {duration_ms}ms = {cpm:.2} cuts/min \
+                        "{shot_count} timeline shot(s) + {source_cuts} detected source cut(s) over {duration_ms}ms = {cpm:.2} cuts/min \
                          (mean shot {mean}ms) — at or below {:.1} cuts/min the base video \
                          track reads as a slideshow; add cuts/motion or shorten the holds",
                         opts.slideshow_min_cpm
@@ -3972,6 +3947,9 @@ mod tests {
             json!("silent_screen_demo")
         );
     }
+
+    #[path = "pregate_regressions.rs"]
+    mod pregate_regressions;
 
     // ----------------------------- verify.pregate ------------------------------
     use crate::types::{ContentBbox, Loudness};

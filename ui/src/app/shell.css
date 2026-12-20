@@ -121,11 +121,10 @@ body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { di
 }
 .app__inspector > section { flex: 1 1 auto; min-width: 0; min-height: 0; }
 .app__rail--overlay .app__inspector {
-  flex: 1 1 auto;
-  max-height: none;
-  border-bottom: none;
+  flex: 0 0 62%;
+  max-height: 62%;
 }
-.app__rail--review-collapsed .app__inspector { flex: 1 1 auto; }
+.app__rail--review-collapsed .app__inspector { flex: 1 1 auto; max-height: none; }
 .app__narrow-chat { position: fixed; right: var(--space-3); bottom: calc(40px + var(--space-3)); z-index: var(--z-dropdown); }
 /* A snapped window can be narrower than the editor's working width. Keep this drawer independent
    of the horizontally scrolling editor, including after scrolling to the far right. */

@@ -41,6 +41,16 @@ pub(crate) fn supports(spec: &VerbSpec) -> bool {
                 | "assets.fetch"
                 | "assets.generate"
                 | "autopilot.run"
+                | "export.ass"
+                | "export.chapters"
+                | "export.edl"
+                | "export.otio"
+                | "export.publish"
+                | "export.srt"
+                | "export.transcript"
+                | "export.vtt"
+                | "export.xml"
+                | "render.final"
                 | "export.audio"
                 | "export.frame"
                 | "export.gif"
@@ -187,4 +197,27 @@ pub(super) fn ensure_origin(
         "Cut could not match the edit to the open project.",
     )
     .with_suggested_action("Return to the project where you started the edit and try again."))
+}
+
+#[test]
+fn menu_exports_advertise_project_binding() {
+    let state = AppState::new();
+    for verb in [
+        "export.ass",
+        "export.chapters",
+        "export.edl",
+        "export.otio",
+        "export.publish",
+        "export.srt",
+        "export.transcript",
+        "export.vtt",
+        "export.xml",
+        "render.final",
+    ] {
+        let spec = state.registry.get(verb).unwrap();
+        assert_eq!(
+            spec.args["properties"]["expected_project_origin_sha256"]["type"], "string",
+            "{verb}"
+        );
+    }
 }

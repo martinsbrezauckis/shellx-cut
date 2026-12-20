@@ -10,7 +10,7 @@
 //       self-exclusion, snap guide line
 //   /single non-passive capture wheel owner: ctrl=zoom (rAF-batched,
 //       exp factor, cursor-anchored via the viewport-offset identity),
-//       wheel=horizontal pan, shift=vertical
+//       clip wheel=horizontal, header wheel=vertical, shift=vertical
 //    imperative playhead style writes (no clip re-renders per tick),
 //       playback recenter-on-exit, edge auto-scroll while gesturing
 //   NO optimistic commit: gestures render a ghost; release dispatches the
@@ -47,6 +47,7 @@
 // Callers: App.tsx. Dependencies: lib/client (verbs), layout.ts, timeline-chrome.css, timeline-clips.css, timeline-popovers.css.
 
 import { runLinkedTrim } from './linkedTrimFeedback'
+import { wheelPan } from './wheelNavigation'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { matchesAction } from '../../lib/keymap'
 import { shouldIgnoreGlobalShortcut } from '../../lib/dom'
@@ -1220,13 +1221,10 @@ export default function Timeline(props: TimelineProps) {
         }
         return
       }
-      if (e.shiftKey) {
-        el.scrollTop += e.deltaY // Shift+wheel = vertical
-        return
-      }
-      // Default axis = horizontal pan; trackpads with dominant deltaX pan too.
-      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
-      el.scrollLeft += Math.sign(d) * Math.min(Math.abs(d), WHEEL_PAN_CLAMP_PX)
+      const target = e.target instanceof Element ? e.target : null
+      const pan = wheelPan({ header: !!target?.closest('[data-cut-track-header]'), shift: e.shiftKey, deltaX: e.deltaX, deltaY: e.deltaY }, WHEEL_PAN_CLAMP_PX)
+      if (pan.axis === 'vertical') el.scrollTop += pan.delta
+      else el.scrollLeft += pan.delta
     }
     el.addEventListener('wheel', onWheel, { passive: false, capture: true })
     return () => el.removeEventListener('wheel', onWheel, { capture: true } as EventListenerOptions)

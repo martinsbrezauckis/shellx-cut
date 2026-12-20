@@ -5,18 +5,48 @@ const PACKAGE_PROGRESS_PERSIST_DELTA: f32 = 0.01;
 
 #[derive(Clone)]
 struct PackageActivity {
-    tx: tokio::sync::watch::Sender<u64>,
+    tx: tokio::sync::watch::Sender<PackageActivitySample>,
+}
+
+#[derive(Clone, Copy)]
+struct PackageActivitySample {
+    seq: u64,
+    last_mark_at: tokio::time::Instant,
+    longest_gap: Duration,
 }
 
 impl PackageActivity {
-    fn channel() -> (Self, tokio::sync::watch::Receiver<u64>) {
-        let (tx, rx) = tokio::sync::watch::channel(0);
+    fn channel() -> (Self, tokio::sync::watch::Receiver<PackageActivitySample>) {
+        let (tx, rx) = tokio::sync::watch::channel(PackageActivitySample {
+            seq: 0,
+            last_mark_at: tokio::time::Instant::now(),
+            longest_gap: Duration::ZERO,
+        });
         (Self { tx }, rx)
     }
 
     fn mark(&self) {
-        self.tx.send_modify(|seq| *seq = seq.wrapping_add(1));
+        self.tx.send_modify(|sample| {
+            let now = tokio::time::Instant::now();
+            sample.longest_gap = sample
+                .longest_gap
+                .max(now.duration_since(sample.last_mark_at));
+            sample.last_mark_at = now;
+            sample.seq = sample.seq.wrapping_add(1);
+        });
     }
+}
+
+fn package_activity_deadline(
+    sample: PackageActivitySample,
+    inactivity_timeout: Duration,
+    overall_deadline: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    let active_until = sample.last_mark_at + inactivity_timeout;
+    // The watch channel coalesces marks. A recent last mark cannot excuse a
+    // missed full inactivity window between two marks while the waiter slept.
+    (sample.longest_gap < inactivity_timeout && tokio::time::Instant::now() < active_until)
+        .then_some(active_until.min(overall_deadline))
 }
 
 struct PackageProgressReporter {
@@ -63,7 +93,7 @@ impl PackageProgressReporter {
 async fn await_bounded_package_work<T: Send + 'static>(
     inactivity_timeout: Duration,
     max_timeout: Duration,
-    mut progress_rx: tokio::sync::watch::Receiver<u64>,
+    mut progress_rx: tokio::sync::watch::Receiver<PackageActivitySample>,
     work: impl Future<Output = Result<T, CutError>>,
 ) -> Result<T, CutError> {
     let cancellation = crate::jobs::current_job_cancellation();
@@ -72,6 +102,7 @@ async fn await_bounded_package_work<T: Send + 'static>(
     let overall_sleep = tokio::time::sleep_until(overall_deadline);
     tokio::pin!(overall_sleep);
     let mut inactivity_deadline = (start + inactivity_timeout).min(overall_deadline);
+    let mut observed_seq = 0;
     let mut watch_active = true;
     tokio::pin!(work);
     loop {
@@ -86,12 +117,6 @@ async fn await_bounded_package_work<T: Send + 'static>(
                     "The package took longer than the maximum allowed time.",
                 ));
             }
-            _ = &mut inactivity_sleep => {
-                cancellation.request_cancel();
-                return Err(package_timeout_error(
-                    "The package stopped making progress.",
-                ));
-            }
             changed = async {
                 if watch_active {
                     progress_rx.changed().await.is_ok()
@@ -100,11 +125,34 @@ async fn await_bounded_package_work<T: Send + 'static>(
                 }
             } => {
                 if changed {
-                    inactivity_deadline =
-                        (tokio::time::Instant::now() + inactivity_timeout).min(overall_deadline);
+                    let sample = *progress_rx.borrow_and_update();
+                    observed_seq = sample.seq;
+                    match package_activity_deadline(sample, inactivity_timeout, overall_deadline) {
+                        Some(deadline) => inactivity_deadline = deadline,
+                        None => {
+                            cancellation.request_cancel();
+                            return Err(package_timeout_error("The package stopped making progress."));
+                        }
+                    }
                 } else {
                     watch_active = false;
                 }
+            }
+            _ = &mut inactivity_sleep => {
+                // A late Tokio poll can find both the timer and a valid earlier
+                // mark ready. Read the coalesced mark before declaring a stall.
+                let sample = *progress_rx.borrow_and_update();
+                if sample.seq != observed_seq {
+                    observed_seq = sample.seq;
+                    if let Some(deadline) =
+                        package_activity_deadline(sample, inactivity_timeout, overall_deadline)
+                    {
+                        inactivity_deadline = deadline;
+                        continue;
+                    }
+                }
+                cancellation.request_cancel();
+                return Err(package_timeout_error("The package stopped making progress."));
             }
         }
     }
@@ -115,4 +163,9 @@ fn package_timeout_error(cause: &'static str) -> CutError {
         .with_suggested_action(
         "retry the package; if it persists, check the destination volume and available disk space",
     )
+}
+
+#[cfg(test)]
+mod watchdog_tests {
+    include!("watchdog_tests.rs");
 }

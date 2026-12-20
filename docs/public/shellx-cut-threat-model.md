@@ -1,10 +1,10 @@
 # ShellX Cut local-machine trust threat model
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.207; published=0.6.206 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.208; published=0.6.207 -->
 
 ## Executive summary
 
-This v0.6.207 source contract covers the current source and the local
+This v0.6.208 source contract covers the current source and the local
 Debug API, WebSocket endpoint, and `cutd mcp` proxy. ShellX Cut supports **one personal workstation /
 one trusted interactive environment**. Its unauthenticated loopback listener is
 a whole-machine trust boundary, not same-user or per-process isolation. Under

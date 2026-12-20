@@ -1,6 +1,6 @@
 {
   "schema": "shellx-cut/manual-content@1",
-  "appVersion": "0.6.207",
+  "appVersion": "0.6.208",
   "featureCount": 206,
   "features": [
     {
@@ -69,7 +69,7 @@
       "group": "record",
       "title": "Record workspace",
       "where": "Top bar",
-      "description": "Open Record to choose a display or, on Windows and macOS, an application window; confirm readiness, preview actual source pixels, choose Raw MP4 or Polished clip, and start capture. On Linux, Start opens the system picker for a display. On Wayland, screen and sound recording work without input-device access; Show keystrokes, click highlights and click-based automatic zoom need it: run sudo usermod -aG input $USER, then log out and back in to enable them. F9 can also start from Edit using your current Record choices, or the saved setup when Record has not been opened, after fresh source, device, permission, and project checks.",
+      "description": "Open Record to choose a display or, on Windows and macOS, an application window. Confirm readiness, preview actual source pixels, choose Polished clip in Edit, Polished MP4 file, or Raw MP4 file, and start capture. On Linux, Start opens the system picker for a display. On Wayland, screen and sound recording work without input-device access; Show keystrokes, click highlights and click-based automatic zoom need it: run sudo usermod -aG input $USER, then log out and back in to enable them. F9 can also start from Edit using your current Record choices, or the saved setup when Record has not been opened, after fresh source, device, permission, and project checks.",
       "requirement": "Requires screen recording support and FFmpeg. Opening Record shows the last readiness check without starting a capture; on macOS the screen-recording prompt can appear when you check again or start. When permission is missing, the readiness card also offers a button, Ask and open privacy settings: on a Mac it asks macOS once for screen recording access (if Cut has not already asked since it started and access is not yet granted) and opens the privacy page; allowing Cut there is always your choice, and Cut must then be quit and reopened. Record shows whether F9 works outside Cut or only while Cut has focus.",
       "api": "ui.open {panel:\"record\"}, screen_record.doctor, screen_record.preview_capability"
     },
@@ -119,7 +119,7 @@
       "group": "header",
       "title": "Title",
       "where": "Header tools",
-      "description": "Add title cards, lower thirds, or styled text overlays at the current playhead.",
+      "description": "Add a title at the playhead. Choose Place anywhere to drag the text in the frame preview or snap it to one of nine positions. Focus the preview text and use an arrow key to move 1% of the frame, or Shift+Arrow for 10%. Set alignment, text size and color. Dark background behind text starts on and can be turned off. Preset and animated title styles are also available.",
       "requirement": "Requires an open project; title templates are optional.",
       "api": "title.add, title.update"
     },
@@ -1119,7 +1119,7 @@
       "group": "preview",
       "title": "Composed toggle",
       "where": "Preview controls",
-      "description": "COMPOSED is on by default: when you pause, the preview shows the finished frame with titles, effects and fades. While playing, a note on the picture names anything that appears only when paused. Turn it off to see the live preview only; the choice is remembered.",
+      "description": "COMPOSED is on by default: when you pause, the preview shows the finished frame with titles, effects and fades. While playing, a note on the picture names anything that appears only when paused. On Mac and Windows, pause to see transparent QuickTime Animation overlays. Turn it off to see the live preview only; the choice is remembered.",
       "requirement": "The exact frame appears shortly after the playhead stops; playing, seeking or editing removes it at once.",
       "api": "ui.preview, ui.state, render.frame"
     },
@@ -1157,9 +1157,9 @@
       "id": "cut.timeline.timecode",
       "label": "Timecode",
       "group": "timeline",
-      "title": "Timecode",
+      "title": "Time display",
       "where": "Timeline",
-      "description": "Read or jump the current playhead time while trimming and reviewing edits.",
+      "description": "Read the playhead time and click to switch between milliseconds, frames and timecode. Preview also shows the total duration; the footer shows the playhead time across workspaces. Drag the playhead or click the ruler to seek.",
       "requirement": "Requires an open timeline.",
       "api": "ui.playhead"
     },
@@ -1679,7 +1679,7 @@
       "group": "record",
       "title": "Record workspace",
       "where": "Focused Record workspace",
-      "description": "Screen and sound, the real selected-source preview, recording settings, and a persistent Start/Stop transport share the Record workspace. Native preview shows source pixels before Start; during capture the exact active capture supplies live frames, or Record shows an unavailable or stale state while keeping Stop usable. A selected whole display includes Cut when Cut is visible. Refresh sources after a source or device change, and use optional video-only rehearsal to check framing. Recording settings contain Camera, Background, Video timer, Start and length, and Video quality. Pause sits beside Start before a take and beside Stop while recording. Advanced frame rate accepts whole-number custom 1–240 FPS only after Apply or Enter; an invalid draft leaves the prior rate active. Cut remembers one selected microphone as an app-local preference. If Cut restarts, refresh the source preview before Start. After a Stop error, Cut checks whether that take is still recording before offering Retry Stop.",
+      "description": "Screen and sound, the real selected-source preview, recording settings, and a persistent Start/Stop transport share the Record workspace. Native preview shows source pixels before Start; during capture the exact active capture supplies live frames, or Record shows an unavailable or stale state while keeping Stop usable. A selected whole display includes Cut when Cut is visible. Refresh sources after a source or device change, and use optional video-only rehearsal to check framing. Recording settings contain Camera, Background, Video timer, Start and length, and Video quality. Recording mode offers Polished clip in Edit (add an editable clip to this project), Polished MP4 file (save an auto-edited MP4 alongside the unchanged original without adding it to this project), and Raw MP4 file (save the unchanged original only). Both saved files use the default export folder. Pause sits beside Start before a take and beside Stop while recording. Advanced frame rate accepts whole-number custom 1–240 FPS only after Apply or Enter; an invalid draft leaves the prior rate active. Cut remembers one selected microphone as an app-local preference. If Cut restarts, refresh the source preview before Start. After a Stop error, Cut checks whether that take is still recording before offering Retry Stop.",
       "requirement": "Requires a supported screen source, recording permission, FFmpeg, and a writable export folder. Preview, camera, meters, and Pause depend on your system and devices.",
       "api": "screen_record.preview_capability, screen_record.preview_start, screen_record.preview_frame, screen_record.live_frame, screen_record.rehearsal_start, screen_record.start, screen_record.status, screen_record.stop"
     },
@@ -1869,9 +1869,9 @@
       "group": "workflow",
       "title": "Captions and transcript",
       "where": "Transcript tab and Inspector",
-      "description": "Generate or import captions, style them, translate caption or transcript text, then use Inspector Find & Replace to preview exact track/range changes before one Undoable Replace.",
+      "description": "Generate or import captions. In Inspector, choose a saved or built-in look and apply it to one speech-caption track or to All captions and text cards. Translate caption or transcript text, or preview exact track/range changes in Find & Replace before one Undoable Replace. Hide a caption track to omit it from preview and caption exports. Export visible captions as SRT, WebVTT or styled ASS. Export a readable transcript as text or Markdown. Karaoke ASS highlights words in turn using timing estimated from each caption's duration and word lengths.",
       "requirement": "Requires speech-to-text setup for generated transcript content; timing refresh is offered only with exact transcript-word evidence.",
-      "api": "media.transcribe, captions.import, captions.bulk_preview, captions.bulk_apply, transcript.timeline"
+      "api": "media.transcribe, captions.import, captions.apply_style, captions.bulk_preview, captions.bulk_apply, transcript.timeline, export.srt, export.vtt, export.ass, export.transcript"
     },
     {
       "id": "cut.workflow.edit_for_clarity",
@@ -1939,7 +1939,7 @@
       "group": "workflow",
       "title": "Record, save, and export",
       "where": "Record workspace and status bar",
-      "description": "In Record, choose a real source, check readiness and native preview, select Raw MP4 or Polished clip, then Start. Both modes save the unchanged MP4 in the default export folder; Polished adds an editable project clip with cursor, blue click rings, and smooth zoom up to 2× when valid pointer and click positions are available. If no project is open, Start or global F9 creates a new recording project automatically; an open project is used as-is. During capture, the preview shows frames from that take. On Windows and macOS, the picture keeps moving between saved parts. On Windows, Stop responds at once while the file finishes saving in the background; wait for the saved-file confirmation. Known Windows recording limits: about half a second at the start of a take can repeat the first picture. Short, separate system sounds can drift out of sync with the picture. If Stop fails, Cut offers Retry Stop only when the take is still recording; if it cannot tell, it says so. Closing or quitting Cut during a recording saves it first; a recording interrupted by a crash or power loss is offered at the next start with Add to timeline. Export or Save a copy chooses optional destinations after Stop.",
+      "description": "In Record, choose a real source, check readiness and native preview, then select Polished clip in Edit, Polished MP4 file, or Raw MP4 file before Start. All three save the unchanged MP4 in the default export folder. Polished clip in Edit adds an editable project clip with cursor, blue click rings, and smooth zoom up to 2× when valid pointer and click positions are available. Polished MP4 file saves a second auto-edited MP4 in that folder and leaves the current edit unchanged. Raw MP4 file saves only the original. If no project is open, Start or global F9 creates a new recording project automatically; an open project is used as-is. During capture, the preview shows frames from that take. On Windows and macOS, the picture keeps moving between saved parts. On Windows, Stop responds at once while the file finishes saving in the background; wait for the saved-file confirmation. Known Windows recording limits: about half a second at the start of a take can repeat the first picture. Short, separate system sounds can drift out of sync with the picture. If Stop fails, Cut offers Retry Stop only when the take is still recording; if it cannot tell, it says so. Closing or quitting Cut during a recording saves it first; a recording interrupted by a crash or power loss is offered at the next start with Add to timeline. Export or Save a copy chooses optional destinations after Stop.",
       "requirement": "Requires desktop capture permission and FFmpeg; camera and computer sound are optional. F9 from another app needs operating-system support; otherwise it works while Cut has focus. Camera and audio options depend on current devices and permissions.",
       "api": "project.create, screen_record.preview_start, screen_record.live_frame, screen_record.start, screen_record.status, screen_record.stop, screen_record.polish, screen_record.export, screen_record.copy_raw"
     },

@@ -33,6 +33,13 @@ pub(crate) fn logical_cores() -> u64 {
         .unwrap_or(4)
 }
 
+pub use crate::ffmpeg::render_cap;
+
+/// Never raise a lower count chosen by the encoder or memory planner.
+pub fn capped_threads(automatic: u32) -> u32 {
+    render_cap().map_or(automatic, |cap| cap.min(automatic))
+}
+
 /// libx264's own automatic thread count (x264 uses 1.5 x logical cores).
 pub fn x264_auto_threads(cores: u64) -> u32 {
     (cores * 3 / 2).clamp(1, 128) as u32

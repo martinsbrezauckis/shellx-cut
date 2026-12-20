@@ -1,6 +1,6 @@
 # ShellX Cut Feature Inventory
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.207; published=0.6.206 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.208; published=0.6.207 -->
 
 This feature view is bundled with installed ShellX Cut builds for users and
 agents discovering the application on a new machine.
@@ -9,9 +9,19 @@ For the exact machine-readable contract, use `schema/verbs.json`. For agent
 workflow details and full verb arguments, use `skill/shellx-cut/SKILL.md` and
 `skill/shellx-cut/reference.md`.
 
-## v0.6.207 candidate
+## v0.6.208 candidate
 
-Prepublication feature list for 0.6.207 (see the release-truth marker above).
+Prepublication feature list for 0.6.208 (see the release-truth marker above).
+
+- Save a polished MP4 without adding a clip to the current project.
+- Change the size, color and background of a freely placed title. Use the
+  preview to drag it or move it with the arrow keys.
+- Style one caption track and export styled or karaoke ASS from visible tracks.
+- Copy the current Manual article, including the steps, to the clipboard.
+
+## v0.6.207 published
+
+This section records the published v0.6.207 release.
 
 - On an unlocked track, Tab to a crossfade and press Enter or Space to open it.
 - After recording, check for a warning if the sampled computer audio was
@@ -475,7 +485,8 @@ route to the same surface registry.
   from caption cues or One word at a time from a timeline transcript), styling,
   a caption style preset gallery (built-in looks + save-your-own,
   replay-independent apply), range controls, shifting, reflow, and animated
-  titles.
+  titles. Export offers styled ASS captions or word highlighting in ASS.
+  Highlight timing is estimated from each caption's duration and word lengths.
 - Mask / privacy drawer: quick actions for Blur face, Blur rectangle, and Hide
   plate/text; manual rectangle/ellipse/polygon regions; blur, pixelate, or black
   box effects; whole-clip masks or timed redaction from the current playhead.
@@ -519,13 +530,13 @@ route to the same surface registry.
   referenced asset across all sequences, deduplicate exact bytes, exclude
   rebuildable caches, and refuse offline or stale inputs before a user confirms.
   A matching `project.package_create` publishes a new verified `.cutproj`
-  without replacing a destination or changing the source project. A portable
-  copy, and copying a project asset into the Library (`library.add` with an
-  asset or a path to the same source file, even under another name), take a media file from outside the project's folder only when it
-  still matches the record made when it was added; otherwise Cut refuses,
-  names the file and asks you to relink it or add it again. A file inside the
-  project's folder is not compared. The threat model
-  (`docs/public/shellx-cut-threat-model.md`) says what this check does not notice.
+  without replacing a destination or changing the source project. Choose a
+  folder outside Cut's private data folder for a folder copy or an unpacked
+  project. Cut needs to read the media in the new project.
+  Cut checks each packaged media file against its saved whole-file record.
+  When you copy a project asset to the Library, Cut also checks that the
+  source still matches the record made when you added it. If the check
+  fails, relink the file or add it again.
 - Media Health in the Assets tray summarizes missing source files, proxy/source
   playback state, and large 4K/camera clips, with a one-click relink action,
   per-asset readiness badges, a "needs action" filter, and Advanced counts kept
@@ -1036,6 +1047,10 @@ establish a tested editing workflow for the current release.
   microphone, computer sound, camera, and keystrokes off. Later F9 presses use
   the current Record settings, or the saved setup when Record has not been opened.
   Record cannot be left during an active take, including while paused.
+  On Linux Wayland, if the original display is no longer shared, Resume may
+  open the screen-sharing picker again. Choose the display you want to share.
+  If you cancel and the recording stays paused, use Stop to save what you
+  already recorded.
   When no project is open, Start or F9 creates a new recording project first;
   an already open project is used as-is. The action does not restore a
   minimized Cut window.
@@ -1067,8 +1082,8 @@ establish a tested editing workflow for the current release.
 - **Camera and background** controls sit in Recording settings. Camera offers
   explicit corner, shape, size, and Reset camera layout choices when an admitted
   device and Polished mode make them available. A disabled control shows why.
-- **After Stop** offers exactly Raw MP4 and Polished clip in Edit. Both save the
-  unchanged original MP4 in the default export folder. Polished also adds an
+- **After Stop** offers Raw MP4, Polished MP4 file, and Polished clip in Edit. All save the
+  unchanged original MP4 in the default export folder. Polished MP4 file exports the planned recording there without changing the open edit. Polished clip in Edit adds an
   editable clip to the current project (including the project created at Start
   when none was open) with framing and, when source geometry is valid,
   zoom-to-cursor and cursor smoothing. Windows/macOS window capture preserves

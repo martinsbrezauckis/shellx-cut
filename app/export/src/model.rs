@@ -15,7 +15,28 @@ use crate::error::ExportError;
 
 /// Parse a timeline/op-log contract timeline JSON value into the export model.
 pub fn parse_timeline(v: &serde_json::Value) -> Result<ExportTimeline, ExportError> {
-    serde_json::from_value(v.clone()).map_err(|e| ExportError::BadInput(e.to_string()))
+    let mut timeline =
+        ExportTimeline::deserialize(v).map_err(|e| ExportError::BadInput(e.to_string()))?;
+    for (id, asset) in &mut timeline.assets {
+        if let Some(probe) = &mut asset.probe {
+            probe.audio_channels = probe
+                .audio_channels
+                .or_else(|| first_audio_channels(&v["assets"][id]["probe"]["raw"]));
+        }
+    }
+    Ok(timeline)
+}
+
+// Imported media retains channel counts in ffprobe's raw stream list.
+// Match cut-media's first audio stream, even if a later stream has more channels.
+fn first_audio_channels(raw: &Value) -> Option<u32> {
+    let stream = raw["streams"]
+        .as_array()?
+        .iter()
+        .find(|stream| stream["codec_type"] == "audio")?;
+    u32::try_from(stream["channels"].as_u64()?)
+        .ok()
+        .filter(|n| *n > 0)
 }
 
 /// Top-level timeline (timeline/op-log contract project.json timeline snapshot).
@@ -102,8 +123,28 @@ pub struct ExportTrack {
     #[serde(default)]
     pub id: String,
     pub kind: String,
+    #[serde(default = "default_visible")]
+    pub visible: bool,
     #[serde(default)]
     pub clips: Vec<ExportClip>,
+}
+
+fn default_visible() -> bool {
+    true
+}
+
+impl ExportTimeline {
+    /// Cues from every visible caption track in timeline order.
+    pub fn visible_caption_clips(&self) -> Vec<&ExportClip> {
+        let mut clips: Vec<_> = self
+            .tracks
+            .iter()
+            .filter(|track| track.kind == "caption" && track.visible)
+            .flat_map(|track| track.clips.iter())
+            .collect();
+        clips.sort_by_key(|clip| clip.range_ms.map(|range| range[0]).unwrap_or(u64::MAX));
+        clips
+    }
 }
 
 /// One clip — media, gap, or caption, discriminated by which fields are set

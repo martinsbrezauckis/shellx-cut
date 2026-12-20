@@ -44,6 +44,9 @@ assert.match(validateRecordingPreset({ ...preset, source: { kind: 'portal_displa
   'an ID-less display preset does not silently work on Windows or macOS')
 assert.equal(parseRecordingPreset({ ...preset, source: { kind: 'window', windowId: '' } }), null)
 assert.deepEqual(parseRecordingPreset(JSON.parse(JSON.stringify(preset))), preset)
+assert.equal(parseRecordingPreset({ ...preset, standalone: true })?.standalone, true)
+assert.equal(parseRecordingPreset({ ...preset, raw: true, standalone: true })?.standalone, undefined)
+assert.equal(parseRecordingPreset({ ...preset, standalone: 'true' }), null)
 assert.equal(sameProjectIdentity(
   { schema: 'shellx-cut/project-identity/1', origin_path_sha256: 'sha256:' + 'a'.repeat(64), project_name: 'A' },
   { schema: 'shellx-cut/project-identity/1', origin_path_sha256: 'sha256:' + 'b'.repeat(64), project_name: 'A' },

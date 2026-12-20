@@ -31,11 +31,15 @@ export function setStoredOutputDir(dir: string | null): void {
   }
 }
 
-export async function applyExportOutputDirResult(dir: string | null): Promise<{ ok: true } | { ok: false; message: string }> {
+export async function applyExportOutputDirResult(dir: string | null, origin?: string, expectedDir?: string): Promise<{ ok: true; dir?: string | null } | { ok: false; message: string }> {
   const fallback = 'Could not use that folder. Choose another folder and try again.'
   try {
-    const reply = await callVerb('project.set_output_dir', dir ? { dir } : {})
-    return reply.ok ? { ok: true } : { ok: false, message: messageWithNextStep(reply.error, fallback) }
+    const reply = await callVerb('project.set_output_dir', {
+      ...(dir ? { dir } : {}),
+      ...(origin ? { expected_project_origin_sha256: origin } : {}),
+      ...(expectedDir !== undefined ? { expected_dir: expectedDir } : {}),
+    })
+    return reply.ok ? { ok: true, dir: outputFolderStatusFrom(reply.result)?.dir } : { ok: false, message: messageWithNextStep(reply.error, fallback) }
   } catch {
     return { ok: false, message: 'Could not reach the program. Check the connection and try again.' }
   }
@@ -188,26 +192,35 @@ export function outputDirectoryForPath(path: string): string | null {
 export async function withAuthorizedOutputPath<T>(
   path: string | null | undefined,
   action: () => Promise<T>,
+  guard?: { assertActive: () => void; origin?: string },
 ): Promise<T> {
+  guard?.assertActive()
   if (!path) {
     await ensureExportDestinationUsable()
+    guard?.assertActive()
     return action()
   }
   const parent = outputDirectoryForPath(path)
   // Restore what the ENGINE held (a person's or an agent's choice), not the
   // browser copy.
-  const before = (await refreshOutputFolder())?.dir ?? getStoredOutputDir()
+  const status = await refreshOutputFolderAfterEvent()
+  if (!status) throw new Error('Could not confirm the current export folder. Check the connection and try again.')
+  const before = status.dir
+  guard?.assertActive()
   authorizing += 1
   try {
     if (!parent) throw new Error('Could not use that folder. Choose another folder and try again.')
-    const authorization = await applyExportOutputDirResult(parent)
+    const authorization = await applyExportOutputDirResult(parent, guard?.origin, before ?? '')
     if (!authorization.ok) throw new Error(authorization.message)
+    const authorizedDir = authorization.dir ?? parent
     try {
+      guard?.assertActive()
       return await action()
     } finally {
-      // A restore the engine refuses (the folder it held has vanished meanwhile)
-      // falls back to the project exports folder, which the status bar then shows.
-      if (!await applyExportOutputDir(before)) await applyExportOutputDir(null)
+      // The session destination can change while a picker or export is waiting.
+      // Restore only the exact temporary choice that this action installed.
+      const restored = await applyExportOutputDirResult(before, undefined, authorizedDir)
+      if (!restored.ok && before) await applyExportOutputDirResult(null, undefined, authorizedDir)
     }
   } finally {
     authorizing -= 1

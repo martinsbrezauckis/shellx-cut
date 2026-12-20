@@ -17,6 +17,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { highlightTargetName } from './app/uiHighlightTargets'
+import { UI_COMMAND_CONFIRM_TIMEOUT_MS } from './app/uiCommandCommit'
 import { Highlight } from './ds/overlays'
 
 export interface HighlightSpec {
@@ -85,9 +86,6 @@ export default function HighlightOverlay({ spec, onClear }: { spec: HighlightSpe
       return () => clearTimeout(t)
     }
     if (spec.scroll !== false) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
-    const dur = spec.duration_ms ?? 3500
-    const clearTimer = dur > 0 ? setTimeout(() => clearRef.current(), dur) : null
-    return () => { if (clearTimer) clearTimeout(clearTimer) }
   }, [spec])
 
   useEffect(() => {
@@ -95,7 +93,12 @@ export default function HighlightOverlay({ spec, onClear }: { spec: HighlightSpe
     let frame = 0
     let seen = false
     let hiddenFrames = 0
+    let clearTimer: ReturnType<typeof setTimeout> | null = null
     const started = performance.now()
+    // A long timeline scroll can take more than the ordinary 1.2s reveal
+    // window under load. Keep the target alive until the command's own
+    // alignment deadline; that waiter still refuses any ring it cannot see.
+    const revealTimeout = spec.scroll === false ? 1200 : UI_COMMAND_CONFIRM_TIMEOUT_MS + 250
     const check = () => {
       const rect = target.getBoundingClientRect()
       const style = getComputedStyle(target)
@@ -104,12 +107,21 @@ export default function HighlightOverlay({ spec, onClear }: { spec: HighlightSpe
         const hit = document.elementsFromPoint(rect.left + rect.width * x, rect.top + rect.height * y).find((el) => !el.closest('.ds-hl'))
         return Boolean(hit && (target.contains(hit) || hit.contains(target)))
       })
-      if (visible) { seen = true; hiddenFrames = 0 }
-      else if (!target.isConnected || style.visibility === 'hidden' || style.display === 'none' || (seen && ++hiddenFrames >= 2) || (!seen && performance.now() - started > 1200)) { clearRef.current(); return }
+      if (visible) {
+        if (!seen) {
+          // Duration measures time the person can actually see the ring and
+          // chip, not time spent bringing a distant timeline clip into view.
+          const duration = spec.duration_ms ?? 3500
+          if (duration > 0) clearTimer = setTimeout(() => clearRef.current(), duration)
+        }
+        seen = true
+        hiddenFrames = 0
+      }
+      else if (!target.isConnected || style.visibility === 'hidden' || style.display === 'none' || (seen && ++hiddenFrames >= 2) || (!seen && performance.now() - started > revealTimeout)) { clearRef.current(); return }
       frame = requestAnimationFrame(check)
     }
     frame = requestAnimationFrame(check)
-    return () => cancelAnimationFrame(frame)
+    return () => { cancelAnimationFrame(frame); if (clearTimer) clearTimeout(clearTimer) }
   }, [spec, target])
 
   if (!spec || !resolved) return null

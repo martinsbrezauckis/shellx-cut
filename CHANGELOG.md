@@ -1,5 +1,13 @@
 This changelog records release notes for ShellX Cut. For older versions, see the [GitHub releases page](https://github.com/martinsbrezauckis/shellx-cut/releases).
 
+## 0.6.208 - 2026-12-20
+
+- In Record, choose Polished MP4 file to save an edited video without adding a clip to your timeline.
+- When you place a title anywhere on the picture, choose its size, color and background. Drag the title or use the arrow keys to position it.
+- In the Export menu, choose styled ASS or karaoke ASS. Karaoke highlights words using timing estimated from each caption's duration.
+- In the Manual, use Copy page to copy the open article and its steps.
+- Bugfixes.
+
 ## 0.6.207 - 2026-12-18
 
 - On an unlocked timeline track, press Tab to reach the crossfade control between two media clips, then Enter or Space to open it.

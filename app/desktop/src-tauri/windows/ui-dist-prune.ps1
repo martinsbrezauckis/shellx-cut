@@ -11,6 +11,12 @@
 param([switch]$RootOwnerOnly)
 $ErrorActionPreference = 'Stop'
 
+# The installer may inherit PSModulePath from a PowerShell launcher. Resolve
+# built-in security commands from this Windows PowerShell installation first.
+$builtInModules = [IO.Path]::Combine($PSHOME, 'Modules')
+$env:PSModulePath = $builtInModules + [IO.Path]::PathSeparator + $env:PSModulePath
+Import-Module -Name ([IO.Path]::Combine($builtInModules, 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1')) -ErrorAction Stop
+
 $raw = $env:SHELLX_CUT_INSTALL_ROOT
 if ($raw -notmatch '^[A-Za-z]:\\') { throw 'Install root must be a local absolute path' }
 $root = [IO.Path]::GetFullPath($raw).TrimEnd('\')

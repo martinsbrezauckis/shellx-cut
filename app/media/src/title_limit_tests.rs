@@ -1,5 +1,56 @@
 use super::*;
 
+#[test]
+fn free_title_backing_tracks_text_alignment_and_clamps_near_edges() {
+    let text = "Summer sky";
+    for (align, cx) in [
+        (TextAlign::Left, 0.2),
+        (TextAlign::Center, 0.5),
+        (TextAlign::Right, 0.8),
+        (TextAlign::Left, 0.98),
+        (TextAlign::Right, 0.02),
+    ] {
+        let spec = free_title(
+            text, 1280, 720, 30, 3000, "#FFFFFF", 84.0, cx, 0.85, align, true,
+        );
+        validate(&spec).expect("free title validates at the edge");
+        let backing = &spec.layers[0];
+        let title = &spec.layers[1];
+        let anchor = match align {
+            TextAlign::Left => title.x,
+            TextAlign::Center => title.x + title.w / 2.0,
+            TextAlign::Right => title.x + title.w,
+        };
+        assert!(
+            (anchor - cx).abs() < 1e-9,
+            "text anchor moved for {align:?}"
+        );
+        let LayerContent::Text { font_px, .. } = &title.content else {
+            panic!("expected text layer")
+        };
+        let text_width = measure_text_width(text, "DejaVu Sans", *font_px, 700) / 1280.0;
+        let text_start = match align {
+            TextAlign::Left => cx,
+            TextAlign::Center => cx - text_width / 2.0,
+            TextAlign::Right => cx - text_width,
+        };
+        let visible_start = text_start.max(0.0);
+        let visible_end = (text_start + text_width).min(1.0);
+        assert!(
+            backing.x <= visible_start + 1e-9,
+            "unbacked left text for {align:?} at {cx}"
+        );
+        assert!(
+            backing.x + backing.w >= visible_end - 1e-9,
+            "unbacked right text for {align:?} at {cx}"
+        );
+        assert!(backing.x >= 0.0 && backing.x + backing.w <= 1.0 + 1e-9);
+        if align == TextAlign::Center {
+            assert!((backing.x - (cx - backing.w / 2.0)).abs() < 1e-9);
+        }
+    }
+}
+
 fn rect_layer() -> TitleLayer {
     TitleLayer {
         content: LayerContent::Rect {

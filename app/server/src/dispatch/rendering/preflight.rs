@@ -126,6 +126,16 @@ pub(super) fn decide(
     volume: &Path,
     estimate: impl Fn(&[String]) -> MemoryEstimate,
 ) -> Preflight {
+    decide_with_thread_cap(plan, machine, volume, estimate, threads::render_cap())
+}
+
+fn decide_with_thread_cap(
+    plan: &Plan,
+    machine: &Machine,
+    volume: &Path,
+    estimate: impl Fn(&[String]) -> MemoryEstimate,
+    cap: Option<u32>,
+) -> Preflight {
     let mut warnings = Vec::new();
     let mut refusal = None;
     let mut adapt_threads = None;
@@ -145,7 +155,8 @@ pub(super) fn decide(
             estimate(&args)
         };
         let auto_mb = mem.total_mb;
-        let choice = threads::choose(automatic, budget, |n| {
+        let ceiling = cap.map_or(automatic, |n| n.min(automatic));
+        let choice = threads::choose(ceiling, budget, |n| {
             if n == automatic {
                 auto_mb
             } else {
@@ -153,10 +164,14 @@ pub(super) fn decide(
             }
         });
         automatic_threads = Some(automatic);
-        if choice.reduced() {
+        // Preserve the actual automatic count in the receipt. An explicit
+        // cap alone is not evidence that the machine ran short of memory.
+        if choice.chosen < automatic {
             mem = with(choice.chosen);
             adapt_threads = Some(choice.chosen);
-            note = budget.map(|b| threads::reduction_sentence(&choice, b, limited));
+            if choice.reduced() {
+                note = budget.map(|b| threads::reduction_sentence(&choice, b, limited));
+            }
         } else {
             adapt_threads = Some(0);
         }
