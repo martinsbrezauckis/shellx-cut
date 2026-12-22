@@ -8,6 +8,11 @@ use super::*;
 mod linked_move;
 use linked_move::resolve_linked_media;
 
+mod linked_audio_safety;
+use linked_audio_safety::{
+    append_warning, mapped_paste_audio_range, require_unlocked_linked_audio,
+};
+
 mod linked_insert;
 
 mod edit_point;

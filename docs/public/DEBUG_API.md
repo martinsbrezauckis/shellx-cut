@@ -1,12 +1,12 @@
 # The debug API — REST, WebSocket, and MCP
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.208; published=0.6.207 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.209; published=0.6.208 -->
 
 Role: the single-page operator reference for driving ShellX Cut from outside
 the UI — every endpoint, the security model, and MCP client setup. The verb
 catalog itself lives in `schema/verbs.json` (contract) and
 `skill/shellx-cut/reference.md` (the per-verb guide).
-This reference describes the Debug API in v0.6.208 prepublication source (release status is recorded in the marker above).
+This reference describes the Debug API in v0.6.209 prepublication source (release status is recorded in the marker above).
 
 For `ui.screenshot`, read the returned notes: if the preview frame cannot be verified in the picture, use `render.frame` to inspect the composed frame.
 
@@ -1140,7 +1140,11 @@ prompting for permission. A Linux build may report support with no currently
 listed device; opening the selected V4L2 device and checking required GStreamer
 plugins occur only at Start. Camera use is explicit through
 `screen_record.start{camera_id}` and is limited to Auto-edit
-mode. Start revalidates the current opaque identity, then the screen-owned
+mode. On Windows, the one supported DirectShow-only device is OBS Virtual
+Camera. Its Doctor row has an opaque ID like other camera rows; listing does not
+open it or request permission. Other DirectShow-only cameras are not admitted.
+Pass the current OBS row's ID unchanged. Start revalidates that exact identity,
+then the screen-owned
 sidecar waits for its shared clock and a real native first frame. The Start
 acknowledgement alone does not prove that camera frames or output exist. Stop
 returns camera media only as a validated

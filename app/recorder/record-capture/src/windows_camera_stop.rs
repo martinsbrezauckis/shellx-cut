@@ -8,29 +8,37 @@ impl NativeCameraRun {
         if let Some(stage) = self.stage.as_mut() {
             stage.retain_unfinalized();
         }
-        let stop_result = self
-            .engine
-            .as_ref()
-            .ok_or_else(|| {
-                camera_error(
-                    "stop Windows camera recording",
-                    "Capture Engine is unavailable before stop",
-                )
-            })
-            .and_then(|engine| unsafe {
-                // Finalize and drain queued frames instead of flushing away
-                // samples that have already entered the recording pipeline.
-                engine.StopRecord(true, false).map_err(|error| {
+        // DirectShow has no Capture Engine event. Stop and synchronously
+        // drain its callbacks before finalizing the shared gated writer.
+        let directshow = self.obs.is_some();
+        let stop_result = if let Some(mut graph) = self.obs.take() {
+            let result = graph.stop();
+            drop(graph);
+            result
+        } else {
+            self.engine
+                .as_ref()
+                .ok_or_else(|| {
                     camera_error(
                         "stop Windows camera recording",
-                        format!(
-                            "StopRecord hresult=0x{:08x}: {error}",
-                            error.code().0 as u32
-                        ),
+                        "Capture Engine is unavailable before stop",
                     )
                 })
-            });
-        let wait_result = if stop_result.is_ok() {
+                .and_then(|engine| unsafe {
+                    // Finalize and drain queued frames instead of flushing away
+                    // samples that have already entered the recording pipeline.
+                    engine.StopRecord(true, false).map_err(|error| {
+                        camera_error(
+                            "stop Windows camera recording",
+                            format!(
+                                "StopRecord hresult=0x{:08x}: {error}",
+                                error.code().0 as u32
+                            ),
+                        )
+                    })
+                })
+        };
+        let wait_result = if !directshow && stop_result.is_ok() {
             Some(
                 self.signals
                     .wait_for(EventKind::RecordStopped, CAPTURE_EVENT_TIMEOUT),
@@ -57,8 +65,30 @@ impl NativeCameraRun {
             );
         }
         let native_stop_succeeded = stop_result.is_ok()
-            && stop_signals.record_stopped == Some(true)
+            && (directshow || stop_signals.record_stopped == Some(true))
             && !stop_signals.fatal_error;
+        if directshow && (!native_stop_succeeded || close_error.is_some()) {
+            // An OBS callback may fail after start returned. Stop has now
+            // closed admission and drained it; never turn that failure into
+            // a successful empty run or discard its retained camera stage.
+            return Err(camera_error(
+                "stop OBS Virtual Camera",
+                format!(
+                    "nativeStop={}; writerClose={}; fatalError={}; firstFailure={:?}",
+                    stop_result
+                        .as_ref()
+                        .err()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "ok".into()),
+                    close_error
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "ok".into()),
+                    stop_signals.fatal_error,
+                    stop_signals.first_failure,
+                ),
+            ));
+        }
         if let Some(error) = close_error {
             return Err(error);
         }

@@ -228,7 +228,7 @@ impl CaptureSignals {
         }
     }
 
-    fn on_sample(&self, sample_time_hns: i64, sample_duration_hns: i64) {
+    pub(super) fn on_sample(&self, sample_time_hns: i64, sample_duration_hns: i64) {
         let delivered_at = Instant::now();
         let mut state = self
             .state

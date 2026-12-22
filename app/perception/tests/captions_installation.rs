@@ -50,6 +50,11 @@ fn installation_record_replaces_a_link_without_writing_its_target() {
     assert_eq!(std::fs::read(&target).unwrap(), b"keep this");
 }
 
+// Use the installation check's budget for interpreter startup. The hung
+// interpreter below has its own short deadline and must actually time out.
+#[cfg(unix)]
+const STARTUP_BUDGET: Duration = Duration::from_secs(8);
+
 #[cfg(unix)]
 fn script(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -63,7 +68,7 @@ fn probe_keeps_a_failed_exit_reason_instead_of_calling_it_missing() {
     let dir = tempfile::tempdir().unwrap();
     let python = dir.path().join("python");
     script(&python, "echo 'runtime loader failed' >&2; exit 7");
-    let result = probe_selected_python(Some(&python), false, Duration::from_secs(1));
+    let result = probe_selected_python(Some(&python), false, STARTUP_BUDGET);
     assert_eq!(result.state, InstallationState::Damaged);
     let error = result.error.unwrap();
     assert!(
@@ -82,7 +87,7 @@ fn runnable_python_is_ready_but_does_not_claim_analysis_ran() {
     let dir = tempfile::tempdir().unwrap();
     let python = dir.path().join("python");
     script(&python, "echo 'Python 3.12.9'");
-    let result = probe_selected_python(Some(&python), false, Duration::from_secs(1));
+    let result = probe_selected_python(Some(&python), false, STARTUP_BUDGET);
     assert_eq!(result.state, InstallationState::Ready);
     assert_eq!(result.version.as_deref(), Some("Python 3.12.9"));
     assert!(result.error.is_none());
@@ -94,10 +99,15 @@ fn an_empty_banner_and_a_hung_probe_are_check_errors_not_absence() {
     let dir = tempfile::tempdir().unwrap();
     let python = dir.path().join("python");
     script(&python, "exit 0");
-    let empty = probe_selected_python(Some(&python), false, Duration::from_secs(1));
+    let empty = probe_selected_python(Some(&python), false, STARTUP_BUDGET);
     assert_eq!(empty.state, InstallationState::Damaged);
+    let cause = empty.error.unwrap().cause;
+    assert!(cause.contains("--version exited with"), "{cause}");
     script(&python, "sleep 10");
     let hung = probe_selected_python(Some(&python), false, Duration::from_millis(100));
     assert_eq!(hung.state, InstallationState::Damaged);
-    assert!(hung.error.is_some());
+    assert_eq!(
+        hung.error.unwrap().cause,
+        "captions version probe: the operation-wide deadline elapsed"
+    );
 }

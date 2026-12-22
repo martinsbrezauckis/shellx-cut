@@ -12,6 +12,8 @@ import type {
   Waveform,
 } from './clientModel'
 import type { ChatTimelineTarget } from './chatTimelineTarget'
+import type { ProjectEntry } from './projectListModel'
+export type { ProjectEntry } from './projectListModel'
 import type { MotionImportAttestation } from './motionLinkModel'
 import type {
   EvidenceInspectionResult,
@@ -1047,20 +1049,6 @@ export interface BundleBrandResult {
   pass: boolean
   brand: BrandKit
   platforms: Array<{ aspect: string; width: number; height: number; check: Omit<BrandCheckResult, 'source'> }>
-}
-
-/** One project in the recent-projects index (project.list). `missing` = the
- *  .cutproj vanished on disk (greyed out, not auto-removed). */
-export interface ProjectEntry {
-  id: string
-  name: string
-  path: string
-  created_ms: number
-  last_opened_ms: number
-  thumb?: string
-  duration_ms?: number
-  clip_count?: number
-  missing?: boolean
 }
 
 /** Slim probe facts on a library item. */
@@ -2108,13 +2096,14 @@ export interface VerbResults {
   'verify.pregate': PregateReport
   'edit.restore': RestoreResult
   'render.storyboard': StoryboardResult
-  'project.list': { projects: ProjectEntry[] }
+  'project.list': { projects: ProjectEntry[]; current_project_id: string | null }
   'library.list': LibraryListResult
   'library.add': { item: LibItem }
   'library.relink': { item: LibItem }
   'library.move': { item: LibItem }
   'library.tag': { item: LibItem }
   'library.favorite': { item: LibItem }
+  'library.remove': { removed: boolean }
   'assemble.shorts': {
     asset: string
     count: number

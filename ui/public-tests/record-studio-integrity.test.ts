@@ -24,6 +24,8 @@ const modeTabs = read('../src/topbar/WorkspaceModeTabs.tsx')
 const readiness = read('../src/panels/Record/RecordingReadinessSummary.tsx')
 const exportHook = read('../src/panels/Record/useRecordingExport.ts')
 const serverStudio = read('../../app/server/src/screen_record_studio.rs')
+const backgrounds = read('../../app/recorder/record-core/src/background.rs')
+const backdrops = read('../../app/recorder/record-render/src/backdrops.rs')
 
 assert.deepEqual(
   STUDIO_BACKGROUND_PRESETS.map((preset) => preset.id),
@@ -42,10 +44,14 @@ assert.match(controls, /data-cut-studio-background-description/, 'Studio control
 assert.match(preview, /data-cut-studio-preset=\{preset\.id\}/, 'Studio preview exposes its selected preset for browser inspection')
 assert.match(studioCss, /\.rec-studio-preview--gradient,[\s\S]*?\.rec-studio-preview--blur_screen \{ background: var\(--bg-deep/,
   'background choices never substitute a synthetic picture for native source pixels')
-assert.match(serverStudio, /"none" => Ok\(record_core::Background::Transparent\)/,
-  'None persists a transparent output plan instead of the Solid color')
-assert.match(serverStudio, /if background == "none" \{[\s\S]*?plan\.frame\.enabled = false;/,
-  'None disables the decorative frame so its transparent plan is full-bleed')
+assert.match(serverStudio, /"none" => Ok\(record_core::StudioBackground::None\)/,
+  'the server preserves the None preset as a distinct Studio style')
+assert.match(backgrounds, /Self::None => Background::Transparent,/,
+  'None maps to transparency instead of the Solid color')
+assert.match(serverStudio, /plan\.background = style\.background\(\);\s*if style == record_core::StudioBackground::None \{\s*plan\.frame\.enabled = false;/,
+  'a constant None preset disables the decorative frame')
+assert.match(backdrops, /Some\(StudioBackground::None\) => \{[\s\S]*?mask = None;[\s\S]*?bare\.fill\(Color::TRANSPARENT\);/,
+  'a timed None preset removes the frame mask and clears the backdrop for that interval')
 assert.match(session, /captureRef\.current = admitted\.captureId[\s\S]*?\{ source: 'background', kind: 'style', background: preset\.studio\.background \}[\s\S]*?appendInitialStudioEvent\(admitted\.captureId, event\)/,
   'Auto-edit journals the selected initial background only after Start supplies a capture identity')
 assert.match(session, /if \(!preset\.raw && preset\.studio\)[\s\S]*?for \(const event of events\)[\s\S]*?publish\(\{ phase: 'recording'/,

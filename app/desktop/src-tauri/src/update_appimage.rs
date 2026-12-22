@@ -24,7 +24,7 @@ use std::path::Path;
 /// The manifest field of a platform entry that names the oldest glibc.
 pub(crate) const MINIMUM_GLIBC_FIELD: &str = "minimumGlibc";
 
-/// The hidden name the new image is written under, without the process number.
+/// The hidden name the new image is written under, without its owner and nonce.
 fn partial_prefix(image_name: &OsStr) -> OsString {
     let mut prefix = OsString::from(".");
     prefix.push(image_name);
@@ -34,7 +34,16 @@ fn partial_prefix(image_name: &OsStr) -> OsString {
 
 /// Removes what an install that was stopped half way left beside the image: the
 /// partial files of processes that no longer run.
+#[cfg(target_os = "linux")]
 fn remove_abandoned_partials(folder: &Path, prefix: &OsStr) {
+    // SAFETY: geteuid takes no arguments and returns the updater's effective uid.
+    remove_abandoned_partials_for_uid(folder, prefix, unsafe { libc::geteuid() });
+}
+
+#[cfg(target_os = "linux")]
+fn remove_abandoned_partials_for_uid(folder: &Path, prefix: &OsStr, uid: libc::uid_t) {
+    use std::os::unix::fs::MetadataExt;
+
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -44,8 +53,21 @@ fn remove_abandoned_partials(folder: &Path, prefix: &OsStr) {
             .as_encoded_bytes()
             .strip_prefix(prefix.as_encoded_bytes())
             .and_then(|rest| std::str::from_utf8(rest).ok())
-            .and_then(|rest| rest.parse::<u32>().ok());
-        if owner.is_some_and(|pid| !Path::new("/proc").join(pid.to_string()).exists()) {
+            .and_then(|rest| match rest.split_once('-') {
+                Some((pid, nonce))
+                    if nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                {
+                    pid.parse::<u32>().ok()
+                }
+                None => rest.parse::<u32>().ok(), // partials from older installs
+                _ => None,
+            });
+        // symlink_metadata checks the entry itself. A link, directory, hard link,
+        // or file belonging to another user is never this updater's orphan.
+        let owned_file = std::fs::symlink_metadata(entry.path())
+            .is_ok_and(|meta| meta.file_type().is_file() && meta.uid() == uid && meta.nlink() == 1);
+        if owner.is_some_and(|pid| !Path::new("/proc").join(pid.to_string()).exists()) && owned_file
+        {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -61,7 +83,6 @@ fn remove_abandoned_partials(folder: &Path, prefix: &OsStr) {
 #[cfg(unix)]
 pub(crate) fn replace_image(image: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind, Write};
-    use std::os::unix::fs::OpenOptionsExt;
 
     if !bytes.starts_with(b"\x7fELF") {
         return Err(Error::new(ErrorKind::InvalidData, "not an AppImage"));
@@ -74,33 +95,67 @@ pub(crate) fn replace_image(image: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(Error::new(ErrorKind::InvalidInput, "not a plain file"));
     }
     let prefix = partial_prefix(name);
+    #[cfg(target_os = "linux")]
     remove_abandoned_partials(folder, &prefix);
-    let mut partial_name = prefix;
-    partial_name.push(std::process::id().to_string());
-    let partial = folder.join(partial_name);
-    let _ = std::fs::remove_file(&partial);
-    let written = (|| {
-        // `create_new`: never write through a file or link that is already there.
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&partial)?;
-        file.write_all(bytes)?;
-        file.set_permissions(old.permissions())?;
+    for _ in 0..8 {
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|error| Error::other(error.to_string()))?;
+        let mut partial_name = prefix.clone();
+        partial_name.push(format!(
+            "{}-{:032x}",
+            std::process::id(),
+            u128::from_le_bytes(nonce)
+        ));
+        let partial = folder.join(partial_name);
+        match write_partial_and_replace(
+            &partial,
+            image,
+            &old.permissions(),
+            bytes,
+            |file, bytes| file.write_all(bytes),
+        ) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            result => return result,
+        }
+    }
+    Err(Error::new(
+        ErrorKind::AlreadyExists,
+        "could not reserve a unique update file",
+    ))
+}
+
+#[cfg(unix)]
+fn write_partial_and_replace(
+    partial: &Path,
+    image: &Path,
+    permissions: &std::fs::Permissions,
+    bytes: &[u8],
+    write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // An open failure never gives us ownership of this name.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(partial)?;
+    let result = (|| {
+        write(&mut file, bytes)?;
+        file.set_permissions(permissions.clone())?;
         file.sync_all()?;
-        std::fs::rename(&partial, image)
+        std::fs::rename(partial, image)
     })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&partial);
-        return written;
+    if result.is_err() {
+        let _ = std::fs::remove_file(partial);
+    } else if let Some(folder) = image.parent() {
+        // The rename is already in place; a directory sync failure is not a failed install.
+        if let Ok(folder) = std::fs::File::open(folder) {
+            let _ = folder.sync_all();
+        }
     }
-    // Makes the rename itself durable. The new image is already in place, so a
-    // failure here is not a failed install.
-    if let Ok(folder) = std::fs::File::open(folder) {
-        let _ = folder.sync_all();
-    }
-    Ok(())
+    result
 }
 
 /// [`replace_image`] on the file this AppImage was started from.
@@ -224,13 +279,32 @@ mod tests {
     #[cfg(unix)]
     fn installed(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("cut-appimage-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = (0..8)
+            .find_map(|_| {
+                let mut nonce = [0u8; 16];
+                getrandom::fill(&mut nonce).unwrap();
+                let root = std::env::temp_dir().join(format!(
+                    "cut-appimage-{name}-{}-{:032x}",
+                    std::process::id(),
+                    u128::from_le_bytes(nonce)
+                ));
+                match reserve_test_root(&root) {
+                    Ok(()) => Some(root),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(error) => panic!("cannot reserve test root: {error}"),
+                }
+            })
+            .expect("unique test root");
         let image = root.join("ShellX Cut.AppImage");
         std::fs::write(&image, b"\x7fELF old").unwrap();
         std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o750)).unwrap();
         (root, image)
+    }
+
+    #[cfg(unix)]
+    fn reserve_test_root(path: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
     }
 
     #[cfg(unix)]
@@ -245,6 +319,91 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn test_scratch_collision_preserves_the_existing_directory() {
+        let (root, _image) = installed("scratch-collision");
+        let occupied = root.join("occupied");
+        std::fs::create_dir(&occupied).unwrap();
+        std::fs::write(occupied.join("other-owner.txt"), b"keep").unwrap();
+        assert_eq!(
+            reserve_test_root(&occupied).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            std::fs::read(occupied.join("other-owner.txt")).unwrap(),
+            b"keep"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn abandoned_cleanup_keeps_a_file_owned_by_another_uid() {
+        use std::os::unix::fs::MetadataExt;
+        let (root, _image) = installed("other-owner");
+        let partial = root.join(".ShellX Cut.AppImage.update-4294967294");
+        std::fs::write(&partial, b"other owner's partial").unwrap();
+        let actual_uid = std::fs::symlink_metadata(&partial).unwrap().uid();
+        let prefix = partial_prefix(OsStr::new("ShellX Cut.AppImage"));
+
+        remove_abandoned_partials_for_uid(&root, &prefix, actual_uid.wrapping_add(1));
+        assert_eq!(std::fs::read(&partial).unwrap(), b"other owner's partial");
+        remove_abandoned_partials_for_uid(&root, &prefix, actual_uid);
+        assert!(!partial.exists(), "a dead, owned legacy partial is cleaned");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn abandoned_cleanup_filters_names_live_pids_and_non_plain_entries() {
+        use std::os::unix::fs::MetadataExt;
+        let (root, _image) = installed("filters");
+        let prefix = partial_prefix(OsStr::new("ShellX Cut.AppImage"));
+        let dead = "4294967294";
+        let valid = root.join(format!(".ShellX Cut.AppImage.update-{dead}-{:032x}", 7));
+        let live = root.join(format!(
+            ".ShellX Cut.AppImage.update-{}",
+            std::process::id()
+        ));
+        let malformed = root.join(format!(".ShellX Cut.AppImage.update-{dead}-bad"));
+        let other_image = root.join(format!(".Other.AppImage.update-{dead}"));
+        let directory = root.join(format!(".ShellX Cut.AppImage.update-{dead}"));
+        let link = root.join(format!(".ShellX Cut.AppImage.update-{dead}-{:032x}", 8));
+        let hard_link = root.join(format!(".ShellX Cut.AppImage.update-{dead}-{:032x}", 9));
+        let keep = root.join("keep.txt");
+        for path in [&valid, &live, &malformed, &other_image, &keep] {
+            std::fs::write(path, b"keep").unwrap();
+        }
+        std::fs::create_dir(&directory).unwrap();
+        std::os::unix::fs::symlink(&keep, &link).unwrap();
+        std::fs::hard_link(&keep, &hard_link).unwrap();
+        let uid = std::fs::symlink_metadata(&valid).unwrap().uid();
+
+        remove_abandoned_partials_for_uid(&root, &prefix, uid);
+        assert!(
+            !valid.exists(),
+            "dead, owned PID plus nonce partial is cleaned"
+        );
+        for path in [
+            &live,
+            &malformed,
+            &other_image,
+            &directory,
+            &link,
+            &hard_link,
+            &keep,
+        ] {
+            assert!(
+                std::fs::symlink_metadata(path).is_ok(),
+                "kept {}",
+                path.display()
+            );
+        }
+        assert_eq!(std::fs::read(&keep).unwrap(), b"keep");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_new_image_takes_the_place_of_the_old_one_without_writing_into_it() {
         use std::os::unix::fs::PermissionsExt;
         let (root, image) = installed("replace");
@@ -252,14 +411,74 @@ mod tests {
         let old_file = root.join("old-file");
         std::fs::hard_link(&image, &old_file).unwrap();
         // Left by an install that was stopped (no process has this number).
+        #[cfg(target_os = "linux")]
         std::fs::write(root.join(".ShellX Cut.AppImage.update-4294967294"), b"half").unwrap();
+        let unrelated = root.join(format!(
+            ".ShellX Cut.AppImage.update-{}",
+            std::process::id()
+        ));
+        std::fs::write(&unrelated, b"other writer").unwrap();
         replace_image(&image, b"\x7fELF new version").unwrap();
         assert_eq!(std::fs::read(&image).unwrap(), b"\x7fELF new version");
         assert_eq!(std::fs::read(&old_file).unwrap(), b"\x7fELF old");
         let mode = std::fs::metadata(&image).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o750);
-        assert_eq!(names(&root), ["ShellX Cut.AppImage", "old-file"]);
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"other writer");
+        assert_eq!(
+            names(&root),
+            [
+                format!(".ShellX Cut.AppImage.update-{}", std::process::id()),
+                "ShellX Cut.AppImage".into(),
+                "old-file".into(),
+            ]
+        );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_colliding_partial_is_never_removed_on_create_failure() {
+        let (root, image) = installed("collision");
+        let partial = root.join(".ShellX Cut.AppImage.update-collision");
+        std::fs::write(&partial, b"other writer").unwrap();
+        let permissions = std::fs::metadata(&image).unwrap().permissions();
+        let error = write_partial_and_replace(
+            &partial,
+            &image,
+            &permissions,
+            b"\x7fELF new",
+            |file, bytes| {
+                use std::io::Write;
+                file.write_all(bytes)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&partial).unwrap(), b"other writer");
+        assert_eq!(std::fs::read(&image).unwrap(), b"\x7fELF old");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_write_removes_only_the_partial_created_here() {
+        let (root, image) = installed("write-failure");
+        let partial = root.join(".ShellX Cut.AppImage.update-owned");
+        let unrelated = root.join("keep.txt");
+        std::fs::write(&unrelated, b"keep").unwrap();
+        let permissions = std::fs::metadata(&image).unwrap().permissions();
+        let error =
+            write_partial_and_replace(&partial, &image, &permissions, b"\x7fELF new", |file, _| {
+                use std::io::Write;
+                file.write_all(b"partial")?;
+                Err(std::io::Error::other("injected write failure"))
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "injected write failure");
+        assert!(!partial.exists());
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&image).unwrap(), b"\x7fELF old");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

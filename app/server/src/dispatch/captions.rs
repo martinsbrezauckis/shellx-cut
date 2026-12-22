@@ -5,10 +5,10 @@ use super::*;
 const CAPTION_MAX_CHARS: usize = 42;
 const CAPTION_GAP_MS: u64 = 1200;
 const CAPTION_REFLOW_MIN_SPLIT_MS: u64 = 34;
+#[cfg(test)]
+mod line_budget_tests;
 
-/// captions.generate{style_ref?} — build the caption track from transcripts
-/// mapped through the current EDL. Replaces prior generated captions
-/// (regeneration is idempotent; the op records the replacement).
+/// `captions.generate` replaces prior line cues from EDL-mapped transcripts idempotently.
 /// Caption reflow knobs — same units/defaults as verify.captions so reflow is
 /// the FIX that satisfies the check (the measure→remedy loop, like
 /// normalize_loudness ↔ the lufs check).
@@ -35,9 +35,9 @@ pub(crate) fn caption_cues_from_timeline_words(
     let mut n = first_id;
     for (s, e, word) in words {
         let would = if text.is_empty() {
-            word.len()
+            word.chars().count()
         } else {
-            text.len() + 1 + word.len()
+            text.chars().count() + 1 + word.chars().count()
         };
         if !text.is_empty() && (would > CAPTION_MAX_CHARS || s.saturating_sub(end) > CAPTION_GAP_MS)
         {

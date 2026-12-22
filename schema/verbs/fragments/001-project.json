@@ -136,7 +136,7 @@
           }
         }
       },
-      "result": "{projects: [{id, name, path, created_ms, last_opened_ms, thumb?, duration_ms?, clip_count?, missing?}]}",
+      "result": "{projects: [{id, name, path, created_ms, last_opened_ms, thumb?, duration_ms?, clip_count?, missing?}], current_project_id: string|null} — the id of the currently open project in this list, or null when none is open; it may be absent from projects when q filters it out",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {

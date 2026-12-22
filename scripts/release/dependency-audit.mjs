@@ -9,10 +9,10 @@ import { macosScreenCaptureKitBridgeContract } from './screencapturekit-bridge-c
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..', '..')
 
-// Re-reviewed 2026-12-06 against the exact locked graph (advisory text read, newest
-// parent releases tried). These are warning-only
-// maintenance/compatibility dispositions; vulnerability entries still fail.
-const REVIEW_BY = '2026-12-20'
+// Reviewed 2026-12-21 against RustSec and the locked parent dependencies.
+// Only the exact unmaintained warnings below are accepted for 14 days.
+// Vulnerability entries still fail.
+const REVIEW_BY = '2027-01-04'
 const RELEASE_OWNER = 'ShellX Cut release'
 
 const exception = (advisoryId, packageName, version, reason, kind = 'unmaintained') => Object.freeze({
@@ -38,7 +38,7 @@ export const RUST_WARNING_EXCEPTIONS = Object.freeze({
       'RUSTSEC-2026-0371',
       'zbus_names',
       '4.3.2',
-      'Merged into zbus 6; no patched release. Locked zbus 5.16 comes from ashpd 0.13 (capture-linux) and secret-service 5.2 (connection-auth). Tried 2026-12-06: ashpd 0.14 and secret-service 6.0 build only after changing the portal capture code (SourceType, CursorMode) and the credential error map, which needs a live portal and Secret Service run; not qualified for this release.',
+      'Merged into zbus 6; no patched release. Even the newest compatible ashpd 0.13.13 (capture-linux) and secret-service 5.2.0 (connection-auth) require zbus 5. Tried 2026-12-06: ashpd 0.14 and secret-service 6.0 build only after changing the portal capture code (SourceType, CursorMode) and the credential error map, which needs a live portal and Secret Service run; not qualified for this release.',
     ),
     exception(
       'RUSTSEC-2026-0370',
@@ -56,7 +56,7 @@ export const RUST_WARNING_EXCEPTIONS = Object.freeze({
       'RUSTSEC-2026-0543',
       'chrono',
       '0.4.45',
-      'Unmaintained notice, no vulnerability; 0.4.45 is the newest chrono and the advisory lists no patched version. Used for RFC 3339 timestamps (core/src/ops.rs, server doctor.rs, motion_artifact.rs, dispatch/media.rs); replacing it with the time crate is a separate change, reviewed until then.',
+      'Unmaintained notice, no vulnerability; RustSec covers every chrono version including 0.4.46. No patched version is listed. Used for RFC 3339 timestamps (core/src/ops.rs, server doctor.rs, motion_artifact.rs, dispatch/media.rs); replacing it with the time crate is a separate change, reviewed until then.',
     ),
   ]),
   desktop: Object.freeze([
@@ -64,19 +64,19 @@ export const RUST_WARNING_EXCEPTIONS = Object.freeze({
       'RUSTSEC-2026-0371',
       'zbus_names',
       '4.3.4',
-      'Merged into zbus 6; no patched release. tauri-plugin-opener 2.5.5 selects zbus 5 and the newest stable opener 2.7.3 still requires zbus ^5.9; no compatible replacement edge.',
+      'Merged into zbus 6; no patched release. Both tauri-plugin-opener 2.5.5 and tauri-plugin-single-instance 2.4.2 select zbus 5. Their current stable releases (2.7.3 and 2.5.5) still require zbus ^5.9.',
     ),
     exception(
       'RUSTSEC-2026-0370',
       'zvariant',
       '5.15.0',
-      'Merged into zbus 6; no patched release. Wire types of the zbus 5 that tauri-plugin-opener (newest stable 2.7.3) still requires.',
+      'Merged into zbus 6; no patched release. Wire types of zbus 5 required by both the opener and single-instance plugins.',
     ),
     exception(
       'RUSTSEC-2026-0372',
       'zvariant_derive',
       '5.15.0',
-      'Merged into zbus 6; no patched release. Build-time derive of the zbus 5 wire types of tauri-plugin-opener; follows its upstream move to zbus 6.',
+      'Merged into zbus 6; no patched release. Build-time derive for the same zbus 5 wire types. Both desktop plugins must move to zbus 6.',
     ),
   ]),
   harness: Object.freeze([]),

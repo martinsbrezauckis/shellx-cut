@@ -25,6 +25,10 @@ use super::{camera_error, windows_error};
 use crate::camera_finalization::{reserve_windows_no_replace_output, WindowsNoReplaceCameraStage};
 use crate::PauseGate;
 
+#[path = "windows_camera_record_obs.rs"]
+mod obs;
+pub(super) use obs::configure_obs_record;
+
 pub(super) struct PreparedRecord {
     pub(super) output: IMFByteStream,
     pub(super) writer_stream: IStream,
@@ -139,37 +143,14 @@ pub(super) fn configure_record(
             reserve_windows_no_replace_output(capture_directory, artifact_id.clone(), video)?;
         let (gated, record_callback) = if let (Some(gate), Some(raw_type)) = (gate, raw_type) {
             let prepared = (|| -> Result<(GatedRecordOwner, IMFCaptureEngineOnSampleCallback)> {
-                let mut attributes = None;
-                MFCreateAttributes(&mut attributes, 1).map_err(|error| {
-                    windows_error("configure Windows camera sink writer", error)
-                })?;
-                let attributes = attributes.ok_or_else(|| {
-                    camera_error("configure Windows camera sink writer", "no attribute store")
-                })?;
-                attributes
-                    .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)
-                    .map_err(|error| windows_error("select Windows camera MP4 container", error))?;
-                let writer = MFCreateSinkWriterFromURL(PCWSTR::null(), &output, &attributes)
-                    .map_err(|error| windows_error("create Windows camera sink writer", error))?;
-                let stream = writer
-                    .AddStream(&output_type)
-                    .map_err(|error| windows_error("connect Windows camera sink writer", error))?;
-                writer
-                    .SetInputMediaType(stream, &raw_type, None::<&IMFAttributes>)
-                    .map_err(|error| {
-                        windows_error("set Windows camera sink writer input", error)
-                    })?;
-                writer
-                    .BeginWriting()
-                    .map_err(|error| windows_error("start Windows camera sink writer", error))?;
-                let gated = GatedRecordOwner::new(
-                    writer,
-                    stream,
-                    gate,
-                    signals,
+                let gated = start_gated_writer(
                     capture_directory,
                     capture_id,
-                    &format!("{artifact_id}.mp4"),
+                    &artifact_id,
+                    &output,
+                    (&raw_type, &output_type),
+                    gate,
+                    signals,
                 )?;
                 let callback: IMFCaptureEngineOnSampleCallback = RecordSampleCallback {
                     gated: gated.record.clone(),
@@ -207,6 +188,50 @@ pub(super) fn configure_record(
             gated,
             record_callback,
         })
+    }
+}
+
+/// The common raw NV12 to H.264 path for a device callback and the OBS bridge.
+fn start_gated_writer(
+    capture_directory: &Path,
+    capture_id: &str,
+    artifact_id: &str,
+    output: &IMFByteStream,
+    (raw_type, output_type): (&IMFMediaType, &IMFMediaType),
+    gate: PauseGate,
+    signals: Arc<CaptureSignals>,
+) -> Result<GatedRecordOwner> {
+    // SAFETY: media types and the reserved output stream are valid MF objects.
+    unsafe {
+        let mut attributes = None;
+        MFCreateAttributes(&mut attributes, 1)
+            .map_err(|error| windows_error("configure Windows camera sink writer", error))?;
+        let attributes = attributes.ok_or_else(|| {
+            camera_error("configure Windows camera sink writer", "no attribute store")
+        })?;
+        attributes
+            .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)
+            .map_err(|error| windows_error("select Windows camera MP4 container", error))?;
+        let writer = MFCreateSinkWriterFromURL(PCWSTR::null(), output, &attributes)
+            .map_err(|error| windows_error("create Windows camera sink writer", error))?;
+        let stream = writer
+            .AddStream(output_type)
+            .map_err(|error| windows_error("connect Windows camera sink writer", error))?;
+        writer
+            .SetInputMediaType(stream, raw_type, None::<&IMFAttributes>)
+            .map_err(|error| windows_error("set Windows camera sink writer input", error))?;
+        writer
+            .BeginWriting()
+            .map_err(|error| windows_error("start Windows camera sink writer", error))?;
+        GatedRecordOwner::new(
+            writer,
+            stream,
+            gate,
+            signals,
+            capture_directory,
+            capture_id,
+            &format!("{artifact_id}.mp4"),
+        )
     }
 }
 

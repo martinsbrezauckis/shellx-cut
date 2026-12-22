@@ -86,13 +86,13 @@ pub fn waveform(path: &Path, duration_ms: u64, buckets: usize) -> Result<Wavefor
         ));
     }
     let mut peaks = vec![0.0f32; buckets];
-    let per = n.div_ceil(buckets); // ceil so every sample lands in a bucket
+    // Scale each boundary independently. A rounded-up fixed width shifts
+    // peaks left and leaves empty columns at the end of uneven clips.
+    let boundary = |i: usize| (i as u64 * n as u64 / buckets as u64) as usize;
     for (bi, bucket) in peaks.iter_mut().enumerate() {
-        let start = bi * per;
-        if start >= n {
-            break;
-        }
-        let end = ((bi + 1) * per).min(n);
+        let start = boundary(bi);
+        // Repeat the current sample if a column spans less than one sample.
+        let end = boundary(bi + 1).max(start + 1);
         let mut mx: i32 = 0;
         for s in start..end {
             let v = i16::from_le_bytes([pcm[s * 2], pcm[s * 2 + 1]]).unsigned_abs() as i32;
@@ -143,6 +143,11 @@ mod tests {
             eprintln!("ffmpeg unavailable — skipping waveform test");
             return;
         }
+        // A continuous tone must reach the right edge even if the PCM
+        // sample count is not evenly divisible by the number of columns.
+        let uneven = waveform(&tone, 2000, 1500).unwrap();
+        assert_eq!(uneven.peaks.len(), 1500);
+        assert!(uneven.peaks.iter().all(|&p| p > 0.05));
         let wf = waveform(&tone, 2000, 100).unwrap();
         assert_eq!(wf.bucket_count, 100);
         assert_eq!(wf.peaks.len(), 100);

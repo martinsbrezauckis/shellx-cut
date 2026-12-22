@@ -151,7 +151,8 @@ export function MaskOverlay({
     if (shape !== 'polygon' && boxRef.current) setBoxLive({ ...boxRef.current, x1: p.x, y1: p.y })
   }
   const onCaptureUp = (e: RPointerEvent) => {
-    if (drawing.current?.id !== e.pointerId) return
+    const gesture = drawing.current
+    if (gesture?.id !== e.pointerId) return
     drawing.current = null
     try { (e.currentTarget as Element).releasePointerCapture(e.pointerId) } catch { /* not captured */ }
     if (shape === 'polygon') {
@@ -161,6 +162,7 @@ export function MaskOverlay({
       if (!moved.current && p) { setPolyLive([...polyRef.current, p]); emit() }
       return
     }
+    if (!moved.current) setBoxLive(gesture.previous)
     emit()
   }
 

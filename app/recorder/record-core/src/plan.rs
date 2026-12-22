@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::background::Background;
 use crate::color::Rgba;
 use crate::ease::Ease;
 use crate::event::CursorSample;
@@ -150,42 +151,6 @@ impl Default for FrameStyle {
             padding: 0.06,
             corner_radius: 18.0,
             shadow: Some(Shadow::default()),
-        }
-    }
-}
-
-/// The background behind the framed capture.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Background {
-    /// Preserve the output's transparent margins instead of painting a
-    /// backdrop. Studio's "None" preset uses this; it is intentionally not a
-    /// dark solid that merely happens to look minimal in the editor preview.
-    Transparent,
-    Solid {
-        color: Rgba,
-    },
-    LinearGradient {
-        from: Rgba,
-        to: Rgba,
-        angle_deg: f64,
-    },
-    Image {
-        path: String,
-    },
-    /// A blurred, scaled copy of the source frame.
-    BlurScreen {
-        sigma: f64,
-    },
-}
-
-impl Default for Background {
-    fn default() -> Self {
-        // A soft neutral gradient — pleasant default backdrop.
-        Background::LinearGradient {
-            from: Rgba::rgb(36, 40, 54),
-            to: Rgba::rgb(18, 20, 28),
-            angle_deg: 135.0,
         }
     }
 }
@@ -347,6 +312,9 @@ pub struct EditPlan {
     pub keycast: Vec<KeyCastEvent>,
     pub frame: FrameStyle,
     pub background: Background,
+    /// Discrete Studio changes in recorded time. Older plans have a single background.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background_timeline: Vec<crate::BackgroundKeyframe>,
     #[serde(default)]
     pub webcam: Option<WebcamOverlay>,
     /// This screen plan already projects only the baked intervals of a camera
@@ -427,6 +395,7 @@ impl EditPlan {
             keycast: Vec::new(),
             frame: FrameStyle::default(),
             background: Background::default(),
+            background_timeline: Vec::new(),
             webcam: None,
             baked_camera_cuts: false,
             scene_timeline: None,
@@ -460,6 +429,20 @@ impl EditPlan {
             || self.keycast.len() > MAX_EFFECTS
         {
             return Err(bad("too many zoom keys / click fx / key-cast events"));
+        }
+        if self.background_timeline.len() > 50_000
+            || self
+                .background_timeline
+                .last()
+                .is_some_and(|k| k.t_ms > self.duration_ms)
+            || self
+                .background_timeline
+                .windows(2)
+                .any(|p| p[0].t_ms >= p[1].t_ms)
+        {
+            return Err(bad(
+                "expected at most 50000 strictly ordered background keys within the take",
+            ));
         }
         let mut previous_zoom_time = None;
         for key in &self.zoom.keys {

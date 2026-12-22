@@ -511,9 +511,9 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   const heldPoster = rate !== 0 && posterInFlight && posterUrl(posterInFlight.ms) === posterInFlight.src
     ? posterInFlight : null
   const needsPoster = !unavailableOnStage && !showVideo && offlineOverlays.length === 0 && hasAssets
-  const posterRequestMs = needsPoster ? heldPoster?.ms ?? previewFrameMs(playheadMs, durationMs, frameMs) : null
+  const posterRequestMs = needsPoster ? heldPoster?.ms ?? previewFrameMs(playheadMs, durationMs, frameMs, project) : null
   const posterSrc = posterRequestMs === null ? null : heldPoster?.src ?? posterUrl(posterRequestMs)
-  const endSrc = posterUrl(previewFrameMs(durationMs, durationMs, frameMs))
+  const endSrc = posterUrl(previewFrameMs(durationMs, durationMs, frameMs, project))
   const { endFrame, captureEndFrame, holdingEnd, heldHidden, releaseEndFrame } = useEndFrame({
     videoRef, clip: liveBaseVideo, overlays, rate,
     playheadMs, durationMs, frameMs, stageScope, seekRevision,
@@ -829,7 +829,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                 holdUntilLive={rate === 0 && !!liveBaseVideo && !visibleBaseKind}
                 seekRevision={seekRevision} pendingEnd={keepOverlay}
                 seekCover={!offlineAssetIds.size && !changedAssetIds.size && (onlineOverlays.length ? 'layers' : liveBaseVideo?.kind === 'proxy' && 'rewind')}
-                durationMs={durationMs} frameMs={frameMs} toolRevision={posterToolRevision} onShownChange={setComposedShown} />
+                durationMs={durationMs} frameMs={frameMs} project={project} toolRevision={posterToolRevision} onShownChange={setComposedShown} />
             )}
             {(rate === 1 || holdingEnd) && <div ref={endFrame} className="pv-base" aria-hidden="true"
               style={{ display: holdingEnd ? 'block' : 'none', zIndex: 'var(--z-clip)', background: 'var(--media-well)' }} />}

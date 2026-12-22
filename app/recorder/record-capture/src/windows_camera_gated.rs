@@ -48,7 +48,7 @@ pub(super) struct GatedRecord {
 }
 
 impl GatedRecord {
-    fn on_sample(&self, sample: &IMFSample) -> windows::core::Result<()> {
+    pub(super) fn on_sample(&self, sample: &IMFSample) -> windows::core::Result<()> {
         let mut serial = self
             .serial
             .lock()

@@ -22,7 +22,6 @@ impl TestAdapterPythonEnv {
         Self { previous }
     }
 }
-
 impl Drop for TestAdapterPythonEnv {
     fn drop(&mut self) {
         match self.previous.take() {
@@ -118,6 +117,7 @@ mod judge_checked_inputs;
 mod judge_project_files;
 mod legacy_keyframe_open;
 mod library_verbs;
+mod linked_audio_paste_replace;
 mod linked_insert;
 mod linked_move;
 mod lock_replies;
@@ -182,6 +182,7 @@ mod setup_perception_cancel;
 mod smart_bins;
 mod subframe_guard;
 mod system_tools;
+mod target_size;
 mod title_remake_paths;
 mod title_size_limits;
 mod transition_test_support;
@@ -8534,21 +8535,6 @@ fn preview_default_matches_schema() {
     assert_eq!(
         PREVIEW_DEFAULT_DURATION_MS, schema_default,
         "dispatch default and schema/verbs.json default must match"
-    );
-}
-
-#[test]
-fn target_size_bitrate_rejects_values_that_would_wrap() {
-    let kbps = target_size_video_kbps(25.0, 10_000, 192).expect("normal target size bitrate");
-    assert_eq!(kbps, 18_259);
-
-    let err = target_size_video_kbps(f64::from(u32::MAX), 100, 0)
-        .expect_err("computed video bitrate must not wrap u32");
-    assert_eq!(err.code, error_codes::INVALID_ARGS);
-    assert!(
-        err.cause.contains("exceeds u32::MAX"),
-        "cause explains overflow guard: {}",
-        err.cause
     );
 }
 

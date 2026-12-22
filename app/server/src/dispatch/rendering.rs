@@ -21,6 +21,7 @@ mod queue_outcome;
 mod render_queue_transition_gate;
 mod retry_preflight;
 mod source_admission;
+mod target_size;
 use bundle_package::{assess_publish_package, optional_artifact_hash, publish_package_manifest};
 pub(crate) use comparison::render_compare;
 use encode_report::{encode_report, encoder_that_ran, software_encoder};
@@ -1774,65 +1775,7 @@ pub(super) fn target_size_video_kbps(
     duration_ms: u64,
     audio_kbps_budget: u32,
 ) -> Result<u32, CutError> {
-    if !(target_size_mb.is_finite() && target_size_mb > 0.0) {
-        return Err(CutError::new(
-            error_codes::INVALID_ARGS,
-            format!("invalid target_size_mb {target_size_mb}"),
-            "target_size_mb is a positive number of megabytes (e.g. 25)",
-        )
-        .with_suggested_action("Pass a positive target_size_mb, such as 25, to render.final."));
-    }
-    let dur_sec = std::time::Duration::from_millis(duration_ms)
-        .as_secs_f64()
-        .max(0.1);
-    let total_kbps = (target_size_mb * 8.0 * 1024.0) / dur_sec;
-    let vkbps = ((total_kbps - f64::from(audio_kbps_budget)) * 0.90).floor();
-    if vkbps < 50.0 {
-        return Err(CutError::new(
-            error_codes::INVALID_ARGS,
-            format!("target_size_mb {target_size_mb} is too small for a {dur_sec:.1}s timeline"),
-            format!("after {audio_kbps_budget}k audio there is < 50 kbps left for video"),
-        )
-        .with_suggested_action(
-            "raise target_size_mb, shorten the timeline, or lower audio_bitrate",
-        ));
-    }
-    if !vkbps.is_finite() || vkbps > f64::from(u32::MAX) {
-        return Err(CutError::new(
-            error_codes::INVALID_ARGS,
-            format!("target_size_mb {target_size_mb} is too large for a {dur_sec:.1}s timeline"),
-            format!("computed video bitrate {vkbps:.0} kbps exceeds u32::MAX"),
-        )
-        .with_suggested_action("lower target_size_mb or pass an explicit bitrate"));
-    }
-    floor_f64_to_u32(vkbps).ok_or_else(|| {
-        CutError::new(
-            error_codes::INVALID_ARGS,
-            "target_size_mb could not be converted to video bitrate",
-            format!("computed video bitrate {vkbps:.0} kbps is outside u32 range"),
-        )
-        .with_suggested_action(
-            "Choose a smaller target_size_mb or a longer output range in render.final.",
-        )
-    })
-}
-
-fn floor_f64_to_u32(value: f64) -> Option<u32> {
-    if !value.is_finite() || value < 0.0 || value > f64::from(u32::MAX) {
-        return None;
-    }
-    let mut lo = 0u32;
-    let mut hi = u32::MAX;
-    while lo < hi {
-        let span = hi - lo;
-        let mid = lo + (span / 2) + (span % 2);
-        if f64::from(mid) <= value {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    Some(lo)
+    target_size::target_size_video_kbps(target_size_mb, duration_ms, audio_kbps_budget)
 }
 
 fn receipt_id(prefix: &str, n: usize) -> String {
@@ -1989,8 +1932,9 @@ pub(super) async fn render_final(
         /// caps ~1.45× for motion headroom) or "cbr" (constant — pins the rate,
         /// for strict-ingest platforms/live). Ignored without `bitrate`.
         rate_control: Option<String>,
-        /// Target AUDIO bitrate (e.g. "384k", "192k"). Default: the format's
-        /// audio rate (192k AAC). Lossless formats (wav/prores PCM) ignore it.
+        /// Target AUDIO bitrate (e.g. "384k", "192k"). Default: the selected
+        /// format and preset's rate (high H.264 uses 256k AAC). Lossless formats
+        /// (wav/prores PCM) ignore it.
         audio_bitrate: Option<String>,
         /// Output colour handling: "sdr" (default, BT.709 tone-mapped) or
         /// "keep_hdr" (10-bit BT.2020 HLG/PQ on HEVC Main 10 or AV1 10-bit).
@@ -2116,7 +2060,8 @@ pub(super) async fn render_final(
             )
         })?,
     };
-    let render_opts = cut_media::render::RenderOptions {
+    let mut render_opts = cut_media::render::RenderOptions {
+        max_output_bytes: None,
         fit,
         resolution,
         loudness_target,
@@ -2200,12 +2145,7 @@ pub(super) async fn render_final(
         })
         .transpose()?;
     cut_media::render::check_command_budget(&project, &edl)?;
-    // GPU/HARDWARE encoder tier: use the GPU when the
-    // desktop has one). "auto" (default) swaps in the detected HW encoder for the
-    // codec — much faster (and AV1-HW is the quality ceiling); "off" forces the
-    // software encoder. Only h264/hevc/av1 have a HW tier; vp9/prores stay
-    // software. The HW encoder is PROBE-VERIFIED (a real test encode), so a swap
-    // never lands on a non-working encoder. The receipt records what actually ran.
+    // Auto considers only probe-verified encoders for this geometry.
     let hw_mode = a.hardware.as_deref().unwrap_or("auto");
     let base_codec = match format {
         "h264" | "mp4" => "h264",
@@ -2248,19 +2188,23 @@ pub(super) async fn render_final(
         if let Some((hw_video, hw_ext)) =
             cut_media::hwencode::hw_codec_args(base_codec, q, out_w, out_h)
         {
-            encoder = video_arg_value(&hw_video, "-c:v");
-            video_args = hw_video;
-            ext = hw_ext;
-            tracing::info!(format, encoder = %encoder, "render using hardware encoder");
+            let hw = video_arg_value(&hw_video, "-c:v");
+            if let Some(reason) = target_size::software_for_size(a.target_size_mb, &hw) {
+                software_fallback = Some(reason);
+            } else {
+                encoder = hw;
+                video_args = hw_video;
+                ext = hw_ext;
+                tracing::info!(format, encoder = %encoder, "render using hardware encoder");
+            }
         } else {
             software_fallback = Some(cut_media::hwencode::software_fallback(
                 base_codec, out_w, out_h,
             ));
         }
     }
-    // The real output size must be one the chosen encoder can write. This
-    // covers match_source too, whose size comes from the sources: an 8192x4096
-    // clip renders at 8192x4096, a larger one is refused here with the limit.
+    // Validate the chosen encoder against actual dimensions, including
+    // match_source, whose geometry comes from the timeline.
     {
         let (out_w, out_h) = render_opts.output_geometry(&project, &edl);
         output_size::check_output_size(out_w, out_h, render_opts.resolution, &encoder)?;
@@ -2289,13 +2233,30 @@ pub(super) async fn render_final(
             ))
         }
     };
-    let mut audio_args = audio_args; // rebind: audio bitrate override may rewrite it
-                                     // Audio rate used both for the actual encode AND the target-size budget
-                                     // (the override, else the format default 192k AAC).
-    let audio_kbps_budget = a
+    let mut audio_args = audio_args;
+    let explicit_audio_kbps = a
         .audio_bitrate
         .as_deref()
-        .and_then(cut_media::render::parse_bitrate_kbps)
+        .map(|ab| {
+            cut_media::render::parse_bitrate_kbps(ab).ok_or_else(|| {
+                CutError::new(
+                    error_codes::INVALID_ARGS,
+                    format!("invalid audio_bitrate '{ab}'"),
+                    "audio_bitrate is e.g. \"384k\" or \"192k\"",
+                )
+                .with_suggested_action(
+                    "Pass audio_bitrate such as \"192k\" or \"384k\" to render.final.",
+                )
+            })
+        })
+        .transpose()?;
+    if let Some(akbps) = explicit_audio_kbps {
+        audio_args = cut_media::render::set_audio_bitrate(audio_args, akbps);
+    }
+    // Reserve the rate the selected format/preset actually asks FFmpeg to
+    // encode. A lossless format has no -b:a; it ignores target_size_mb.
+    let audio_kbps_budget = cut_media::render::encoded_audio_bitrate_kbps(&audio_args)
+        .or(explicit_audio_kbps)
         .unwrap_or(192);
     // Resolve the VIDEO bitrate target from EITHER `bitrate` (explicit) OR
     // `target_size_mb` (computed to fit the file under that size) — mutually
@@ -2326,10 +2287,8 @@ pub(super) async fn render_final(
             Some(format!("{kbps}k {}", if cbr { "cbr" } else { "vbr" }))
         }
         (None, Some(mb)) => {
-            // total budget kbps = MB·8·1024 / duration_sec; reserve audio; 90%
-            // headroom (VBR variance + container overhead) so the file lands UNDER.
             let kbps = target_size_video_kbps(mb, edl.duration_ms, audio_kbps_budget)?;
-            // VBR-under (cbr would pad UP to the rate, defeating "stay under").
+            render_opts.max_output_bytes = target_size::byte_limit(mb, &encoder);
             video_args = cut_media::render::apply_bitrate(video_args, kbps, false, &encoder);
             rate_target = Some((kbps, false));
             Some(format!("≤{mb}MB→{kbps}k vbr"))
@@ -2346,19 +2305,6 @@ pub(super) async fn render_final(
             None
         }
     };
-    if let Some(ab) = a.audio_bitrate.as_deref() {
-        let akbps = cut_media::render::parse_bitrate_kbps(ab).ok_or_else(|| {
-            CutError::new(
-                error_codes::INVALID_ARGS,
-                format!("invalid audio_bitrate '{ab}'"),
-                "audio_bitrate is e.g. \"384k\" or \"192k\"",
-            )
-            .with_suggested_action(
-                "Pass audio_bitrate such as \"192k\" or \"384k\" to render.final.",
-            )
-        })?;
-        audio_args = cut_media::render::set_audio_bitrate(audio_args, akbps);
-    }
     // render_id = next receipts/render_*.json index (unique per project).
     let receipts = checked_internal_dir(&dir, Path::new("receipts"))?;
     // Count only the CANONICAL receipt files `render_NNN.json` — NOT the
@@ -4007,6 +3953,7 @@ pub(super) async fn render_bundle(
             },
             loudness_target: Some(loud),
             color: cut_media::render::RenderColorMode::Sdr,
+            max_output_bytes: None,
         };
         let mut delivery = preset.clone();
         let check = preflight::export_preflight(&project, &edl, &dir, &mut delivery, &opts)?;
@@ -4076,6 +4023,7 @@ pub(super) async fn render_bundle(
                 },
                 loudness_target: Some(loud),
                 color: cut_media::render::RenderColorMode::Sdr,
+            max_output_bytes: None,
             };
             let (p2, e2, o2, d2, rng, pr) = (
                 project.clone(),

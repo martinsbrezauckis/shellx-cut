@@ -426,7 +426,7 @@
           },
           "audio_bitrate": {
             "type": "string",
-            "description": "Target AUDIO bitrate — e.g. '384k' (YouTube), '192k' (social, the default). Omitted = the format's default (192k AAC). Lossless formats (wav, prores PCM) ignore it."
+            "description": "Target AUDIO bitrate — e.g. '384k' (YouTube), '192k' (social). Omitted = the selected format and preset's default (high H.264 uses 256k AAC; standard H.264 uses 192k AAC). Lossless formats (wav, prores PCM) ignore it."
           },
           "profile": {
             "type": "string",

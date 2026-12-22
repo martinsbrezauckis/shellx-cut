@@ -450,3 +450,6 @@ mod cursor_timeline_tests {
         assert_eq!(cursor_sample_at(&samples, 40), Some((22.0, 23.0)));
     }
 }
+
+#[cfg(test)]
+mod studio_background_tests;

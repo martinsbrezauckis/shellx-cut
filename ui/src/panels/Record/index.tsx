@@ -453,7 +453,6 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   useEffect(() => {
     const active = session.state
     captureRef.current = active.captureId
-    recordStartedAtRef.current = active.startedAt
     setSceneCaptureId(active.captureId)
     setPhase(active.resultProjectIdentity && !delivery.ownsResult ? 'idle'
       : active.phase === 'recovery' ? 'error' : active.phase === 'countdown' || active.phase === 'starting' ? 'idle' : active.phase)
@@ -519,10 +518,9 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     return () => { doctorMountedRef.current = false; ++doctorRequestRef.current }
   }, [])
   // The capture_id of the in-flight recording — drives the manual Stop + shortcut.
-  const captureRef = useRef<string | null>(null)
   // While this exact id is non-null, a native capture may still be active.
   // It is released only after screen_record.stop positively acknowledges it.
-  const recordStartedAtRef = useRef<number | null>(null)
+  const captureRef = useRef<string | null>(null)
   // Timestamp of the last F9 toggle. When the Cut window is FOCUSED, one physical
   // F9 press can reach BOTH the global OS hotkey (→ cut:record-hotkey event) AND
   // the in-page keydown — the OS does not swallow a global shortcut for the
@@ -533,9 +531,9 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
 
   const emitStudioEvent = useCallback(async (payload: StudioEventPayload): Promise<boolean> => {
     const captureId = captureRef.current
-    const startedAt = recordStartedAtRef.current ?? Date.now()
-    if (!captureId || startedAt === null) return false
-    const tMs = Math.max(0, Date.now() - startedAt)
+    if (!captureId) return false
+    // The Studio journal keeps camera and background timestamps as supplied.
+    const tMs = getRecordedMs()
     const result = await runRecordingEvent('screen_record.studio_event', {
       capture_id: captureId,
       event: { t_ms: tMs, ...payload },
@@ -544,7 +542,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
       setNote('Live Studio changes may not replay in polish.')
     }
     return Boolean(result?.ok)
-  }, [])
+  }, [getRecordedMs])
 
   const setStudioBackground = useCallback((background: StudioBackground) => {
     updateStudio((current) => ({ ...current, background }))

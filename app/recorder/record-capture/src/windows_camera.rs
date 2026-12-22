@@ -1,4 +1,4 @@
-//! Private Windows camera adapter backed by Media Foundation Capture Engine.
+//! Windows cameras use Media Foundation, with a DirectShow input for OBS.
 //!
 //! Device discovery and the native recording owner feed the shared camera API.
 //! Recording runs use the existing `CameraRuntime` after their owner reserves
@@ -14,6 +14,8 @@ mod windows_camera_record;
 mod windows_camera_run;
 #[path = "windows_camera_signals.rs"]
 mod windows_camera_signals;
+#[path = "windows_obs.rs"]
+mod windows_obs;
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -26,7 +28,7 @@ use crate::camera_session::{CameraSessionBackend, CameraStopOutcome};
 use crate::{
     CameraDevice, CameraFrameObservation, CameraReadiness, CameraRequest, CameraUseIntent,
 };
-use windows_camera_devices::{enumerate_devices, find_device};
+use windows_camera_devices::{enumerate_devices, CameraComApartment};
 use windows_camera_run::NativeCameraRun;
 
 /// Build the registry only for a recording owner that has already reserved its
@@ -53,22 +55,33 @@ pub(crate) fn private_runtime(capture_directory: &Path) -> Result<CameraRuntime>
 }
 
 pub(crate) fn private_devices() -> Result<Vec<CameraDevice>> {
-    enumerate_devices().map(|devices| {
-        devices
-            .into_iter()
-            .enumerate()
-            .map(|(index, mut source)| {
-                source.device.label = format!("Camera {}", index + 1);
-                source.device
-            })
-            .collect()
-    })
+    let mut devices: Vec<_> = enumerate_devices()?
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut source)| {
+            source.device.label = format!("Camera {}", index + 1);
+            source.device
+        })
+        .collect();
+    // Discovery reads the registered OBS moniker only. No filter is bound.
+    if let Ok(_com) = CameraComApartment::initialize() {
+        if windows_obs::present() {
+            devices.push(windows_obs::device());
+        }
+    }
+    Ok(devices)
+}
+
+fn selected_device(id: &str) -> Result<Option<CameraDevice>> {
+    Ok(private_devices()?
+        .into_iter()
+        .find(|device| device.id == id))
 }
 
 pub(crate) fn private_readiness(device_id: &str) -> CameraReadiness {
-    match find_device(device_id) {
-        Ok(Some(source)) => CameraReadiness::PermissionRequired {
-            device: source.device,
+    match selected_device(device_id) {
+        Ok(Some(device)) => CameraReadiness::PermissionRequired {
+            device,
             detail:
                 "Camera is available. Starting a camera recording may ask for Windows permission."
                     .into(),
@@ -96,7 +109,7 @@ struct WindowsCameraAdapter {
 
 impl CameraRuntimeAdapter for WindowsCameraAdapter {
     fn enumerate(&self) -> Result<Vec<CameraDevice>> {
-        enumerate_devices().map(|devices| devices.into_iter().map(|source| source.device).collect())
+        private_devices()
     }
 }
 
@@ -144,10 +157,10 @@ impl CameraSessionBackend for WindowsCameraAdapter {
         {
             return refusal.clone();
         }
-        match find_device(&request.device_id) {
-            Ok(Some(source)) => CameraReadiness::PermissionRequired {
-                device: source.device,
-                detail: "selected Windows camera is enumerated; explicit use is required before Media Foundation opens it".into(),
+        match selected_device(&request.device_id) {
+            Ok(Some(device)) => CameraReadiness::PermissionRequired {
+                device,
+                detail: "selected Windows camera is enumerated; explicit use is required before Cut opens it".into(),
             },
             Ok(None) => CameraReadiness::Missing {
                 detail: "selected Windows camera is no longer enumerated".into(),

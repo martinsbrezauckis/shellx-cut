@@ -31,8 +31,10 @@ import './projects.css'
 export interface ProjectsPanelProps {
   /** Hard-reset + reload after a reopen/create (App.onProjectSwitched). */
   onReopen: () => void
-  /** Display name of the currently-open project (to badge it in the list). */
+  /** Display name of the currently-open project (for portable copy). */
   currentName: string | null
+  /** Current project state, used to invalidate the list identity after a switch. */
+  currentProjectOpen: boolean
   /** True when this tab is the active one (drives a refresh on (re)activation). */
   active: boolean
   /** Current durable B5 evidence, reconstructed by project.state after reopen. */
@@ -91,9 +93,10 @@ function explainProjectError(
   return [message, error?.suggested_action].filter(Boolean).join(' · ')
 }
 
-export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt = null, projectScope, projectRevision = null }: ProjectsPanelProps) {
+export default function ProjectsPanel({ onReopen, currentName, currentProjectOpen, active, b5Receipt = null, projectScope, projectRevision = null }: ProjectsPanelProps) {
   const [loading, setLoading] = useState(true)
   const [projects, setProjects] = useState<ProjectEntry[]>([])
+  const [currentProjectId, setCurrentProjectId] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [listFailed, setListFailed] = useState(false)
   // The engine refused a project change because the old project's work is still stopping: its sentence, its next step, and the
@@ -113,11 +116,17 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   const load = useCallback(async () => {
     const request = ++loadRequest.current
     setLoading(true)
+    // The old list's open identity is unverified until this request succeeds.
+    setCurrentProjectId(null)
+    setProjectMenu(null)
     setErr(null)
     setListFailed(false)
     const r = await callVerb('project.list', { sort: 'recent' })
     if (request !== loadRequest.current) return
-    if (r.ok && r.result) setProjects(r.result.projects)
+    if (r.ok && r.result) {
+      setProjects(r.result.projects)
+      setCurrentProjectId(r.result.current_project_id)
+    }
     else {
       setErr(explainProjectError(r.error, 'Projects could not be loaded.'))
       setListFailed(true)
@@ -128,7 +137,7 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   // Refresh then as well as when the tab is opened so the new project is listed.
   useEffect(() => {
     if (active) void load()
-  }, [active, currentName, projectRevision, load])
+  }, [active, currentName, currentProjectOpen, projectScope, projectRevision, load])
 
   // Each change returns the refusal when the engine refused it for the stopping work (and keeps it for Try again), else null.
   const openProject = useCallback(
@@ -276,8 +285,11 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   )
 
   const needle = q.trim().toLowerCase()
-  const shown = needle ? projects.filter((p) => p.name.toLowerCase().includes(needle)) : projects
-  const missingCount = projects.filter((p) => p.missing).length
+  // A retained list has no verified identity while its refresh is pending or
+  // failed. Hide its rows and menu so their actions use only a fresh list.
+  const listReady = !loading && !listFailed
+  const shown = !listReady ? [] : needle ? projects.filter((p) => p.name.toLowerCase().includes(needle)) : projects
+  const missingCount = listReady ? projects.filter((p) => p.missing).length : 0
   const projectMenuTarget = projectMenu ? projects.find((project) => project.id === projectMenu.projectId) ?? null : null
   const nameEmpty = !newName.trim()
   const createAnswer = useControl('projects-create', { 'library.projects-name-empty': nameEmpty })
@@ -407,7 +419,7 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
             <ProjectRow
               key={p.id}
               project={p}
-              isCurrent={currentName != null && p.name === currentName}
+              isCurrent={p.id === currentProjectId}
               onReopen={() => void reopen(p)}
               onForget={() => void forget(p)}
               onDelete={() => void del(p)}
@@ -430,14 +442,14 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
       {receivedPackage && <ReceivedPackage initialPath={receivedPackage} onClose={() => setReceivedPackage(null)}
         onOpen={(path) => { void openProject(path) }} />}
 
-      {projectMenu && (
+      {projectMenu && listReady && (
         <ProjectContextMenu
           menu={projectMenu}
           project={projectMenuTarget && {
             id: projectMenuTarget.id,
             name: projectMenuTarget.name,
             missing: projectMenuTarget.missing,
-            current: currentName != null && projectMenuTarget.name === currentName,
+            current: projectMenuTarget.id === currentProjectId,
           }}
           busy={busy}
           onReopen={(projectId) => {

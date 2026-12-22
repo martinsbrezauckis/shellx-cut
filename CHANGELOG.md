@@ -1,5 +1,10 @@
 This changelog records release notes for ShellX Cut. For older versions, see the [GitHub releases page](https://github.com/martinsbrezauckis/shellx-cut/releases).
 
+## 0.6.209 - 2026-12-22
+
+- On Windows, you can now choose OBS Virtual Camera in Record. Start the virtual camera in OBS first.
+- Bugfixes.
+
 ## 0.6.208 - 2026-12-20
 
 - In Record, choose Polished MP4 file to save an edited video without adding a clip to your timeline.

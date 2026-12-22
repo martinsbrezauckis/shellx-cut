@@ -31,6 +31,7 @@ import { useLibraryQuery } from './useLibraryQuery'
 import { useLibraryKeyboardNavigation } from './useLibraryKeyboardNavigation'
 import { useLibraryBulkActions } from './useLibraryBulkActions'
 import { useLibraryRelink } from './useLibraryRelink'
+import { useLibraryItemMutations } from './useLibraryItemMutations'
 import { useLibrarySourceReveal } from './useLibrarySourceReveal'
 import { LibraryRemoveQuestion, returnFocus } from '../Review/restoreQuestions'
 import { removeCancelFocusTargets, type RemoveAskedFrom } from './removeFocus'
@@ -138,6 +139,10 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
   const [renameDraft, setRenameDraft] = useState('')
   const [cardMenu, setCardMenu] = useState<LibraryCardMenuState | null>(null)
 
+  const { toggleFavorite, moveTo, remove, saveTags, addFolder } = useLibraryItemMutations({
+    tagDraft, newFolder, setTagging, setNewFolder, setSelected, reload, setErr,
+  })
+
   // A "done" note and a hint are toasts (the app shell's one host); a failure the person must act on stays drawn below.
   const showNote = useCallback((text: string, tone: 'success' | 'neutral') => {
     publishUserActionMessage(text, { source: 'library', tone: tone === 'success' ? 'success' : 'info' })
@@ -197,14 +202,6 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
     }
   }, [addCopy, browseAvailability.state, working, reload, refuseBusy, flash, setErr])
 
-  const toggleFavorite = useCallback(
-    async (it: LibItem) => {
-      await callVerb('library.favorite', { id: it.id, on: !it.favorite })
-      void reload()
-    },
-    [reload],
-  )
-
   const makePortable = useCallback(
     async (it: LibItem) => {
       if (!it.src_path) return
@@ -232,23 +229,6 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
     reload,
   })
 
-  const moveTo = useCallback(
-    async (it: LibItem, dest: string) => {
-      await callVerb('library.move', { id: it.id, folder: dest })
-      void reload()
-    },
-    [reload],
-  )
-
-  const remove = useCallback(
-    async (it: LibItem) => {
-      await callVerb('library.remove', { id: it.id })
-      setSelected((s) => { const n = new Set(s); n.delete(it.id); return n })
-      void reload()
-    },
-    [reload],
-  )
-
   // A single Remove (card strip, row, item menu) asks first; the bulk bar has its own question. Only Remove runs `remove`.
   const [pendingRemove, setPendingRemove] = useState<PendingRestore<LibItem>>(null)
   // What opened the question decides where focus returns after Cancel (removeFocus.ts).
@@ -269,25 +249,6 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
     setPendingRemove(yes ? confirmRestore(pendingRemove, (it) => void remove(it)) : cancelRestore())
     returnFocus(yes ? ['[data-cut-library-card]', '[data-cut-panel="library"]'] : removeCancelFocusTargets(item?.id ?? '', removeAskedFrom.current))
   }
-
-  const saveTags = useCallback(
-    async (it: LibItem, draftOverride?: string) => {
-      const rawDraft = draftOverride ?? tagDraft
-      const tags = rawDraft.split(',').map((t) => t.trim()).filter(Boolean)
-      await callVerb('library.tag', { id: it.id, tags })
-      setTagging(null)
-      void reload()
-    },
-    [tagDraft, reload],
-  )
-
-  const addFolder = useCallback(async () => {
-    const name = newFolder.trim()
-    if (!name) return
-    await callVerb('library.folder_add', { name })
-    setNewFolder('')
-    void reload()
-  }, [newFolder, reload])
 
   // Commit a folder RENAME → library.folder_rename {old, new}. Re-points every item
   // filed under it (engine-side). No-op on an empty/unchanged name; keeps the active

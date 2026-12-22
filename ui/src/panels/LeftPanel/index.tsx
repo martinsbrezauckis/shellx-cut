@@ -147,6 +147,7 @@ export default function LeftPanel({
           <ProjectsPanel
             onReopen={onReopenProject}
             currentName={project?.name ?? null}
+            currentProjectOpen={project !== null}
             active={tab === 'projects'}
             b5Receipt={project?.portable_b5_receipt ?? null}
             projectScope={projectScope}

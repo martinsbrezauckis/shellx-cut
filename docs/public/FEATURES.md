@@ -1,6 +1,6 @@
 # ShellX Cut Feature Inventory
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.208; published=0.6.207 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.209; published=0.6.208 -->
 
 This feature view is bundled with installed ShellX Cut builds for users and
 agents discovering the application on a new machine.
@@ -9,9 +9,23 @@ For the exact machine-readable contract, use `schema/verbs.json`. For agent
 workflow details and full verb arguments, use `skill/shellx-cut/SKILL.md` and
 `skill/shellx-cut/reference.md`.
 
-## v0.6.208 candidate
+## v0.6.209 candidate
 
-Prepublication feature list for 0.6.208 (see the release-truth marker above).
+Prepublication feature list for 0.6.209 (see the release-truth marker above).
+
+- Review the last picture of a trim that ends between frames.
+- Start a Linux Save As dialog from a persistent folder.
+- Keep saved preferences if writing an update or shortcut setting fails.
+- On Windows, select OBS Virtual Camera in Record even when Windows exposes it
+  only through DirectShow. Cut lists it without opening the camera, starts only
+  the exact chosen device, and reports a capture failure instead of switching
+  cameras. Other DirectShow-only cameras are outside this support. The existing
+  editable Camera track and baked-camera choice work with a live OBS scene in
+  Polished mode.
+
+## v0.6.208 published
+
+This section records the published v0.6.208 release.
 
 - Save a polished MP4 without adding a clip to the current project.
 - Change the size, color and background of a freely placed title. Use the

@@ -158,7 +158,7 @@
             "minLength": 1,
             "maxLength": 128,
             "pattern": "^[A-Za-z0-9_-]+$",
-            "description": "Opaque camera id copied unchanged from the current screen_record.doctor.camera.devices list. Supplying it is the explicit Use camera action: the screen-owned native sidecar may request OS camera permission or device access after the shared CaptureClock opens, waits for a real first frame, and at terminal Stop can publish a separately editable CameraArtifact. A Start acknowledgement alone does not prove camera frames or output. Omit it to record screen only. Available only when current Doctor advertises a supported native camera build and the selected device."
+            "description": "Opaque camera id copied unchanged from the current screen_record.doctor.camera.devices list. Supplying it is the explicit Use camera action: the screen-owned native sidecar may request OS camera permission or device access after the shared CaptureClock opens, waits for a real first frame, and at terminal Stop can publish a separately editable CameraArtifact. A Start acknowledgement alone does not prove camera frames or output. Omit it to record screen only. Available only when current Doctor advertises a supported native camera build and the selected device. On Windows the list can include OBS Virtual Camera through DirectShow. Start the OBS virtual camera with a live scene before recording. Other DirectShow-only devices are unsupported."
           },
           "camera_presentation": {
             "enum": ["separate", "baked"],

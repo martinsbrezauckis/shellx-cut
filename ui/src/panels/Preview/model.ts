@@ -61,14 +61,36 @@ export function videoFrameCallbacks(el: HTMLVideoElement): {
 /**
  * A timeline is half-open: its exact content extent has no frame. Playback
  * stops at that extent, though, and the paused monitor should keep showing the
- * final presented frame instead of replacing it with an all-black end frame.
+ * final exported frame instead of replacing it with an all-black end frame.
  * Seeking beyond the extent remains untouched so real timeline gaps stay black.
  */
-export function previewFrameMs(atMs: number, durationMs: number, frameMs: number): number {
+export function previewFrameMs(atMs: number, durationMs: number, frameMs: number, project?: Project | null): number {
   const at = Math.max(0, Math.round(atMs))
   const duration = Math.max(0, Math.round(durationMs))
   if (duration > 0 && at === duration) {
-    return Math.max(0, Math.floor(duration - Math.max(1, frameMs)))
+    // Export rounds the half-open endpoint to a frame count. Subtracting one
+    // frame from the unrounded millisecond endpoint misses the final picture
+    // whenever a fractional end rounds up (for example 6026 ms at 30 fps).
+    const fps = 1000 / frameMs
+    const ntscNominal = Math.round(fps * 1001 / 1000)
+    const ntsc = Math.abs(fps - ntscNominal * 1000 / 1001) < 0.001
+    const numerator = ntsc ? ntscNominal * 1000 : Math.round(fps)
+    const denominator = ntsc ? 1001 : 1
+    // Export rounds source in/out separately. Seek within the final included
+    // source frame when the base clip itself reaches this endpoint.
+    const baseId = project && baseVideoTrackId(project.tracks)
+    const base = project?.tracks.find((track) => track.id === baseId)
+    const ending = base && layoutTrack(base).find((item) => item.kind === 'video'
+      && item.startMs + item.durMs === duration && item.srcInMs != null && item.srcOutMs != null
+      && !item.reverse && item.freezeAtMs == null && (!item.speed || item.speed === 1))
+    if (ending?.srcInMs != null && ending.srcOutMs != null) {
+      const lastSourceFrame = Math.round(ending.srcOutMs * numerator / (denominator * 1000)) - 1
+      const sourceMs = Math.max(ending.srcInMs, Math.ceil(lastSourceFrame * denominator * 1000 / numerator))
+      const timelineMs = ending.startMs + sourceMs - ending.srcInMs
+      if (timelineMs >= ending.startMs && timelineMs < duration) return timelineMs
+    }
+    const frames = Math.max(1, Math.round(duration * numerator / (denominator * 1000)))
+    return Math.ceil((frames - 1) * denominator * 1000 / numerator)
   }
   return at
 }

@@ -97,8 +97,8 @@ no license acceptance flag is needed). Example: "FFmpeg is missing. It has a
 separate license: GNU GPL version 3 (https://www.gnu.org/licenses/gpl-3.0.html).";
 call `system.fetch_tool {"tool":"ffmpeg"}`.
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.208; published=0.6.207 -->
-> **Engine v0.6.208 candidate.** Prepublication source guide (release status is recorded in the marker above).
+<!-- shellx-cut-release-truth: candidate; version=0.6.209; published=0.6.208 -->
+> **Engine v0.6.209 candidate.** Prepublication source guide (release status is recorded in the marker above).
 > Synced to the contract (`schema/verbs.json` — the single
 > machine-readable source of truth; if this guide and that file disagree, trust
 > the file): **341 verbs across 34 domains** under the public verb contract.
@@ -1694,6 +1694,16 @@ screen_record.zoom_*”. `screen_record.take_link` is internal to polish and ref
 direct calls.
 
 #### Camera verbs
+
+On Windows, Cut supports OBS Virtual Camera even when Windows exposes it only
+through DirectShow. Other DirectShow-only cameras are outside this support.
+Read `screen_record.doctor` for the current opaque OBS camera ID; listing does
+not open the device or ask permission. Pass the selected ID unchanged as
+`screen_record.start{camera_id}` in Polished mode. Do not select by label,
+ordinal, or a remembered ID. A busy, missing, or frame-less selected camera
+must be reported as a failed take; do not retry against another camera without
+the person's new choice. Use the existing separate editable Camera track or
+baked composition choice. Verify moving source frames in the saved result.
 
 `screen_record.polish{source,plan,camera?:"separate"|"baked"}` defaults to separate
 when a validated camera artifact exists: a bubble-free screen and visible Camera

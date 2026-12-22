@@ -168,7 +168,7 @@ fn route_verb<'a>(
         // ------------------------------------------------------------------
         DispatchTarget::ProjectCreate => verb!(project_create(state, args, actor)),
         DispatchTarget::ProjectOpen => verb!(project_open(state, args, actor)),
-        DispatchTarget::ProjectList => verb!(project_list(args, actor)),
+        DispatchTarget::ProjectList => verb!(project_list(state, args, actor)),
         DispatchTarget::ProjectForget => verb!(project_forget(args)),
         DispatchTarget::ProjectDelete => verb!(project_delete(state, args)),
         DispatchTarget::ProjectSave => verb!(project_save(state)),

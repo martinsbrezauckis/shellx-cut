@@ -118,9 +118,9 @@ use graph_inputs::{
     RenderGeometry,
 };
 pub use options::{
-    apply_bitrate, format_codec_args, format_codec_args_for_color, parse_bitrate_kbps,
-    platform_spec, set_audio_bitrate, Fit, PlatformSpec, RenderColorMode, RenderOptions,
-    RenderPreset, Resolution, FORMAT_NAMES, PLATFORM_NAMES, PRESET_NAMES,
+    apply_bitrate, encoded_audio_bitrate_kbps, format_codec_args, format_codec_args_for_color,
+    parse_bitrate_kbps, platform_spec, set_audio_bitrate, Fit, PlatformSpec, RenderColorMode,
+    RenderOptions, RenderPreset, Resolution, FORMAT_NAMES, PLATFORM_NAMES, PRESET_NAMES,
 };
 #[cfg(test)]
 use region_blocks::grade_window_block;
@@ -3342,7 +3342,7 @@ fn render_gpu(
 
     // Progress streamed via -progress pipe:1; no-op closure when not wanted.
     let cb: ProgressFn = on_progress.unwrap_or_else(|| Box::new(|_| {}));
-    run_progress_atomic(&args, out, edl.duration_ms, cb.as_ref())?;
+    opts.encode_final(&args, out, edl.duration_ms, cb.as_ref())?;
 
     let (gw, gh) = opts.output_geometry(project, edl);
     let non_default = opts.fit != Fit::Contain || opts.resolution != Resolution::Project;
@@ -3472,7 +3472,7 @@ pub fn render_final(
 
     // Progress streamed via -progress pipe:1; no-op closure when not wanted.
     let cb: ProgressFn = on_progress.unwrap_or_else(|| Box::new(|_| {}));
-    run_progress_atomic(&args, &out, edl.duration_ms, cb.as_ref())
+    opts.encode_final(&args, &out, edl.duration_ms, cb.as_ref())
         .map_err(|e| reverse_memory::stall_context(project, edl, 0, e))?;
 
     // Record geometry/fit only when NON-default — a default render
@@ -4001,7 +4001,7 @@ pub fn render_segmented(
         margs.extend(preset.audio_args.iter().cloned());
         margs.extend(DETERMINISM_FLAGS.iter().map(|s| s.to_string()));
         margs.push(out.display().to_string());
-        run_progress_atomic(&margs, out, dur, &|p| {
+        opts.encode_final(&margs, out, dur, &|p| {
             cb(video_weight + p * (1.0 - video_weight))
         })?;
     } else {
@@ -4015,7 +4015,7 @@ pub fn render_segmented(
         ];
         mv.extend(DETERMINISM_FLAGS.iter().map(|s| s.to_string()));
         mv.push(out.display().to_string());
-        crate::ffmpeg::run_ffmpeg_atomic_output(&mv, out)?;
+        crate::ffmpeg::run_ffmpeg_validated_atomic_output(&mv, out, |p| opts.check_size(p))?;
     }
     cb(1.0);
 

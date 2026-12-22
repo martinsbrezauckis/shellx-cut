@@ -14,7 +14,7 @@ fn video_compositor<'a>(
     plan: &'a EditPlan,
     grab: impl FnOnce(u64) -> Result<(u32, u32, Vec<u8>)>,
 ) -> Result<Compositor<'a>> {
-    if matches!(plan.background, record_core::Background::BlurScreen { .. }) {
+    if plan.uses_blur_screen() {
         let t = (plan.duration_ms / 4).min(plan.duration_ms.saturating_sub(1));
         let (w, h, bytes) = grab(t).map_err(|error| {
             RecordError::new(
@@ -269,7 +269,7 @@ pub fn render_frame_png(
         RecordError::new(error_codes::IO, "decode frame", "Pixmap::from_vec failed")
     })?;
     // For BlurScreen, blur this frame into the backdrop (consistent with render_video).
-    let out = if matches!(plan.background, record_core::Background::BlurScreen { .. }) {
+    let out = if plan.uses_blur_screen() {
         crate::Compositor::with_bg(plan, Some(&src))?.frame(&src, t_ms)
     } else {
         compose_frame(&src, plan, t_ms)?

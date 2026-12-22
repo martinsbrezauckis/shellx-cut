@@ -34,6 +34,7 @@ const CAPTURE_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) struct NativeCameraRun {
     // Keep all engine-owned objects before the MF/COM leases. `release_native`
     // takes them explicitly on every terminal path, including Close failure.
+    obs: Option<super::windows_obs::Graph>,
     engine: Option<IMFCaptureEngine>,
     events: Option<IMFCaptureEngineOnEventCallback>,
     samples: Option<IMFCaptureEngineOnSampleCallback>,
@@ -68,6 +69,17 @@ impl NativeCameraRun {
     ) -> Result<Self> {
         let com = CameraComApartment::initialize()?;
         let mf = MediaFoundationLease::start()?;
+        if device_id == super::windows_obs::device().id {
+            return Self::start_obs(
+                capture_directory,
+                capture_id,
+                screen_origin,
+                run_offset,
+                gate,
+                com,
+                mf,
+            );
+        }
         // Keep this encompassing lease live from enumeration through engine
         // release: the selected IMFActivate must never outlive MFStartup.
         let selected = find_device(device_id)?.ok_or_else(|| {
@@ -222,6 +234,7 @@ impl NativeCameraRun {
             let mut stage = prepared.stage;
             stage.retain_unfinalized();
             Ok(Self {
+                obs: None,
                 engine: Some(engine),
                 events: Some(event_callback),
                 samples: Some(sample_callback),
@@ -313,3 +326,6 @@ mod stop;
 #[path = "windows_camera_run_start_helpers.rs"]
 mod start_helpers;
 use start_helpers::{configure_preview, release_start_failure};
+
+#[path = "windows_obs_run.rs"]
+mod obs_run;

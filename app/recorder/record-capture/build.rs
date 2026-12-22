@@ -92,6 +92,18 @@ fn main() {
 
     let has_windows_capture = std::env::var("CARGO_FEATURE_CAPTURE_WINDOWS").is_ok();
     if target_os == "windows" && has_windows_capture {
+        println!("cargo:rerun-if-changed=src/windows_dshow_obs.cpp");
+        println!("cargo:rerun-if-changed=src/windows_dshow_obs.h");
+        cc::Build::new()
+            .file("src/windows_dshow_obs.cpp")
+            .cpp(true)
+            .flag_if_supported("/std:c++17")
+            .flag_if_supported("/EHsc")
+            .compile("sxc_windows_dshow_obs");
+        println!("cargo:rustc-link-lib=strmiids");
+        println!("cargo:rustc-link-lib=ole32");
+        println!("cargo:rustc-link-lib=oleaut32");
+        println!("cargo:rustc-link-lib=advapi32");
         // The foreground desktop owns the Win32 Region overlay, while cutd
         // needs this smaller topology-only ABI to burn a one-use selection
         // after a fresh DisplayConfig/physical-target revalidation. Keep the

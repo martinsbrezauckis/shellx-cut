@@ -10,7 +10,7 @@ import {
   withAuthorizedOutputPath,
 } from '../src/lib/exportDestination'
 import { outputFolderLabel, outputFolderStatusFrom, outputFolderTitle } from '../src/lib/outputFolderStatus'
-import { exportSaveAs } from '../src/topbar/exportSaveAs'
+import { exportSaveAs, exportSaveAsWithCurrentFolder, linuxSaveAsDirectory } from '../src/topbar/exportSaveAs'
 import { EXPORT_OPTIONS } from '../src/topbar/model'
 
 const values = new Map([['cut.outputDir', '/chosen/exports']])
@@ -231,6 +231,27 @@ assert.deepEqual(applies, [], 'a stale project never authorizes a Save As destin
 const picked: Array<[string, string, string | undefined]> = []
 const notes: string[] = []
 const option = EXPORT_OPTIONS.find((entry) => entry.id === 'ass')!
+assert.equal(linuxSaveAsDirectory({ dir: null, resolved_dir: '/home/editor/Six.cutproj/exports', destination: 'project_exports', usable: true, problem: null, suggested_action: null }), '/home/editor/Six.cutproj/exports')
+assert.equal(linuxSaveAsDirectory({ dir: '/home/editor/Delivery', resolved_dir: '/home/editor/Delivery', destination: 'chosen', usable: true, problem: null, suggested_action: null }), '/home/editor/Delivery')
+assert.equal(linuxSaveAsDirectory({ dir: '/', resolved_dir: '/', destination: 'chosen', usable: true, problem: null, suggested_action: null }), '/')
+assert.equal(linuxSaveAsDirectory({ dir: null, resolved_dir: '/tmp/Six.cutproj/exports', destination: 'project_exports', usable: true, problem: null, suggested_action: null }), null)
+assert.equal(linuxSaveAsDirectory(null), null)
+let offeredDefault = ''
+await exportSaveAs(option, { key: 'opening' }, () => 'opening', async () => {}, () => {},
+  async (opts) => { offeredDefault = opts?.defaultPath ?? ''; return null }, '/home/editor/Six.cutproj/exports')
+assert.equal(offeredDefault, '/home/editor/Six.cutproj/exports/captions.ass')
+await exportSaveAsWithCurrentFolder(option, { key: 'opening' }, () => 'opening', async () => {}, () => {}, true,
+  async () => chosen('/home/editor/Delivery'), async () => { throw new Error('an existing folder needs no picker') },
+  async (opts) => { offeredDefault = opts?.defaultPath ?? ''; return null })
+assert.equal(offeredDefault, '/home/editor/Delivery/captions.ass')
+await exportSaveAsWithCurrentFolder(option, { key: 'opening' }, () => 'opening', async () => {}, () => {}, true,
+  async () => null, async () => '/home/editor/One-off', async (opts) => { offeredDefault = opts?.defaultPath ?? ''; return null })
+assert.equal(offeredDefault, '/home/editor/One-off/captions.ass')
+await exportSaveAsWithCurrentFolder(option, { key: 'opening' }, () => 'opening', async () => {}, () => {}, false,
+  async () => { throw new Error('other platforms must not read the Linux folder') },
+  async () => { throw new Error('other platforms must not open the Linux folder picker') },
+  async (opts) => { offeredDefault = opts?.defaultPath ?? ''; return null })
+assert.equal(offeredDefault, 'captions.ass')
 let liveProject = 'opening'
 const chooser = async () => {
   liveProject = 'replacement'

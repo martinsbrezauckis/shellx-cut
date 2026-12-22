@@ -1292,20 +1292,6 @@ async fn audio_drop_warning(
         detail,
     })
 }
-
-/// Append `warning` (if any) to an already-successful verb envelope without
-/// clobbering warnings the core path already attached.
-fn append_warning(res: VerbResult, warning: Option<cut_core::VerbWarning>) -> VerbResult {
-    match warning {
-        None => res,
-        Some(w) => {
-            let mut warns = res.warnings.clone().unwrap_or_default();
-            warns.push(w);
-            res.with_warnings(warns)
-        }
-    }
-}
-
 fn is_base_track(project: &cut_core::Project, track_id: &str) -> bool {
     let Some(kind) = project.track(track_id).map(|t| t.kind) else {
         return false; // unknown track — core will produce the not_found error
@@ -2008,6 +1994,11 @@ pub(in crate::dispatch) async fn edit_replace(
     } else {
         None
     };
+    if let Some(link) = &audio_link {
+        let guard = state.project.read().await;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        require_unlocked_linked_audio(&store.project, &link.clip)?;
+    }
     let rationale = a
         .rationale
         .clone()
@@ -2921,7 +2912,7 @@ pub(in crate::dispatch) async fn edit_paste_at(
                 // asset (the auto-place / linked-insert signature). Use the EDL
                 // for absolute timeline positions (clips are positional in the
                 // model). Only meaningful for a video source.
-                let audio_link = if link_audio && from_kind == cut_core::TrackKind::Video {
+                let mut audio_link = if link_audio && from_kind == cut_core::TrackKind::Video {
                     let edl = cut_core::edl_from_project(project);
                     // This clip's absolute timeline start.
                     let start = edl
@@ -2950,6 +2941,15 @@ pub(in crate::dispatch) async fn edit_paste_at(
                 } else {
                     None
                 };
+                if a.src_range_ms.is_some() {
+                    if let Some(link) = &mut audio_link {
+                        link.src_range = mapped_paste_audio_range(
+                            [mc.src_in_ms, mc.src_out_ms],
+                            link.src_range,
+                            src_range,
+                        )?;
+                    }
+                }
                 (src_asset, src_range, audio_link)
             }
             None => {

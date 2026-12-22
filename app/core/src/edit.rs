@@ -458,26 +458,34 @@ pub fn ripple_delete_pinned(
             ));
             continue;
         }
-        // Cumulative tracks: rebuild the clip list, cutting out [a, b).
-        // RIPPLE: shrinking earlier durations ripples later clips left
-        // automatically (gap closes). LIFT (ripple=false): a GapClip of the
-        // removed overlap is pushed in place of the cut content, so every
-        // later clip keeps its timeline position (the hole stays open).
+        // Ripple closes the range. Lift backfills the overlap with gaps.
         let mut cursor: u64 = 0;
         let mut new_clips: Vec<Clip> = Vec::new();
         let mut removed_ids: Vec<String> = Vec::new();
-        // The range-edge split id minted on THIS track (at most one per track:
-        // only a clip strictly containing [a,b) survives as both halves). None
-        // when no clip was split here. Recorded as `split_clip` in the effect.
+        // Only a clip spanning both edges can mint a split id on this track.
         let mut split_clip = None;
-        for clip in t.clips.drain(..) {
+        let mut lost_neighbor = false;
+        for mut clip in t.clips.drain(..) {
             let dur = clip.timeline_duration_ms();
             let (t0, t1) = (cursor, cursor + dur);
             cursor = t1;
+            // A crossfade belongs to the original pair. Removing its left
+            // clip or lifting its tail breaks the seam, even at an exact cut.
+            if lost_neighbor {
+                if let Clip::Media(c) = &mut clip {
+                    c.xfade_in_ms = 0;
+                    c.xfade_kind = None;
+                }
+            }
             if t1 <= a || t0 >= b {
-                new_clips.push(clip); // untouched (before or after the range)
+                lost_neighbor = false;
+                new_clips.push(clip);
                 continue;
             }
+            // Carry this decision only to the next original clip. A ripple
+            // that trims a tail keeps the same pair, while a lift separates
+            // them. A surviving right remnant still owns the following cut.
+            lost_neighbor = t1 <= b && (t0 >= a || !ripple);
             // The portion of THIS clip that the cut removes (for the lift gap).
             let cut_overlap = t1.min(b) - t0.max(a);
             match clip {
@@ -495,8 +503,6 @@ pub fn ripple_delete_pinned(
                         left.fade = left_fade;
                         new_clips.push(Clip::Media(left));
                     }
-                    // LIFT: backfill the removed span with a gap so positions
-                    // downstream don't shift. (RIPPLE drops the span entirely.)
                     if !ripple && cut_overlap > 0 {
                         new_clips.push(Clip::Gap(GapClip::new(cut_overlap)));
                     }
@@ -508,10 +514,7 @@ pub fn ripple_delete_pinned(
                             c.src_in_ms + crate::types::tl_off_to_src(b - t0, c.speed);
                         right.fade = right_fade;
                         if keeps_left {
-                            // Both halves survive → the right half is a new clip.
-                            // Pin the id from pinned_split_clips (replay path) or
-                            // allocate positionally (live path); record it so a
-                            // future skip-replay can pin it (rebase.rs).
+                            // Preserve the saved split id on replay.
                             let new_id = match pinned_split_clips {
                                 Some(ids) if pinned_cursor < ids.len() => {
                                     let id = ids[pinned_cursor].clone();
@@ -527,12 +530,8 @@ pub fn ripple_delete_pinned(
                             right.id = new_id.clone();
                             split_clip = Some((c.id.clone(), new_id));
                         }
-                        // A crossfade-in on the right remnant survived from the
-                        // original clip; but its left neighbour is now a gap
-                        // (lift) or different content — clear it so we never
-                        // dissolve from a gap (the renderer would skip it, but
-                        // keep the data model honest).
-                        if !ripple {
+                        // The original head owns the fade. A lift leaves a gap.
+                        if keeps_left || !ripple {
                             right.xfade_in_ms = 0;
                             right.xfade_kind = None;
                         }

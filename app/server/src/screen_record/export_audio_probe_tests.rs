@@ -24,17 +24,23 @@ fn prepared_audio_literal_probe_obeys_cancel() {
         .env("SHELLX_CUT_FFPROBE", &fake)
         .spawn()
         .unwrap();
-    let started = Instant::now();
+    let launched = Instant::now();
+    let marker = dir.path().join("started");
+    let mut probe_started = None;
     loop {
+        // Measure the cancellation bound from the stand-in's actual start.
+        // Process launch itself can be slow on a busy test host.
+        if marker.is_file() {
+            probe_started.get_or_insert_with(Instant::now);
+        }
+        let overdue = probe_started.is_some_and(|start| start.elapsed() > Duration::from_secs(2));
         if let Some(status) = child.try_wait().unwrap() {
             assert!(status.success(), "prepared audio probe child failed");
-            assert!(
-                dir.path().join("started").is_file(),
-                "stand-in probe never started"
-            );
+            assert!(marker.is_file(), "stand-in probe never started");
+            assert!(!overdue, "prepared audio probe outlived cancellation");
             break;
         }
-        if started.elapsed() > Duration::from_secs(2) {
+        if overdue || launched.elapsed() > Duration::from_secs(12) {
             child.kill().unwrap();
             child.wait().unwrap();
             panic!("prepared audio probe outlived cancellation");
@@ -46,28 +52,19 @@ fn prepared_audio_literal_probe_obeys_cancel() {
 #[cfg(unix)]
 #[test]
 fn prepared_audio_probe_child() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
     use std::time::Duration;
 
     let Some(dir) = std::env::var_os("CUT_EXPORT_AUDIO_PROBE_DIR") else {
         return;
     };
     let dir = std::path::PathBuf::from(dir);
-    let stopped = Arc::new(AtomicBool::new(false));
-    let on_cancel = stopped.clone();
+    // Never cancel before the stand-in is running. A startup failure must
+    // fail this test instead of being mistaken for a successful cancellation.
+    let marker = dir.join("started");
     let control =
         record_render::ffmpeg::ProcessControl::bounded(Duration::from_secs(10), move || {
-            on_cancel.load(Ordering::Relaxed)
+            marker.is_file()
         });
-    let marker = dir.join("started");
-    std::thread::spawn(move || {
-        let started = std::time::Instant::now();
-        while !marker.is_file() && started.elapsed() < Duration::from_secs(1) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        stopped.store(true, Ordering::Relaxed);
-    });
     let inputs = super::CaptureExportAudio {
         mic: None,
         system: Some(dir.join("stall%03d.wav")),

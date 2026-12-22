@@ -3,9 +3,9 @@
   "schema": "shellx-cut/verbs/1",
   "release_truth": {
     "schema": "shellx-cut/release-truth@1",
-    "version": "0.6.208",
+    "version": "0.6.209",
     "status": "candidate",
-    "published_version": "0.6.207"
+    "published_version": "0.6.208"
   },
   "mutation_controls": {
     "request_id": {
@@ -238,7 +238,7 @@
           }
         }
       },
-      "result": "{projects: [{id, name, path, created_ms, last_opened_ms, thumb?, duration_ms?, clip_count?, missing?}]}",
+      "result": "{projects: [{id, name, path, created_ms, last_opened_ms, thumb?, duration_ms?, clip_count?, missing?}], current_project_id: string|null} — the id of the currently open project in this list, or null when none is open; it may be absent from projects when q filters it out",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {
@@ -12811,7 +12811,7 @@
           },
           "audio_bitrate": {
             "type": "string",
-            "description": "Target AUDIO bitrate — e.g. '384k' (YouTube), '192k' (social, the default). Omitted = the format's default (192k AAC). Lossless formats (wav, prores PCM) ignore it."
+            "description": "Target AUDIO bitrate — e.g. '384k' (YouTube), '192k' (social). Omitted = the selected format and preset's default (high H.264 uses 256k AAC; standard H.264 uses 192k AAC). Lossless formats (wav, prores PCM) ignore it."
           },
           "profile": {
             "type": "string",
@@ -16082,7 +16082,7 @@
             "minLength": 1,
             "maxLength": 128,
             "pattern": "^[A-Za-z0-9_-]+$",
-            "description": "Opaque camera id copied unchanged from the current screen_record.doctor.camera.devices list. Supplying it is the explicit Use camera action: the screen-owned native sidecar may request OS camera permission or device access after the shared CaptureClock opens, waits for a real first frame, and at terminal Stop can publish a separately editable CameraArtifact. A Start acknowledgement alone does not prove camera frames or output. Omit it to record screen only. Available only when current Doctor advertises a supported native camera build and the selected device."
+            "description": "Opaque camera id copied unchanged from the current screen_record.doctor.camera.devices list. Supplying it is the explicit Use camera action: the screen-owned native sidecar may request OS camera permission or device access after the shared CaptureClock opens, waits for a real first frame, and at terminal Stop can publish a separately editable CameraArtifact. A Start acknowledgement alone does not prove camera frames or output. Omit it to record screen only. Available only when current Doctor advertises a supported native camera build and the selected device. On Windows the list can include OBS Virtual Camera through DirectShow. Start the OBS virtual camera with a live scene before recording. Other DirectShow-only devices are unsupported."
           },
           "camera_presentation": {
             "enum": [

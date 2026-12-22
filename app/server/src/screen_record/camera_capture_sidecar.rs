@@ -29,6 +29,17 @@ pub(super) struct CameraCaptureSidecar {
     terminal_tx: Option<mpsc::SyncSender<CameraTerminalState>>,
 }
 
+// A resumed take can switch cameras. Bound the join even when the initial
+// Windows device was physical and a later OBS callback blocks during Stop.
+// Leave time for normal encoder finalization outside a pause transition.
+fn camera_stop_grace(in_boundary: bool, windows: bool) -> Option<std::time::Duration> {
+    match (in_boundary, windows) {
+        (true, _) => Some(std::time::Duration::from_secs(2)),
+        (false, true) => Some(std::time::Duration::from_secs(30)),
+        _ => None,
+    }
+}
+
 impl CameraCaptureSidecar {
     pub(super) fn start(
         device_id: Option<String>,
@@ -196,9 +207,9 @@ impl CameraCaptureSidecar {
                 .worker
                 .take()
                 .expect("camera worker exists until finish");
-            super::camera_pause_worker::join_boundary_worker(
+            super::camera_pause_worker::join_camera_worker(
                 worker,
-                sidecar.in_boundary.load(Ordering::SeqCst),
+                camera_stop_grace(sidecar.in_boundary.load(Ordering::SeqCst), cfg!(windows)),
             )
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -264,9 +275,9 @@ impl Drop for CameraCaptureSidecar {
                 let _ = terminal_tx.send(CameraTerminalState::Cancelled);
             }
             if let Some(worker) = self.worker.take() {
-                if let Err(_error) = super::camera_pause_worker::join_boundary_worker(
+                if let Err(_error) = super::camera_pause_worker::join_camera_worker(
                     worker,
-                    self.in_boundary.load(Ordering::SeqCst),
+                    camera_stop_grace(self.in_boundary.load(Ordering::SeqCst), cfg!(windows)),
                 ) {
                     // Best effort: this Drop path has no capture id for a safe log line.
                 }
@@ -420,6 +431,37 @@ mod tests {
         let observed = result.inspect_err(|error| log_failure(dir.path(), error));
 
         assert_eq!(observed.unwrap_err(), expected);
+    }
+
+    #[test]
+    fn windows_camera_stop_is_bounded_even_outside_a_pause() {
+        use std::time::Duration;
+        assert_eq!(
+            camera_stop_grace(false, true),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(camera_stop_grace(true, true), Some(Duration::from_secs(2)));
+        assert_eq!(camera_stop_grace(true, false), Some(Duration::from_secs(2)));
+        assert_eq!(camera_stop_grace(false, false), None);
+    }
+
+    #[test]
+    fn stalled_camera_stop_returns_an_error_without_dropping_the_native_owner() {
+        use super::super::camera_pause_worker::join_camera_worker;
+        use std::time::Duration;
+        let (release, stalled) = mpsc::channel();
+        let (closed, observed) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            stalled.recv_timeout(Duration::from_secs(5)).unwrap();
+            closed.send(()).unwrap();
+            Ok(())
+        });
+        let error = join_camera_worker(worker, Some(Duration::ZERO)).unwrap_err();
+        assert_eq!(error.code, error_codes::CAPTURE);
+        assert!(error.message.contains("still closing"));
+        assert_eq!(observed.try_recv(), Err(mpsc::TryRecvError::Empty));
+        release.send(()).unwrap();
+        observed.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[test]

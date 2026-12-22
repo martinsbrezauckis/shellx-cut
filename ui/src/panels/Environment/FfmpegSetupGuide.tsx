@@ -115,8 +115,15 @@ export default function FfmpegSetupGuide({
     if (!path) return
     setBusy(true)
     setNote(null)
-    const r = await callVerb('system.set_ffmpeg', { path })
-    setBusy(false)
+    let r
+    try {
+      r = await callVerb('system.set_ffmpeg', { path })
+    } catch {
+      setNote('Could not check the chosen FFmpeg. Check the connection to ShellX Cut, then choose the file again.')
+      return
+    } finally {
+      setBusy(false)
+    }
     if (!r.ok) {
       setNote([r.error?.message, r.error?.suggested_action].filter(Boolean).join('. ') || 'That file could not be used. Choose a different ffmpeg.')
       return

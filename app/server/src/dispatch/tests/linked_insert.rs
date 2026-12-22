@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn muxed_asset() -> cut_core::Asset {
+pub(super) fn muxed_asset() -> cut_core::Asset {
     cut_core::Asset {
         full_file_digest: None,
         path: "/fixture/linked.mp4".into(),
@@ -15,7 +15,7 @@ fn muxed_asset() -> cut_core::Asset {
     }
 }
 
-async fn linked_insert_state(name: &str) -> AppState {
+pub(super) async fn linked_insert_state(name: &str) -> AppState {
     let root = tempfile::tempdir().unwrap();
     let project_dir = root.keep().join(format!("{name}.cutproj"));
     let state = AppState::new();
@@ -37,7 +37,7 @@ async fn linked_insert_state(name: &str) -> AppState {
     state
 }
 
-fn linked_args(video_track: &str, audio_track: &str) -> Value {
+pub(super) fn linked_args(video_track: &str, audio_track: &str) -> Value {
     json!({
         "asset": "a1",
         "at_ms": 1_000,

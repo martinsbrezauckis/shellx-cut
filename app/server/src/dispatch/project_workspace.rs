@@ -11,12 +11,14 @@ use crate::jobs::{run_owned, ProcessControl, ProcessTermination};
 mod close;
 mod project_health;
 mod project_identity;
+mod project_list;
 mod project_paths;
 mod project_sync;
 mod rename;
 pub(super) use close::project_close;
 use project_health::{format_reduced_warnings, project_health as project_health_read};
 pub(crate) use project_identity::project_identity as path_free_project_identity;
+pub(super) use project_list::project_list;
 pub(crate) use project_paths::default_projects_dir;
 pub(super) use rename::project_rename;
 
@@ -431,26 +433,6 @@ fn post_open_warning(code: &str, error: CutError) -> cut_core::VerbWarning {
         message: error.message,
         detail,
     }
-}
-
-/// project.list{sort?, q?} → the recent-projects index, reconciled against the
-/// managed projects dir + the filesystem (missing `.cutproj`s flagged, un-indexed
-/// ones discovered). READ-ONLY discovery — the reopen itself is `project.open`.
-pub(super) async fn project_list(args: Value, actor: Actor) -> Result<VerbResult, CutError> {
-    #[derive(serde::Deserialize, Default)]
-    struct Args {
-        sort: Option<String>,
-        q: Option<String>,
-    }
-    let a: Args = parse_args(args)?;
-    let sort = a.sort.as_deref().unwrap_or("recent");
-    let managed = default_projects_dir()?;
-    let projects = crate::projects_index::list(&managed, sort, a.q.as_deref())
-        .map_err(crate::projects_index::refusal)?;
-    Ok(crate::projects_index::with_rebuilt_notice_for(
-        VerbResult::ok(json!({ "projects": projects })),
-        &actor,
-    ))
 }
 
 /// project.forget{id?|path?} → drop a project from the recent index. Does NOT delete

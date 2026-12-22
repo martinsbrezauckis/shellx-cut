@@ -441,3 +441,35 @@ async fn rename_commits_and_emits_event_when_recent_index_save_fails() {
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+#[tokio::test]
+async fn project_list_identifies_open_row_when_names_repeat() {
+    if crate::private_home::run_with_private_home(
+        "dispatch::project_workspace::tests::project_list_identifies_open_row_when_names_repeat",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let first_parent = root.path().join("first");
+    let second_parent = root.path().join("second");
+    std::fs::create_dir_all(&first_parent).unwrap();
+    std::fs::create_dir_all(&second_parent).unwrap();
+    let first = ProjectStore::create(&first_parent, "Same", None).unwrap();
+    let second = ProjectStore::create(&second_parent, "Same", None).unwrap();
+    crate::projects_index::note_created("Same", &first.dir.to_string_lossy()).unwrap();
+    crate::projects_index::note_created("Same", &second.dir.to_string_lossy()).unwrap();
+    let second_id = crate::projects_index::id_for(&second.dir.to_string_lossy());
+    let state = AppState::new();
+    *state.project.write().await = Some(second);
+    let result = project_list(&state, json!({}), Actor::system())
+        .await
+        .unwrap();
+    let body = result.result.unwrap();
+    assert_eq!(body["projects"].as_array().unwrap().len(), 2);
+    assert_eq!(body["current_project_id"], second_id);
+    *state.project.write().await = None;
+    let closed = project_list(&state, json!({}), Actor::system())
+        .await
+        .unwrap();
+    assert!(closed.result.unwrap()["current_project_id"].is_null());
+}

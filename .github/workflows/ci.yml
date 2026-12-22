@@ -193,7 +193,7 @@ jobs:
     name: Rust (${{ matrix.platform }})
     runs-on: ${{ matrix.platform }}
     # Allow for setup and diagnostics outside the workspace test watchdog.
-    timeout-minutes: ${{ matrix.platform == 'macos-26' && 110 || 70 }}
+    timeout-minutes: ${{ matrix.platform == 'ubuntu-24.04' && 130 || matrix.platform == 'macos-26' && 110 || 70 }}
     strategy:
       # One platform failing must not cancel the others — see the header.
       fail-fast: false
@@ -223,6 +223,7 @@ jobs:
 
       - name: Install Linux build deps
         if: matrix.platform == 'ubuntu-24.04'
+        timeout-minutes: 45
         env:
           DEBIAN_FRONTEND: noninteractive
         # Linux capture tests need GStreamer source, conversion, muxing, and H.264 plugins.
@@ -470,7 +471,7 @@ jobs:
         # program is running (a long silent compile is not a stall); the total limit includes the build.
         run: >-
           node ../scripts/public/ci-watchdog.mjs --quiet-minutes 10
-          --total-minutes ${{ matrix.platform == 'macos-26' && 90 || 50 }}
+          --total-minutes ${{ matrix.platform == 'ubuntu-24.04' && 70 || matrix.platform == 'macos-26' && 90 || 50 }}
           --test-limit-minutes 20 --arm-on-test-process
           --out ../ci-stall-diagnosis/rust-${{ matrix.platform }}
           -- cargo test --workspace --no-fail-fast

@@ -1,6 +1,6 @@
 //! compose.rs — the polish compositor (pure, deterministic, no ffmpeg).
 //!
-//! `Compositor::new(plan)` precomputes the INVARIANT layers once — background,
+//! `Compositor::new(plan)` precomputes reusable layers once — backgrounds,
 //! drop shadow, and the rounded-card alpha mask — into a `base` pixmap. Each
 //! `frame(source, t_ms)` then clones that base and draws only the DYNAMIC parts:
 //! the eased-zoom source (clipped to the rounded card via the prebuilt mask),
@@ -8,15 +8,18 @@
 //! cheap memcpy; rebuilding the gradient + shadow + mask every frame is not — so
 //! this is the production-grade path. Same inputs ⇒ identical pixels (golden-testable).
 
-use record_core::EditPlan;
+#[path = "backdrops.rs"]
+mod backdrops;
+
+use record_core::{EditPlan, StudioBackground};
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, Mask, MaskType, Paint, PathBuilder, Pixmap,
     PixmapPaint, Stroke, Transform,
 };
 
 use crate::{
-    card_rect, circle_mask, cursor_sample_at, draw_card_shadow, draw_cursor, draw_ripple,
-    fill_background, output_mask_for, output_size, rounded_rect_path, CardRect, RIPPLE_MS,
+    card_rect, circle_mask, cursor_sample_at, draw_cursor, draw_ripple, output_mask_for,
+    output_size, rounded_rect_path, CardRect, RIPPLE_MS,
 };
 
 /// Webcam-bubble geometry for one rendered frame.
@@ -35,6 +38,7 @@ pub struct Compositor<'a> {
     card: CardRect,
     /// Background + shadow, rendered once; cloned per frame.
     base: Pixmap,
+    backgrounds: Vec<(StudioBackground, Pixmap)>,
     /// Rounded-card clip mask (output-sized), or None when the frame is disabled.
     mask: Option<Mask>,
     /// Caption lines (loaded once from the plan's transcript), empty if no captions.
@@ -92,24 +96,7 @@ impl<'a> Compositor<'a> {
             (c, r)
         };
 
-        let mut base = Pixmap::new(out_w, out_h).ok_or_else(|| {
-            record_core::RecordError::new(
-                record_core::error_codes::INVALID_ARGS,
-                "invalid edit plan",
-                "unable to allocate derived output pixmap",
-            )
-        })?;
-        match (&plan.background, bg_frame) {
-            (record_core::Background::BlurScreen { .. }, Some(frame)) => {
-                crate::fill_blur_bg(&mut base, frame)
-            }
-            _ => fill_background(&mut base, &plan.background),
-        }
-        if plan.frame.enabled && !cover {
-            if let Some(sh) = &plan.frame.shadow {
-                draw_card_shadow(&mut base, &card, radius, sh);
-            }
-        }
+        let (base, backgrounds) = backdrops::layers(plan, card, radius, bg_frame)?;
         let mask = if radius > 0.5 {
             output_mask_for(out_w, out_h, &card, radius)
         } else {
@@ -127,6 +114,7 @@ impl<'a> Compositor<'a> {
             out_h,
             card,
             base,
+            backgrounds,
             mask,
             caption_lines,
         })
@@ -183,8 +171,7 @@ impl<'a> Compositor<'a> {
     /// Compose one polished output frame from a decoded `source` frame at `t_ms`.
     pub fn frame(&self, source: &Pixmap, t_ms: u64) -> Pixmap {
         let plan = self.plan;
-        let card = self.card;
-        let mut out = self.base.clone();
+        let (card, mask, mut out) = self.backdrop_at(t_ms);
 
         // Eased zoom → transform mapping source px → output px (incl. card offset).
         let (z, cx, cy) = plan.zoom.eval(t_ms);
@@ -212,7 +199,7 @@ impl<'a> Compositor<'a> {
             source.as_ref(),
             &paint,
             Transform::from_row(a, 0.0, 0.0, a, card.x + tx, card.y + ty),
-            self.mask.as_ref(),
+            mask,
         );
 
         // Map a source pixel → output coords through the same zoom transform.

@@ -456,18 +456,18 @@ fn sealed_reply(kind: StreamBoundaryKind, generation: u64) -> StreamAcknowledgem
     }
 }
 
-/// A blocked pause/resume call cannot add an unbounded wait to physical Stop.
+/// Native teardown can stall in a driver or while draining OBS callbacks.
 /// On timeout the detached thread retains native ownership and cleanup; no
 /// completed project may be published on the strength of this refusal.
-pub(super) fn join_boundary_worker<T>(
+pub(super) fn join_camera_worker<T>(
     worker: std::thread::JoinHandle<record_core::Result<T>>,
-    bounded: bool,
+    grace: Option<Duration>,
 ) -> record_core::Result<T> {
-    if bounded {
-        let deadline = Instant::now() + Duration::from_secs(2);
+    if let Some(grace) = grace {
+        let deadline = Instant::now() + grace;
         while !worker.is_finished() {
             if Instant::now() >= deadline {
-                return Err(camera_error("the camera is still closing", "a camera pause or resume did not return within the two-second Stop grace; its worker retains the camera files until it closes"));
+                return Err(camera_error("the camera is still closing", "Camera Stop timed out. The camera worker retains the files until it finishes closing."));
             }
             std::thread::sleep(Duration::from_millis(5));
         }

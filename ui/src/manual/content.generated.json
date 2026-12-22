@@ -1,6 +1,6 @@
 {
   "schema": "shellx-cut/manual-content@1",
-  "appVersion": "0.6.208",
+  "appVersion": "0.6.209",
   "featureCount": 206,
   "features": [
     {
@@ -1729,8 +1729,8 @@
       "group": "record",
       "title": "Camera take",
       "where": "Record workspace",
-      "description": "Turn Camera on in Polished mode when Doctor lists a current device. Choose a corner, Circle or Rounded rectangle, and size. New polished recordings use an editable Camera track by default. Select its clip for the Camera section in Inspector, or turn off Edit the camera later (own track) before recording to bake the bubble in instead.",
-      "requirement": "Camera is optional and available in Polished mode on Windows, macOS and Linux when a compatible device appears in the camera list. Allow camera access in your operating-system permissions. If the selected camera cannot record, Cut stops the take and reports the problem; choose another available device or turn Camera off before starting again. Raw mode keeps Camera off.",
+      "description": "Turn Camera on in Polished mode when Doctor lists a current device. On Windows, OBS Virtual Camera is offered even when it is available only through DirectShow; other DirectShow-only cameras are outside this support. Select the current OBS choice explicitly and use a visibly moving scene. Choose a corner, Circle or Rounded rectangle, and size. New polished recordings use an editable Camera track by default. Select its clip for the Camera section in Inspector, or turn off Edit the camera later (own track) before recording to bake the bubble in instead.",
+      "requirement": "Camera is optional and available in Polished mode on Windows, macOS and Linux when a compatible device appears in the camera list. Allow camera access in your operating-system permissions. Listing never opens the camera or requests permission. If the exact selected camera disappears, is busy, or supplies no frames, Cut stops the take and reports the problem without switching cameras; choose another available device or turn Camera off before starting again. Raw mode keeps Camera off.",
       "api": "screen_record.doctor camera, screen_record.start {camera_id}"
     },
     {

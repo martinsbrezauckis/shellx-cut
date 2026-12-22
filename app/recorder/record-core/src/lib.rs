@@ -17,6 +17,7 @@
 //! Primary callers: record-engine (reads EventTrack → writes EditPlan),
 //! record-render (reads RecordingProject+EditPlan → MP4/GIF), record-cli.
 
+mod background;
 pub mod cadence;
 pub mod camera;
 pub mod capture_quality;
@@ -51,6 +52,7 @@ mod scene_tests;
 /// Project file schema tag (written into `RecordingProject.schema`).
 pub const SCHEMA: &str = "shellx-record/1";
 
+pub use background::{BackgroundKeyframe, StudioBackground};
 pub use cadence::{
     backend_fps_v1, backend_requested_v1, CadenceError, CaptureCadence, FrameRate,
     ProbedMediaCadence, CAPTURE_CADENCE_SCHEMA,

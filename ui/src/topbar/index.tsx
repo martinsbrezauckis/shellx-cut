@@ -32,7 +32,7 @@ import {
   recheckVideoTools,
 } from '../lib/videoToolsSetup'
 import { isTauri, pickFolder, pickOtio } from '../lib/tauri'
-import { exportSaveAs } from './exportSaveAs'
+import { exportSaveAsWithCurrentFolder } from './exportSaveAs'
 import { publishRenameIndexWarning } from './projectRenameFeedback'
 import { Availability, availabilitySentence, useAvailability, useControl } from '../lib/availability'
 import { Button, IconButton, SplitButton } from '../ds/controls/index'
@@ -525,12 +525,12 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
       await startExport()
     }
   }
-
   const onExportSaveAs = async (opt: (typeof EXPORT_OPTIONS)[number]) => {
     if (ffmpegMissing && exportNeedsFfmpeg(opt.id) && blockMissingFfmpeg(`exporting ${opt.label}`)) return
     if (desktopAvailability.state === 'absent') { flash(availabilitySentence('shell.desktop')); return }
-    await exportSaveAs(opt, { key: projectKey, origin: project?.project_identity?.origin_path_sha256 },
-      () => currentProjectKey.current, (path, key, origin) => onExport(opt, path, key, origin), flash)
+    await exportSaveAsWithCurrentFolder(opt, { key: projectKey, origin: project?.project_identity?.origin_path_sha256 },
+      () => currentProjectKey.current, (path, key, origin) => onExport(opt, path, key, origin), flash,
+      /^Linux/.test(navigator.platform))
   }
 
   // Storyboard: open the overlay immediately (busy state) and ask the engine for

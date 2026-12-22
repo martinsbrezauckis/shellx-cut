@@ -2,7 +2,7 @@
 //!
 //! The live Studio UI writes composition changes beside the raw capture. Those
 //! events are metadata only: the recorder keeps raw streams, and the polish pass
-//! later replays this file into the `EditPlan.webcam.timeline`.
+//! later replays this file into the edit plan's camera and background timelines.
 
 use std::path::{Path, PathBuf};
 
@@ -227,25 +227,7 @@ pub(crate) fn apply_studio_events_to_plan(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    if let Some(background) = log
-        .events
-        .iter()
-        .enumerate()
-        .filter(|(_, event)| event.source == "background" && event.kind == "style")
-        .max_by_key(|(index, event)| (event.logical_ts.unwrap_or(*index as u64), *index))
-        .map(|(_, event)| event)
-        .and_then(|event| event.background.as_deref())
-    {
-        plan.background = studio_background_to_record_background(background)?;
-        if background == "none" {
-            // "None" is full-bleed source footage, not a transparent card
-            // floating over transparent/black output margins.
-            plan.frame.enabled = false;
-            plan.frame.padding = 0.0;
-            plan.frame.corner_radius = 0.0;
-            plan.frame.shadow = None;
-        }
-    }
+    project_studio_background(plan, log)?;
 
     let existing_source = plan.webcam.as_ref().map(|wc| wc.source.clone());
     let Some(source) = webcam_source.or(existing_source) else {
@@ -356,13 +338,15 @@ fn studio_shape_to_record_shape(
 fn studio_background_to_record_background(
     background: &str,
 ) -> Result<record_core::Background, CutError> {
+    Ok(studio_background_style(background)?.background())
+}
+
+fn studio_background_style(background: &str) -> Result<record_core::StudioBackground, CutError> {
     match background {
-        "gradient" => Ok(record_core::Background::default()),
-        "solid" => Ok(record_core::Background::Solid {
-            color: record_core::Rgba::rgb(18, 20, 28),
-        }),
-        "none" => Ok(record_core::Background::Transparent),
-        "blur_screen" => Ok(record_core::Background::BlurScreen { sigma: 8.0 }),
+        "gradient" => Ok(record_core::StudioBackground::Gradient),
+        "solid" => Ok(record_core::StudioBackground::Solid),
+        "none" => Ok(record_core::StudioBackground::None),
+        "blur_screen" => Ok(record_core::StudioBackground::BlurScreen),
         _ => Err(CutError::new(
             error_codes::INVALID_ARGS,
             "unsupported Studio background",
@@ -370,6 +354,67 @@ fn studio_background_to_record_background(
         )
         .with_suggested_action("Pass background as gradient, solid, blur_screen, or none.")),
     }
+}
+
+fn project_studio_background(
+    plan: &mut record_core::EditPlan,
+    log: &StudioEventLog,
+) -> Result<(), CutError> {
+    let mut ordered = Vec::new();
+    for (ordinal, event) in log.events.iter().enumerate() {
+        if event.source != "background" || event.kind != "style" {
+            continue;
+        }
+        validate_studio_event(event)?;
+        if event.t_ms > plan.duration_ms {
+            continue;
+        }
+        let Some(background) = event.background.as_deref() else {
+            // validate_studio_event rejects this; keep projection total if its
+            // validation contract ever changes.
+            continue;
+        };
+        ordered.push((
+            event.t_ms,
+            event.logical_ts.unwrap_or(ordinal as u64),
+            ordinal,
+            studio_background_style(background)?,
+        ));
+    }
+    ordered.sort_by_key(|&(t_ms, logical_ts, ordinal, _)| (t_ms, logical_ts, ordinal));
+
+    // At a shared media time, durable acceptance order wins. Keep only the
+    // final style so EditPlan's timeline has strictly increasing times.
+    let mut keys: Vec<record_core::BackgroundKeyframe> = Vec::new();
+    for (t_ms, _, _, style) in ordered {
+        if let Some(last) = keys.last_mut() {
+            if last.t_ms == t_ms {
+                last.style = style;
+                continue;
+            }
+        }
+        keys.push(record_core::BackgroundKeyframe { t_ms, style });
+    }
+    keys.dedup_by(|later, earlier| later.style == earlier.style);
+
+    if keys.len() == 1 && keys[0].t_ms == 0 {
+        // Keep the historical static plan for a constant initial choice.
+        // "None" fills the source without decorative margins.
+        let style = keys[0].style;
+        plan.background = style.background();
+        if style == record_core::StudioBackground::None {
+            plan.frame.enabled = false;
+            plan.frame.padding = 0.0;
+            plan.frame.corner_radius = 0.0;
+            plan.frame.shadow = None;
+        }
+        plan.background_timeline.clear();
+    } else if !keys.is_empty() {
+        // Keep the frame as the baseline before the first key. Camera-only
+        // edits have no background keys and must leave the timeline intact.
+        plan.background_timeline = keys;
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_studio_event(event: &StudioEvent) -> Result<(), CutError> {
@@ -541,304 +586,5 @@ fn validate_camera_transform(event: &StudioEvent) -> Result<(), CutError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn studio_autoedit_accepts_camera_tail_past_screen_stop() {
-        let mut plan = record_core::EditPlan::empty(320, 180, 1_000, 30.0);
-        let measured_clock = record_core::CameraClockRange {
-            first_frame_offset_ms: 200,
-            end_frame_offset_ms: 1_033,
-        };
-        apply_studio_events_to_plan(
-            &mut plan,
-            Some("camera/camera.mp4".into()),
-            Some(measured_clock),
-            &StudioEventLog::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            plan.webcam.as_ref().unwrap().camera_clock,
-            Some(measured_clock.clipped_to_plan(plan.duration_ms)),
-        );
-        plan.validate().unwrap();
-    }
-
-    #[test]
-    fn studio_none_removes_the_backdrop_and_decorative_frame() {
-        let mut plan = record_core::EditPlan::empty(320, 180, 1_000, 30.0);
-        let log = StudioEventLog {
-            version: STUDIO_EVENTS_VERSION,
-            events: vec![StudioEvent {
-                logical_ts: Some(1),
-                t_ms: 0,
-                source: "background".into(),
-                kind: "style".into(),
-                visible: None,
-                x: None,
-                y: None,
-                size: None,
-                shape: None,
-                radius: None,
-                label: None,
-                background: Some("none".into()),
-            }],
-        };
-        apply_studio_events_to_plan(&mut plan, None, None, &log).unwrap();
-        assert!(matches!(
-            plan.background,
-            record_core::Background::Transparent
-        ));
-        assert!(!plan.frame.enabled);
-        assert_eq!(plan.frame.padding, 0.0);
-        assert_eq!(plan.frame.corner_radius, 0.0);
-        assert!(plan.frame.shadow.is_none());
-        assert!(matches!(
-            studio_background_to_record_background("solid").unwrap(),
-            record_core::Background::Solid { .. }
-        ));
-    }
-
-    #[test]
-    fn studio_layout_survives_scene_switch_until_explicit_camera_reset() {
-        let mut plan = record_core::EditPlan::empty(320, 180, 2_000, 30.0);
-        // This is the plan just produced by Recording Scenes: its initial
-        // composition is followed by a live scene activation at 1s.
-        plan.webcam = Some(record_core::WebcamOverlay {
-            source: "scene-camera.mp4".into(),
-            shape: record_core::WebcamShape::Circle,
-            anchor: record_core::Anchor::TopRight,
-            margin: 0.04,
-            size: 0.25,
-            camera_clock: None,
-            timeline: vec![
-                record_core::WebcamKeyframe {
-                    t_ms: 0,
-                    visible: Some(true),
-                    x: Some(0.70),
-                    y: Some(0.04),
-                    size: Some(0.25),
-                    shape: Some(record_core::WebcamShape::Circle),
-                },
-                record_core::WebcamKeyframe {
-                    t_ms: 1_000,
-                    visible: Some(true),
-                    x: Some(0.04),
-                    y: Some(0.04),
-                    size: Some(0.20),
-                    shape: Some(record_core::WebcamShape::RoundedRect { radius: 18.0 }),
-                },
-                record_core::WebcamKeyframe {
-                    t_ms: 1_800,
-                    visible: Some(true),
-                    x: Some(0.70),
-                    y: Some(0.70),
-                    size: Some(0.25),
-                    shape: Some(record_core::WebcamShape::Circle),
-                },
-            ],
-        });
-        let log = StudioEventLog {
-            version: STUDIO_EVENTS_VERSION,
-            events: vec![
-                // The initial Studio configuration is accepted after the
-                // capture-start scene snapshot, so it wins at t=0.
-                StudioEvent {
-                    logical_ts: Some(1),
-                    t_ms: 0,
-                    source: "camera".into(),
-                    kind: "transform".into(),
-                    visible: None,
-                    x: Some(0.04),
-                    y: Some(0.46),
-                    size: Some(0.50),
-                    shape: Some("circle".into()),
-                    radius: None,
-                    label: None,
-                    background: None,
-                },
-                // A later direct Studio choice replaces the carried layout.
-                StudioEvent {
-                    logical_ts: Some(2),
-                    t_ms: 1_200,
-                    source: "camera".into(),
-                    kind: "transform".into(),
-                    visible: None,
-                    x: Some(0.80),
-                    y: Some(0.20),
-                    size: Some(0.28),
-                    shape: Some("circle".into()),
-                    radius: None,
-                    label: None,
-                    background: None,
-                },
-                // A manual live edit after the later scene activation wins
-                // from its own timestamp without deleting the scene history.
-                StudioEvent {
-                    logical_ts: Some(3),
-                    t_ms: 1_500,
-                    source: "camera".into(),
-                    kind: "transform".into(),
-                    visible: None,
-                    x: Some(0.60),
-                    y: Some(0.50),
-                    size: Some(0.35),
-                    shape: Some("rounded_rect".into()),
-                    radius: Some(12.0),
-                    label: None,
-                    background: None,
-                },
-                StudioEvent {
-                    logical_ts: Some(4),
-                    t_ms: 1_600,
-                    source: "camera".into(),
-                    kind: "reset".into(),
-                    visible: None,
-                    x: None,
-                    y: None,
-                    size: None,
-                    shape: None,
-                    radius: None,
-                    label: None,
-                    background: None,
-                },
-            ],
-        };
-
-        assert_eq!(
-            apply_studio_events_to_plan(&mut plan, None, None, &log).unwrap(),
-            4
-        );
-        let timeline = &plan.webcam.as_ref().unwrap().timeline;
-        assert_eq!(timeline.len(), 7);
-        assert_eq!(timeline[0].t_ms, 0);
-        assert_eq!(timeline[0].x, Some(0.70));
-        assert_eq!(timeline[1].t_ms, 0);
-        assert_eq!(timeline[1].x, Some(0.04));
-        assert_eq!(timeline[2].t_ms, 1_000);
-        assert_eq!(timeline[2].x, Some(0.04));
-        assert_eq!(timeline[2].y, Some(0.46));
-        assert_eq!(timeline[2].size, Some(0.50));
-        assert_eq!(timeline[2].shape, Some(record_core::WebcamShape::Circle));
-        assert_eq!(timeline[3].t_ms, 1_200);
-        assert_eq!(timeline[3].x, Some(0.80));
-        assert_eq!(timeline[4].t_ms, 1_500);
-        assert_eq!(timeline[4].x, Some(0.60));
-        assert_eq!(timeline[5].t_ms, 1_600);
-        assert_eq!(timeline[5].x, Some(0.04));
-        assert_eq!(timeline[5].size, Some(0.20));
-        assert_eq!(
-            timeline[5].shape,
-            Some(record_core::WebcamShape::RoundedRect { radius: 18.0 })
-        );
-        assert_eq!(timeline[6].t_ms, 1_800);
-        assert_eq!(timeline[6].x, Some(0.70));
-        assert_eq!(
-            plan.webcam
-                .as_ref()
-                .unwrap()
-                .placement_at(1_250, 320, 180)
-                .x,
-            0.80
-        );
-        let retained = plan.webcam.as_ref().unwrap().placement_at(1_100, 320, 180);
-        assert_eq!((retained.x, retained.y, retained.size), (0.04, 0.46, 0.50));
-        assert_eq!(retained.shape, record_core::WebcamShape::Circle);
-        assert_eq!(
-            plan.webcam
-                .as_ref()
-                .unwrap()
-                .placement_at(1_550, 320, 180)
-                .x,
-            0.60
-        );
-        assert_eq!(
-            plan.webcam
-                .as_ref()
-                .unwrap()
-                .placement_at(1_650, 320, 180)
-                .x,
-            0.04
-        );
-        assert!(plan.validate().is_ok());
-    }
-
-    #[test]
-    fn camera_layout_reset_rejects_payload_fields() {
-        let mut event = StudioEvent {
-            logical_ts: None,
-            t_ms: 50,
-            source: "camera".into(),
-            kind: "reset".into(),
-            visible: None,
-            x: None,
-            y: None,
-            size: None,
-            shape: None,
-            radius: None,
-            label: None,
-            background: None,
-        };
-        assert!(validate_studio_event(&event).is_ok());
-        event.x = Some(0.2);
-        let error = validate_studio_event(&event).unwrap_err();
-        assert_eq!(
-            error.suggested_action.as_deref(),
-            Some("Remove the extra fields from the camera reset.")
-        );
-        event.x = None;
-        event.visible = Some(false);
-        assert!(validate_studio_event(&event).is_err());
-    }
-
-    #[test]
-    fn camera_layout_reset_without_scenes_restores_static_camera_layout() {
-        let mut plan = record_core::EditPlan::empty(320, 180, 1_000, 30.0);
-        let log = StudioEventLog {
-            version: STUDIO_EVENTS_VERSION,
-            events: vec![
-                StudioEvent {
-                    logical_ts: Some(1),
-                    t_ms: 100,
-                    source: "camera".into(),
-                    kind: "transform".into(),
-                    visible: None,
-                    x: Some(0.04),
-                    y: Some(0.04),
-                    size: Some(0.35),
-                    shape: Some("rounded_rect".into()),
-                    radius: None,
-                    label: None,
-                    background: None,
-                },
-                StudioEvent {
-                    logical_ts: Some(2),
-                    t_ms: 200,
-                    source: "camera".into(),
-                    kind: "reset".into(),
-                    visible: None,
-                    x: None,
-                    y: None,
-                    size: None,
-                    shape: None,
-                    radius: None,
-                    label: None,
-                    background: None,
-                },
-            ],
-        };
-        apply_studio_events_to_plan(&mut plan, Some("camera.mp4".into()), None, &log).unwrap();
-        let webcam = plan.webcam.as_ref().unwrap();
-        let selected = webcam.placement_at(150, 320, 180);
-        assert_eq!((selected.x, selected.y, selected.size), (0.04, 0.04, 0.35));
-        assert!(matches!(
-            selected.shape,
-            record_core::WebcamShape::RoundedRect { .. }
-        ));
-        let reset = webcam.placement_at(250, 320, 180);
-        assert!(reset.x > 0.8 && reset.y > 0.7);
-        assert_eq!(reset.size, 0.22);
-        assert_eq!(reset.shape, record_core::WebcamShape::Circle);
-    }
-}
+#[path = "screen_record_studio_tests.rs"]
+mod tests;

@@ -3,6 +3,7 @@ import { usesPausedBaseCanvas } from './pausedBaseFrame'
 import { Loading, Notice } from '../../ds/feedback'
 import { frameUrl } from '../../lib/client'
 import { previewFrameMs } from './model'
+import type { Project } from '../../lib/client'
 import { FRAME_DETAIL_LIMIT, PreviewPoster, type PreviewFrameFailure } from './PreviewPoster'
 import { humanFailureMessage } from '../../lib/userActionFeedback'
 
@@ -44,7 +45,7 @@ export function frameFailureSentence(detail: string): string {
  * failure is said on the picture. State is published on the element for
  * ui.state (preview.composed_frame). */
 export function ComposedFrameOverlay({
-  largeOriginal, enabled, holdUntilLive = false, playCover = false, seekRevision, pendingEnd, seekCover, playheadMs, headOpId, durationMs, frameMs, toolRevision = 0, onShownChange,
+  largeOriginal, enabled, holdUntilLive = false, playCover = false, seekRevision, pendingEnd, seekCover, playheadMs, headOpId, durationMs, frameMs, project, toolRevision = 0, onShownChange,
 }: {
   largeOriginal?: boolean
   enabled: boolean
@@ -58,11 +59,12 @@ export function ComposedFrameOverlay({
   headOpId?: string
   durationMs: number
   frameMs: number
+  project?: Project | null
   toolRevision?: number
   /** The exact frame is (true) or is not (false) what the person sees now. */
   onShownChange?: (shown: boolean) => void
 }) {
-  const atMs = previewFrameMs(playheadMs, durationMs, frameMs)
+  const atMs = previewFrameMs(playheadMs, durationMs, frameMs, project)
   const [request, setRequest] = useState<Request | null>(null)
   // Keep the decoded opening in this stage only. The edit and tool
   // revision must still match when Rewind needs it again.
